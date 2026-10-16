@@ -529,18 +529,44 @@
       const ownerType = args.ownerType == null ? "sequence" : enumValue(args.ownerType, "ownerType", ["sequence", "projectItem"]);
       const project = await activeProject(includeMutationFields);
       const owner = ownerType === "sequence" ? await resolveSequence(project, args.sequenceId) : asClip(await resolveProjectItem(project, args.projectItemId, true), "projectItemId");
-      const sequence = ownerType === "sequence" ? owner : (typeof project.getActiveSequence === "function" ? await project.getActiveSequence() : null);
+      const sequence = ownerType === "sequence" ? owner : null;
       const collection = await ppro.Markers.getMarkers(owner);
       if (!collection || typeof collection.getMarkers !== "function") throw commandError("UXP_COMMAND_UNAVAILABLE", "Premiere did not return a marker collection");
       return { project, owner, ownerType, sequence: sequence || null, collection };
+    }
+
+    async function sourceMarkerTimebase(owner) {
+      try {
+        if (typeof owner.getFootageInterpretation !== "function") return null;
+        const interpretation = await owner.getFootageInterpretation();
+        if (!interpretation || typeof interpretation.getFrameRate !== "function") return null;
+        return FrameTime.ticksPerFrameFromRate(await interpretation.getFrameRate());
+      } catch (_) { return null; }
+    }
+
+    async function markerFrameTime(context, seconds, name) {
+      if (context.sequence) return { ...await sequenceFrameTime(context.sequence, seconds, name), snapped: true, snapGrid: "sequence" };
+      if (!context.sourceTimebase) context.sourceTimebase = sourceMarkerTimebase(context.owner);
+      const timebase = await context.sourceTimebase;
+      if (!timebase) return { appliedSeconds: seconds, ticksPerFrame: null, snapped: false, snapGrid: "none" };
+      return { ...FrameTime.snapSeconds(seconds, timebase), ticksPerFrame: timebase, snapped: true, snapGrid: "source_media" };
+    }
+
+    function markerTimeMatches(actual, time) {
+      if (typeof actual !== "number" || !Number.isFinite(actual)) return false;
+      return time.ticksPerFrame ? FrameTime.withinHalfFrame(actual, time.appliedSeconds, time.ticksPerFrame) : numbersEqual(actual, time.appliedSeconds);
     }
 
     async function markerSnapshot(marker) {
       return {
         guid: guidString(marker.guid), name: String(await marker.getName() || ""), type: String(await marker.getType() || ""),
         comments: String(await marker.getComments() || ""), colorIndex: await marker.getColorIndex(),
-        startSeconds: tickSeconds(await marker.getStart()), durationSeconds: tickSeconds(await marker.getDuration())
+        startSeconds: markerSeconds(await marker.getStart()), durationSeconds: markerSeconds(await marker.getDuration())
       };
+    }
+
+    function markerSeconds(value) {
+      return value && typeof value.seconds === "number" ? tickSeconds(value) : null;
     }
 
     async function markerList(collection) {
@@ -579,8 +605,8 @@
       const context = await markerContext(args, true), name = boundedString(args.name, "name", 255);
       const markerType = args.markerType == null ? String(ppro.Marker && ppro.Marker.MARKER_TYPE_COMMENT || "Comment") : boundedString(args.markerType, "markerType", 128);
       const requestedStart = finiteNumber(args.startSeconds == null ? 0 : args.startSeconds, "startSeconds", 0, 86400), requestedDuration = finiteNumber(args.durationSeconds == null ? 0 : args.durationSeconds, "durationSeconds", 0, 86400);
-      const startTime = context.sequence ? await sequenceFrameTime(context.sequence, requestedStart, "startSeconds") : { appliedSeconds: requestedStart };
-      const durationTime = context.sequence ? await sequenceFrameTime(context.sequence, requestedDuration, "durationSeconds") : { appliedSeconds: requestedDuration };
+      const startTime = await markerFrameTime(context, requestedStart, "startSeconds");
+      const durationTime = await markerFrameTime(context, requestedDuration, "durationSeconds");
       const start = tick(startTime.appliedSeconds, "startSeconds"), duration = tick(durationTime.appliedSeconds, "durationSeconds");
       const comments = args.comments == null ? "" : boundedStringAllowEmpty(args.comments, "comments", 4000);
       const colorIndex = args.colorIndex == null ? null : boundedInt(args.colorIndex, "colorIndex", 0, 6);
@@ -609,8 +635,8 @@
           if (marker.name !== name) mismatches.push("name");
           if (marker.comments !== comments) mismatches.push("comments");
           if (marker.type !== markerType) mismatches.push("markerType");
-          const startMatches = context.sequence ? FrameTime.withinHalfFrame(marker.startSeconds, startTime.appliedSeconds, startTime.ticksPerFrame) : numbersEqual(marker.startSeconds, startTime.appliedSeconds);
-          const durationMatches = context.sequence ? FrameTime.withinHalfFrame(marker.durationSeconds, durationTime.appliedSeconds, durationTime.ticksPerFrame) : numbersEqual(marker.durationSeconds, durationTime.appliedSeconds);
+          const startMatches = markerTimeMatches(marker.startSeconds, startTime);
+          const durationMatches = markerTimeMatches(marker.durationSeconds, durationTime);
           if (!startMatches) mismatches.push("startSeconds");
           if (!durationMatches) mismatches.push("durationSeconds");
           if (colorIndex != null && marker.colorIndex !== colorIndex) mismatches.push("colorIndex");
@@ -619,10 +645,14 @@
           added: added.length === 1, marker, beforeCount: before.length, afterCount: after.length, undoSteps,
           requestedStartSeconds: requestedStart, appliedStartSeconds: startTime.appliedSeconds,
           requestedDurationSeconds: requestedDuration, appliedDurationSeconds: durationTime.appliedSeconds,
+          snapped: startTime.snapped, snapGrid: startTime.snapGrid, ticksPerFrame: startTime.ticksPerFrame,
           ...(mismatches.length ? { mismatchedFields: mismatches } : {})
         }, "marker_field_readback", "Add marker");
         } catch (error) {
           return mutationResult(false, { added: true, committed: true, partial: true, beforeCount: before.length, undoSteps,
+            requestedStartSeconds: requestedStart, appliedStartSeconds: startTime.appliedSeconds,
+            requestedDurationSeconds: requestedDuration, appliedDurationSeconds: durationTime.appliedSeconds,
+            snapped: startTime.snapped, snapGrid: startTime.snapGrid, ticksPerFrame: startTime.ticksPerFrame,
             readbackError: error && error.message ? error.message : String(error),
             nextStep: "Inspect markers before retrying. Marker creation committed; the requested fields could not all be verified." }, "marker_field_readback", "Add marker");
         }
@@ -683,8 +713,8 @@
       const context = await markerContext(args, true);
       const requestedStart = args.startSeconds == null ? null : finiteNumber(args.startSeconds, "startSeconds", 0, 86400);
       const requestedDuration = args.durationSeconds == null ? null : finiteNumber(args.durationSeconds, "durationSeconds", 0, 86400);
-      const startTime = requestedStart == null || !context.sequence ? null : await sequenceFrameTime(context.sequence, requestedStart, "startSeconds");
-      const durationTime = requestedDuration == null || !context.sequence ? null : await sequenceFrameTime(context.sequence, requestedDuration, "durationSeconds");
+      const startTime = requestedStart == null ? null : await markerFrameTime(context, requestedStart, "startSeconds");
+      const durationTime = requestedDuration == null ? null : await markerFrameTime(context, requestedDuration, "durationSeconds");
       const appliedStart = startTime ? startTime.appliedSeconds : requestedStart;
       const appliedDuration = durationTime ? durationTime.appliedSeconds : requestedDuration;
       const requested = [args.name, args.comments, args.markerType, args.durationSeconds, args.startSeconds, args.colorIndex].filter((value) => value != null);
@@ -705,10 +735,11 @@
         const verified = (args.name == null || snapshot.name === args.name)
           && (args.comments == null || snapshot.comments === args.comments)
           && (args.markerType == null || snapshot.type === args.markerType)
-          && (args.durationSeconds == null || (durationTime ? FrameTime.withinHalfFrame(snapshot.durationSeconds, appliedDuration, durationTime.ticksPerFrame) : numbersEqual(snapshot.durationSeconds, appliedDuration)))
-          && (args.startSeconds == null || (startTime ? FrameTime.withinHalfFrame(snapshot.startSeconds, appliedStart, startTime.ticksPerFrame) : numbersEqual(snapshot.startSeconds, appliedStart)))
+          && (args.durationSeconds == null || markerTimeMatches(snapshot.durationSeconds, durationTime))
+          && (args.startSeconds == null || markerTimeMatches(snapshot.startSeconds, startTime))
           && (args.colorIndex == null || snapshot.colorIndex === args.colorIndex);
-        return mutationResult(verified, { updated: true, marker: snapshot, ...(requestedStart == null ? {} : { requestedStartSeconds: requestedStart, appliedStartSeconds: appliedStart }), ...(requestedDuration == null ? {} : { requestedDurationSeconds: requestedDuration, appliedDurationSeconds: appliedDuration }) }, "marker_field_readback", "Update marker");
+        const timing = startTime || durationTime;
+        return mutationResult(verified, { updated: true, marker: snapshot, ...(timing ? { snapped: timing.snapped, snapGrid: timing.snapGrid, ticksPerFrame: timing.ticksPerFrame } : {}), ...(requestedStart == null ? {} : { requestedStartSeconds: requestedStart, appliedStartSeconds: appliedStart }), ...(requestedDuration == null ? {} : { requestedDurationSeconds: requestedDuration, appliedDurationSeconds: appliedDuration }) }, "marker_field_readback", "Update marker");
       });
     }
 

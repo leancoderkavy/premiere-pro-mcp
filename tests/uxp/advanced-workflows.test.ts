@@ -37,6 +37,7 @@ type MutableItem = {
   isMulticamClip?: ReturnType<typeof vi.fn>;
   isOffline?: ReturnType<typeof vi.fn>;
   getContentType?: ReturnType<typeof vi.fn>;
+  getFootageInterpretation?: ReturnType<typeof vi.fn>;
   getSequence?: ReturnType<typeof vi.fn>;
   createSetNameAction: ReturnType<typeof vi.fn>;
   createSetColorLabelAction: ReturnType<typeof vi.fn>;
@@ -359,6 +360,67 @@ function advancedHost() {
 }
 
 describe("advanced stable Premiere UXP workflows", () => {
+  it.each([
+    [23.976, 13.2 * 1001 / 24000, 13 * 1001 / 24000],
+    [29.97, 15.2 * 1001 / 30000, 15 * 1001 / 30000],
+    [25, 0.501, 0.52],
+    [24000 / 1001, 13 * 1001 / 24000, 13 * 1001 / 24000],
+  ])("uses the source marker grid at %s fps", async (rate, requested, applied) => {
+    const value = advancedHost();
+    value.sequence.getTimebase.mockResolvedValue("8475667200");
+    value.clip.getFootageInterpretation = vi.fn(async () => ({ getFrameRate: () => rate }));
+    const result = await value.registry.dispatch("markers.add", { ownerType: "projectItem", projectItemId: "clip-1", name: "Source 'mark'\\path", startSeconds: requested, durationSeconds: requested, operationId: "source-grid-add" });
+    expect(result).toMatchObject({ verified: true, snapped: true, snapGrid: "source_media", requestedStartSeconds: requested, appliedStartSeconds: applied, requestedDurationSeconds: requested, appliedDurationSeconds: applied });
+    expect(result.marker.startSeconds).toBeCloseTo(applied, 12);
+    expect(value.clip.getFootageInterpretation).toHaveBeenCalledOnce();
+    expect(value.sequence.getTimebase).not.toHaveBeenCalled();
+    await expect(value.registry.dispatch("markers.update", { ownerType: "projectItem", projectItemId: "clip-1", markerGuid: result.marker.guid, startSeconds: requested, durationSeconds: requested, operationId: "source-grid-update" })).resolves.toMatchObject({ verified: true, snapped: true, snapGrid: "source_media", appliedStartSeconds: applied, marker: { durationSeconds: applied } });
+  });
+
+  it.each([undefined, NaN, 0, 2.75404699046078e-8, Infinity, "25"])("keeps source marker seconds without a usable source rate (%s)", async rate => {
+    const value = advancedHost();
+    if (rate !== undefined) value.clip.getFootageInterpretation = vi.fn(async () => ({ getFrameRate: () => rate }));
+    await expect(value.registry.dispatch("markers.add", { ownerType: "projectItem", projectItemId: "clip-1", name: "Unsnapped", startSeconds: 0.501, durationSeconds: 0.017, operationId: "source-grid-unknown" })).resolves.toMatchObject({ verified: true, snapped: false, snapGrid: "none", appliedStartSeconds: 0.501, appliedDurationSeconds: 0.017, marker: { startSeconds: 0.501, durationSeconds: 0.017 } });
+    expect(value.sequence.getTimebase).not.toHaveBeenCalled();
+  });
+
+  it("keeps source times when interpretation throws, even with no active sequence", async () => {
+    const value = advancedHost();
+    value.project.getActiveSequence.mockResolvedValue(null);
+    value.clip.getFootageInterpretation = vi.fn(async () => { throw new Error("No interpretation"); });
+    await expect(value.registry.dispatch("markers.update", { ownerType: "projectItem", projectItemId: "clip-1", markerGuid: "marker-1", startSeconds: 0.501, operationId: "source-no-sequence" })).resolves.toMatchObject({ verified: true, snapped: false, appliedStartSeconds: 0.501, marker: { startSeconds: 0.501 } });
+  });
+
+  it("does not verify a host that ignores the source marker move", async () => {
+    const value = advancedHost();
+    value.clip.getFootageInterpretation = vi.fn(async () => ({ getFrameRate: () => 23.976 }));
+    value.markers.createMoveMarkerAction.mockImplementation(() => ({ apply: () => {} }));
+    await expect(value.registry.dispatch("markers.update", { ownerType: "projectItem", projectItemId: "clip-1", markerGuid: "marker-1", startSeconds: 13 * 1001 / 24000, operationId: "source-ignored-move" })).resolves.toMatchObject({ verified: false, outcome: "committed_unverified", snapped: true });
+  });
+
+  it("refuses invalid source marker seconds before a write", async () => {
+    const value = advancedHost();
+    await expect(value.registry.dispatch("markers.add", { ownerType: "projectItem", projectItemId: "clip-1", name: "Invalid", startSeconds: -0.1, operationId: "source-invalid-time" })).rejects.toMatchObject({ code: "UXP_INVALID_ARGUMENT" });
+    expect(value.markers.createAddMarkerAction).not.toHaveBeenCalled();
+  });
+
+  it.each([[0.49, true], [0.51, false]])("bounds source marker readback to half a source frame (%s)", async (drift, verified) => {
+    const value = advancedHost();
+    value.clip.getFootageInterpretation = vi.fn(async () => ({ getFrameRate: () => 23.976 }));
+    const original = value.markers.createAddMarkerAction.getMockImplementation()!;
+    value.markers.createAddMarkerAction.mockImplementation((...args) => {
+      const action = original(...args);
+      return { apply() { action.apply(); value.markerValues.at(-1)!.state.start += Number(drift) * 1001 / 24000; } };
+    });
+    await expect(value.registry.dispatch("markers.add", { ownerType: "projectItem", projectItemId: "clip-1", name: "Boundary", startSeconds: 13 * 1001 / 24000, operationId: "source-drift" })).resolves.toMatchObject({ verified, snapped: true, snapGrid: "source_media" });
+  });
+
+  it.each([null, {}, { seconds: null }, { seconds: undefined }])("does not treat an unreadable source marker position as zero (%s)", async readback => {
+    const value = advancedHost();
+    value.markerValues[0].getStart.mockResolvedValue(readback);
+    await expect(value.registry.dispatch("markers.update", { ownerType: "projectItem", projectItemId: "clip-1", markerGuid: "marker-1", startSeconds: 0, operationId: "source-null-readback" })).resolves.toMatchObject({ verified: false, outcome: "committed_unverified", snapped: false });
+  });
+
   it("advertises all ten groups from runtime probes and labels filesystem boundaries", async () => {
     const value = advancedHost();
     const capabilities = await value.registry.capabilities();

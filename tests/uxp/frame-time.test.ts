@@ -2,7 +2,8 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { snapSeconds, withinHalfFrame } = require("../../uxp-plugin/frame-time.cjs") as {
+const { snapSeconds, withinHalfFrame, ticksPerFrameFromRate } = require("../../uxp-plugin/frame-time.cjs") as {
+  ticksPerFrameFromRate: (rate: unknown) => string | null;
   snapSeconds: (seconds: number, ticksPerFrame: string) => { requestedSeconds: number; appliedSeconds: number; frameCount: number; ticks: string };
   withinHalfFrame: (actual: number, expected: number, ticksPerFrame: string) => boolean;
 };
@@ -30,5 +31,11 @@ describe("UXP sequence frame-time snapping", () => {
   it("limits readback acceptance to half a sequence frame", () => {
     expect(withinHalfFrame(1 + 0.49 / 25, 1, "10160640000")).toBe(true);
     expect(withinHalfFrame(1 + 0.51 / 25, 1, "10160640000")).toBe(false);
+  });
+  it.each([[23.976, "10594584000"], [29.97, "8475667200"], [25, "10160640000"], [59.94, "4237833600"], [24, "10584000000"], [1000, "254016000"], [0.5, "508032000000"]])("resolves source rate %s to exact tick units", (rate, ticks) => {
+    expect(ticksPerFrameFromRate(rate)).toBe(ticks);
+  });
+  it.each([null, undefined, NaN, Infinity, 0, -25, 0.00000002754, "25", Number.MAX_VALUE])("declines an unavailable source clock %s", rate => {
+    expect(ticksPerFrameFromRate(rate)).toBeNull();
   });
 });

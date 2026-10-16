@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Project-item marker creation and movement now use the source media frame rate instead of the active sequence grid. Missing or unreadable source rates preserve the requested seconds and report snapped: false. Receipts include requested/applied times and the grid used, with readback limited to half a source frame.
+
 ## [1.24.0] - 2026-10-11
 
 ### Added
