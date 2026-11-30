@@ -310,7 +310,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
             propertyIndex: resolvedProperty.index,
             value: readbackAvailable ? readbackValue : null,
             requestedValue: requestedValue,
-            readbackVerified: parameterVerified,
+            readbackVerified: readbackAvailable && __sameParameterValue(readbackValue, requestedValue) && parameterVerified,
             verification: readbackAvailable
               ? "Premiere parameter readback only; verify playback or exported frames before delivery."
               : "Premiere accepted the parameter write, but this property did not expose a readback value. Verify playback or exported frames before delivery."
