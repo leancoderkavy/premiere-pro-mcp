@@ -499,6 +499,53 @@ function __itemAcceptsRange(item, inTicks, outTicks, mediaType, tolerance) {
   };
 }
 
+function __sourceRangeCanRestore(seq,item,videoIndex,audioIndex){
+ var present=false;
+ try{if(typeof item.setInPoint!=="function"||typeof item.setOutPoint!=="function")return false;for(var type=1;type<=2;type++){var span=Number(item.getOutPoint(type).ticks)-Number(item.getInPoint(type).ticks);if(span===0)continue;if(!isFinite(span)||span<0||!__itemMarksForRestore(item,type))return false;var tracks=type===1?seq.videoTracks:seq.audioTracks,index=type===1?videoIndex:audioIndex;if(!tracks||!tracks[index]||typeof tracks[index].isLocked!=="function"||tracks[index].isLocked()!==false)return false;present=true;}return present;}catch(e){return false;}
+}
+
+// Optional source ranges are scoped to one placement and restored before its receipt.
+function __placeWithSourceRange(seq,item,at,videoIndex,audioIndex,wantIn,wantOut,perform) {
+ var frame=Number(seq.timebase),half=frame/2,saved=[],types=[],result=null,attempted=false,changedMarks=false,projectId=app.project.documentID,sequenceId=seq.sequenceID;
+ if(!isFinite(frame)||frame<TICKS_PER_SECOND/240||frame>TICKS_PER_SECOND||!isFinite(wantIn)||!isFinite(wantOut)||wantIn<0||wantOut<=wantIn)return {ok:false,attempted:false,error:"Source range or sequence clock is unreadable"};
+ for(var type=1;type<=2;type++){
+  var span=null;try{span=Number(item.getOutPoint(type).ticks)-Number(item.getInPoint(type).ticks);}catch(spanError){}
+  if(span===0)continue;
+  if(span===null||!isFinite(span)||span<0)return {ok:false,attempted:false,error:"Media stream marks cannot be read reliably before placement"};
+  var marks=__itemMarksForRestore(item,type);if(!marks||typeof item.setInPoint!=="function"||typeof item.setOutPoint!=="function")return {ok:false,attempted:false,error:"Source marks cannot be restored reliably; nothing was changed"};
+  var tracks=type===1?seq.videoTracks:seq.audioTracks,index=type===1?videoIndex:audioIndex;
+  if(!tracks||index<0||index>=tracks.numTracks||!tracks[index]||typeof tracks[index].isLocked!=="function"||tracks[index].isLocked()!==false)return {ok:false,attempted:false,error:"Receiving track must exist and be readably unlocked"};
+  saved.push({type:type,marks:marks});types.push({type:type,index:index});
+ }
+ if(!saved.length)return {ok:false,attempted:false,error:"No readable source media streams"};
+ __sourceRangeReceipt={requested:{inTicks:String(wantIn),outTicks:String(wantOut)},sourceMarksAttempted:false,marksRestored:false,placedSourceVerified:false,restoredMarks:[],placed:[]};
+ try{
+  for(var i=0;i<saved.length;i++){changedMarks=true;__sourceRangeReceipt.sourceMarksAttempted=true;if(!__setItemMarks(item,wantIn,wantOut,saved[i].type,half))throw new Error("Premiere did not accept the temporary source range");}
+  attempted=true;result=perform();
+  if(result&&result.ok){
+   if(app.project.documentID!==projectId||!app.project.activeSequence||app.project.activeSequence.sequenceID!==sequenceId)throw new Error("Placement target changed");
+   for(var t=0;t<types.length;t++){var spec=types[t],track=(spec.type===1?seq.videoTracks:seq.audioTracks)[spec.index],matches=[];if(track.clips.numItems>10000)throw new Error("Placement clip bound exceeded");
+    for(var c=0;c<track.clips.numItems;c++){var clip=track.clips[c];if(!clip.projectItem||String(clip.projectItem.nodeId)!==String(item.nodeId)||Math.abs(Number(clip.start.ticks)-Number(at))>half)continue;
+     var left=Number(clip.inPoint.ticks),right=Number(clip.outPoint.ticks),start=Number(clip.start.ticks),end=Number(clip.end.ticks);
+     if(!isFinite(left)||!isFinite(right)||!isFinite(start)||!isFinite(end)||Math.abs(left-wantIn)>half||Math.abs(right-wantOut)>half||Math.abs((end-start)-(wantOut-wantIn))>half)throw new Error("Placed source range did not read back");
+     matches.push({trackType:spec.type===1?"video":"audio",trackIndex:spec.index,nodeId:String(clip.nodeId),startTicks:String(start),endTicks:String(end),inTicks:String(left),outTicks:String(right)});
+    }
+    if(matches.length!==1)throw new Error("Expected one unambiguous placed source range per receiving track");__sourceRangeReceipt.placed.push(matches[0]);
+   }
+   __sourceRangeReceipt.placedSourceVerified=true;
+  }
+ }catch(rangeError){result={ok:false,attempted:attempted,changed:attempted,error:String(rangeError)};}
+ finally{
+  var restored=true;
+  for(var r=saved.length-1;r>=0;r--){var entry=saved[r],ok=false,read=null;try{ok=__restoreItemMarks(item,entry.marks,entry.type);read=__itemMarksForRestore(item,entry.type);ok=ok&&!!read&&read.inTicks===entry.marks.inTicks&&read.outTicks===entry.marks.outTicks;}catch(restoreError){}if(!ok)restored=false;__sourceRangeReceipt.restoredMarks.push({mediaType:entry.type,verified:ok,inTicks:read?read.inTicks:null,outTicks:read?read.outTicks:null});}
+  __sourceRangeReceipt.marksRestored=restored;
+ }
+ if(!result)result={ok:false,attempted:attempted,error:"Placement returned no readable result"};
+ if(!__sourceRangeReceipt.marksRestored){result.ok=false;result.error="Source-mark restoration did not verify; inspect the item and timeline before retrying";}
+ result.sourceMarksAttempted=changedMarks;result.marksRestored=__sourceRangeReceipt.marksRestored;result.sourceRange=__sourceRangeReceipt;
+ return result;
+}
+
 function __overwriteRangeOnTrack(track, item, startTicks, inTicks, outTicks, mediaType, tolerance) {
   if (!track || typeof track.overwriteClip !== "function") {
     return { ok: false, attempted: false, marksRestored: true, error: "Track.overwriteClip is unavailable on this Premiere build" };
@@ -3673,10 +3720,19 @@ function __jsonStringify(obj) {
 // insert, lift, extract...) add entries; most DOM property/marker writes add
 // none. __result reports how many entries the command added so an agent can
 // undo exactly that call.
+var __sourceRangeReceipt = null;
 var __undoStart = null;
 var __commandMutating = false;
 var __markerWriteAttempted = false;
 var __stillFrameRecoveryRequired = false;
+function __captureSourceRangeReceipt(data) {
+ if(!__sourceRangeReceipt)return data;
+ if(!data||typeof data!=="object"||data instanceof Array)data={};
+ data.sourceRange=__sourceRangeReceipt;data.marksRestored=__sourceRangeReceipt.marksRestored;
+ if(!__sourceRangeReceipt.marksRestored){data.outcome="committed_unverified";data.mutationOutcome="unknown";data.verified=false;data.recoveryRequired=true;}
+ else if(__sourceRangeReceipt.sourceMarksAttempted&&data.mutationOutcome==="not_applied"){data.outcome="committed_unverified";data.mutationOutcome="committed_unverified";data.refusedBeforeChange=false;}
+ return data;
+}
 function __captureRestorationReceipt(data) {
   if (!__stillFrameRecoveryRequired) return data;
   if (!data || typeof data !== "object" || data instanceof Array) data = {};
@@ -3709,7 +3765,7 @@ function __markerWriteReceipt(data) {
   return data;
 }
 function __result(data) {
-  data = __captureRestorationReceipt(__markerWriteReceipt(data));
+  data = __captureSourceRangeReceipt(__captureRestorationReceipt(__markerWriteReceipt(data)));
   if (__undoStart !== null && data && typeof data === "object" && !(data instanceof Array)) {
     var undoNow = __readUndoIndex();
     if (undoNow !== null && undoNow > __undoStart) {
@@ -3731,7 +3787,7 @@ function __error(msg, extraData) {
     data = {};
     for (var key in extraData) if (extraData.hasOwnProperty(key)) data[key] = extraData[key];
   }
-  data = __captureRestorationReceipt(__markerWriteReceipt(data));
+  data = __captureSourceRangeReceipt(__captureRestorationReceipt(__markerWriteReceipt(data)));
   // A false timeline receipt after a write needs an explicit, local snapshot
   // proof. Do not let unrelated callers suppress the conservative undo result.
   var timelineSnapshotVerified = data && data.timelineChanged === false && data.timelineSnapshotVerified === true;
@@ -3883,6 +3939,7 @@ export function buildScript(code: string): string {
   return `(function() {
   try {
     __undoStart = null;
+    __sourceRangeReceipt = null;
     __commandMutating = ${undoTrackingEnabled()};
     __markerWriteAttempted = false;
     __stillFrameRecoveryRequired = false;
