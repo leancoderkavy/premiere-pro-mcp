@@ -59,6 +59,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Guard direct exports by explicit sequence ID, report bounded post-encode observations, and retain private export intent and artifact recovery evidence after lost replies.
+
 - Nested-bin UXP walks retain the `FolderItem.cast` view for tree inspection, item lookup, and dialogue parent resolution (#973). Regression fixtures distinguish raw project items from folder views.
 - UXP port handoff refuses while a host command is pending and blocks new dispatch during release, preserving the active command.
 - Audio-transition commands escape clip IDs with the shared ExtendScript helper and report pre-write refusals as `not_applied`.
