@@ -174,6 +174,8 @@ const FILESYSTEM_TOOL_NAMES = new Set([
 // inferred safely from their names. Keep them explicit: a preview reads an
 // approved folder, authoring mutates a saved AE project and exports a file.
 const TOOL_CAPABILITY_REQUIREMENTS: Readonly<Record<string, readonly Capability[]>> = {
+  preview_replace_clip_audio: ["inspect", "filesystem"],
+  replace_clip_audio: ["edit", "filesystem"],
   execute_extendscript: ["edit", "export", "filesystem", "unsafe-script"],
   send_raw_script: ["edit", "export", "filesystem", "unsafe-script"],
   evaluate_expression: ["edit", "export", "filesystem", "unsafe-script"],

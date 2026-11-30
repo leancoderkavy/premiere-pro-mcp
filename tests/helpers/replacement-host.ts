@@ -1,0 +1,17 @@
+import { createContext, runInContext } from 'node:vm';
+import { parse } from 'acorn';
+import { getHelpersSource } from '../../src/bridge/script-builder.js';
+export const T=254016000000;
+export function replacementHost(imported=true){
+ let undo=20;const calls:string[]=[],controls={throwPlacement:false,throwRestore:false,stale:false,muteLinked:false,untracked:false};
+ class Time{ticks='0';get seconds(){return Number(this.ticks)/T;}set seconds(s:number){this.ticks=String(Math.round(s*T));}}
+ const clock=(seconds:number)=>Object.assign(new Time(),{ticks:String(Math.round(seconds*T))});const save=()=>{if(!controls.untracked)undo++;};
+ function item(id:string,path:string,left=0,right=20){return {nodeId:id,name:id,type:1,getMediaPath:()=>path,getProjectMetadata:()=>'<p:Column.Intrinsic.MediaTimebase>48000 Hz</p:Column.Intrinsic.MediaTimebase>',getFootageInterpretation:()=>({frameRate:0.00000001}),getInPoint:()=>clock(left),getOutPoint:()=>clock(right),setInPoint:(s:number)=>{calls.push('source_in');save();if(controls.throwRestore&&s>=5)throw Error('restore refused');left=Math.floor(s*48000+1e-8)/48000;},setOutPoint:(s:number)=>{calls.push('source_out');save();right=Math.floor(s*48000+1e-8)/48000;}};}
+ const original=item('original-item','/scratch/original.wav'),replacement=item('replacement-item','/scratch/replacement.wav',5,8);const root:any={nodeId:'root',type:2,children:{numItems:imported?2:1,0:original,...(imported?{1:replacement}:{})}};
+ function clip(id:string,source:any,start:number,end:number,inside:number){let disabled=false,level=Math.pow(10,-15/20);const result:any={nodeId:id,name:id,projectItem:source,start:clock(start),end:clock(end),inPoint:clock(inside),outPoint:clock(inside+end-start),getSpeed:()=>1,isSpeedReversed:()=>false,components:{numItems:1,0:{displayName:'Volume',matchName:'audioVolume',properties:{numItems:1,0:{displayName:'Level',getValue:()=>level,setValue:(v:number)=>{calls.push('level');save();level=v;}}}}}};Object.defineProperty(result,'disabled',{get:()=>disabled,set:v=>{calls.push('disabled:'+id);save();disabled=v;if(controls.muteLinked&&id==='original-audio')picture.disabled=v;}});return result;}
+ const picture=clip('picture',original,2,6,10),audio=clip('original-audio',original,2,6,10),destination:any={numItems:0};
+ const seq:any={sequenceID:'sequence',name:'Sequence',timebase:String(T/25),videoTracks:{numTracks:1,0:{isLocked:()=>false,clips:{numItems:1,0:picture}}},audioTracks:{numTracks:2,0:{isLocked:()=>false,clips:{numItems:1,0:audio}},1:{isLocked:()=>false,clips:destination,overwriteClip:(source:any,at:Time)=>{calls.push('overwrite');save();if(controls.throwPlacement)throw Error('overwrite rejected');const a=source.getInPoint().seconds,b=source.getOutPoint().seconds;destination[0]=clip('placed',source,at.seconds,at.seconds+b-a,a);destination.numItems=1;}}}};
+ const app={project:{documentID:'project',path:'/scratch/audio.prproj',activeSequence:seq,rootItem:root,importFiles:()=>{calls.push('import');save();root.children[1]=replacement;root.children.numItems=2;return true;}},enableQE(){}};
+ const context=createContext({app,Time,qe:{project:{undoStackIndex:()=>undo}},$:{os:'Macintosh',global:{}},File:function(this:any,path:string){this.fsName=path;}});runInContext(getHelpersSource(),context);
+ return {seq,app,picture,audio,replacement,calls,controls,bumpUndo:()=>undo++,run(script:string){parse(script,{ecmaVersion:3});return JSON.parse(String(runInContext(script,context,{timeout:2000})));}};
+}

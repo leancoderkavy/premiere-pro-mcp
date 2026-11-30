@@ -27,11 +27,11 @@
     ]
   },
   "capabilitySurface": {
-    "registeredCoreTools": 453,
-    "defaultProfileTools": 451,
+    "registeredCoreTools": 455,
+    "defaultProfileTools": 453,
     "authenticatedUxpAdditions": 98,
-    "defaultProfileWithUxp": 549,
-    "toolModules": 72,
+    "defaultProfileWithUxp": 551,
+    "toolModules": 73,
     "guidedWorkflows": 29
   },
   "workflows": [
