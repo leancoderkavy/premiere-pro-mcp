@@ -470,7 +470,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             }
           }
           
-          if (!nestedSeq) return __error("Clip is not a nested sequence: " + clipName);
+          if (!nestedSeq) return __refuse("Clip is not a nested sequence: " + clipName);
           
           var startTicks = String(clip.start.ticks);
           var endTicks = String(clip.end.ticks);
@@ -495,7 +495,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           collectLinkedReferences(seq.videoTracks, "video");
           collectLinkedReferences(seq.audioTracks, "audio");
           if (linkedReferences.length !== 1) {
-            return __error(
+            return __refuse(
               "Legacy CEP cannot atomically unnest linked video and audio references. " +
               "No clips were changed; use Premiere's Unnest command to preserve linked tracks."
             );
@@ -524,10 +524,10 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           }
 
           if (isRetimed(reference.clip)) {
-            return __error("Unnest refused; nothing was changed. The nested clip has a speed change or is reversed, so placing its contents at normal speed would change what plays.");
+            return __refuse("Unnest refused; nothing was changed. The nested clip has a speed change or is reversed, so placing its contents at normal speed would change what plays.");
           }
           if (__isTrackLocked(targetTracks[reference.trackIndex])) {
-            return __error("Unnest refused; nothing was changed. The nested clip's " + reference.mediaType + " track " + reference.trackIndex + " is locked.");
+            return __refuse("Unnest refused; nothing was changed. The nested clip's " + reference.mediaType + " track " + reference.trackIndex + " is locked.");
           }
 
           // Preflight: plan every placement and prove it is safe before touching
@@ -542,13 +542,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             for (var c = 0; c < tracks[t].clips.numItems; c++) {
               var nestedClip = tracks[t].clips[c];
               if (targetTrackIndex >= targetTracks.numTracks) {
-                return __error("Cannot unnest safely because the destination " + reference.mediaType + " track " + targetTrackIndex + " does not exist. No clips were changed.");
+                return __refuse("Cannot unnest safely because the destination " + reference.mediaType + " track " + targetTrackIndex + " does not exist. No clips were changed.");
               }
               if (!nestedClip.projectItem) {
-                return __error("Cannot unnest safely because a nested " + reference.mediaType + " clip has no project item. No clips were changed.");
+                return __refuse("Cannot unnest safely because a nested " + reference.mediaType + " clip has no project item. No clips were changed.");
               }
               if (isRetimed(nestedClip)) {
-                return __error("Unnest refused; nothing was changed. Nested clip " + nestedClip.name + " has a speed change or is reversed, so it cannot be re-placed with the same timing.");
+                return __refuse("Unnest refused; nothing was changed. Nested clip " + nestedClip.name + " has a speed change or is reversed, so it cannot be re-placed with the same timing.");
               }
               var nestedStart = parseFloat(nestedClip.start.ticks);
               var nestedEnd = parseFloat(nestedClip.end.ticks);
@@ -566,13 +566,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
               expectedByTrack[t]++;
             }
           }
-          if (planned.length === 0) return __error("Nested sequence has no " + reference.mediaType + " clips to unnest. No clips were changed.");
+          if (planned.length === 0) return __refuse("Nested sequence has no " + reference.mediaType + " clips to unnest. No clips were changed.");
 
           // A trimmed nest plays only part of the nested content; unnesting would
           // bring back the hidden head or tail and change what plays.
           var trimTol = frameTicks / 2;
           if (refIn > contentStart + trimTol || refOut < contentEnd - trimTol) {
-            return __error(
+            return __refuse(
               "Unnest refused; nothing was changed. The nested clip is trimmed: it plays " + secondsLabel(refIn) + "-" + secondsLabel(refOut) +
               " of " + nestedSeq.name + ", whose " + reference.mediaType + " content spans " + secondsLabel(contentStart) + "-" + secondsLabel(contentEnd) +
               ". Unnesting would change what plays. Extend the nested clip to its full content first, or unnest it manually in Premiere."
@@ -583,7 +583,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             var pre = planned[q];
             var destTrack = targetTracks[pre.targetTrackIndex];
             if (__isTrackLocked(destTrack)) {
-              return __error("Unnest refused; nothing was changed. Destination " + reference.mediaType + " track " + pre.targetTrackIndex + " is locked.");
+              return __refuse("Unnest refused; nothing was changed. Destination " + reference.mediaType + " track " + pre.targetTrackIndex + " is locked.");
             }
             for (var d = 0; d < destTrack.clips.numItems; d++) {
               var occupant = destTrack.clips[d];
@@ -591,7 +591,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
               var occupantStart = parseFloat(occupant.start.ticks);
               var occupantEnd = parseFloat(occupant.end.ticks);
               if (occupantStart < pre.expectedEnd - __TICK_MATCH_TOL && occupantEnd > pre.expectedStart + __TICK_MATCH_TOL) {
-                return __error(
+                return __refuse(
                   "Unnest refused; nothing was changed. The destination range " + secondsLabel(pre.expectedStart) + "-" + secondsLabel(pre.expectedEnd) +
                   " on " + reference.mediaType + " track " + pre.targetTrackIndex + " is already occupied by " + occupant.name +
                   ". Clear that range or move the nested clip, then retry."
@@ -625,14 +625,14 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             var otherType = mediaType === 1 ? 2 : 1;
             var otherSpan = NaN;
             try { otherSpan = parseFloat(planned[pf].projectItem.getOutPoint(otherType).ticks) - parseFloat(planned[pf].projectItem.getInPoint(otherType).ticks); } catch (eOther) {}
-            if (!isFinite(otherSpan) || otherSpan < 0) return __error("Unnest refused; other-media timing is unreadable, so Track.overwriteClip cannot be safely preflighted. Nothing was changed; use Premiere's Unnest command.");
+            if (!isFinite(otherSpan) || otherSpan < 0) return __refuse("Unnest refused; other-media timing is unreadable, so Track.overwriteClip cannot be safely preflighted. Nothing was changed; use Premiere's Unnest command.");
             if (otherSpan > __TICK_MATCH_TOL) {
               var otherLabel = otherType === 2 ? "audio" : "video";
-              return __error("Unnest refused; nothing was changed. " + planned[pf].name + " also has " + otherLabel + ", and Premiere's Track.overwriteClip would place that " + otherLabel + " on the matching " + otherLabel + " track too, overwriting the clips there. Unnest a nest of " + reference.mediaType + "-only items, or use Premiere's Unnest command.");
+              return __refuse("Unnest refused; nothing was changed. " + planned[pf].name + " also has " + otherLabel + ", and Premiere's Track.overwriteClip would place that " + otherLabel + " on the matching " + otherLabel + " track too, overwriting the clips there. Unnest a nest of " + reference.mediaType + "-only items, or use Premiere's Unnest command.");
             }
             var check = __itemAcceptsRange(planned[pf].projectItem, planned[pf].inTicks, planned[pf].outTicks, mediaType);
             if (!check.marksRestored) markWarnings.push(planned[pf].projectItem.name);
-            if (!check.ok) return __error("Unnest refused; nothing was changed. " + check.error + "." + markNote());
+            if (!check.ok) return __refuse("Unnest refused; nothing was changed. " + check.error + "." + markNote());
           }
 
           // Mutation. Track.overwriteClip places each nested clip's exact source
