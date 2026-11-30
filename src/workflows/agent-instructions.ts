@@ -7,6 +7,8 @@ export function buildPremiereInstructions(registeredTools: ReadonlySet<string>):
     }
   };
 
+  route(["preview_tighten_pause", "tighten_pause"],
+    "Review exact source changes and residual tail gaps before applying unchanged arguments once. Slip keeps downstream clips and transitions fixed; it never fills a tail with removed audio. All linked partners must participate. Ripple uses its existing preview and transition policy. Inspect every selected piece and the observed whole-operation undo count; native sync and reversal remain unverified. Stop without replay on uncertainty.");
   route(["can_execute", "inspect_operation_recovery"],
     "Preflight the exact proposed invocation. Named refusal and unknown reasons are actionable; evidence is advisory and dispatch revalidates targets. Unknown host outcomes block dependent edits until reviewed recovery. UXP edits require matching command/receipt versions, durable ledger storage and native cryptographic entropy; older unversioned panels remain read-only. Recovery inspection is a bounded clip snapshot, not complete effect/source reconciliation. Never replay a consumed operation ID, reset its ledger to retry, or silently switch backend.");
   route(["inspect_timeline_snapshot", "predict_timeline_edit", "verify_timeline_postconditions"],

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Tighten reviewed internal pauses across picture and separate sound without moving downstream clips, retaining explicit tail gaps and guarded ripple delegation.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

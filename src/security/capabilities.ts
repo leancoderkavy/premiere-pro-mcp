@@ -56,6 +56,7 @@ export function requireCapability(
 export const UNSAFE_TOOL_NAMES = new Set(["execute_extendscript", "send_raw_script", "evaluate_expression"]);
 
 const INSPECT_TOOL_NAMES = new Set([
+  "preview_tighten_pause",
   "ping",
   "can_execute",
   "get_operation_performance",
@@ -174,6 +175,7 @@ const FILESYSTEM_TOOL_NAMES = new Set([
 // inferred safely from their names. Keep them explicit: a preview reads an
 // approved folder, authoring mutates a saved AE project and exports a file.
 const TOOL_CAPABILITY_REQUIREMENTS: Readonly<Record<string, readonly Capability[]>> = {
+  tighten_pause: ["edit"],
   execute_extendscript: ["edit", "export", "filesystem", "unsafe-script"],
   send_raw_script: ["edit", "export", "filesystem", "unsafe-script"],
   evaluate_expression: ["edit", "export", "filesystem", "unsafe-script"],
