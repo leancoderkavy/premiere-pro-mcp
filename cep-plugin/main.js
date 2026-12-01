@@ -39,6 +39,9 @@ function setStatus(state, text) {
   var statusText = document.getElementById("statusText");
   statusText.textContent = text;
   statusText.setAttribute("data-state", state || "stopped");
+  if (document.body && document.body.setAttribute) document.body.setAttribute("data-bridge", state || "stopped");
+  if (window.MCPPanelShell) window.MCPPanelShell.bridgeChanged();
+  if (window.MCPAgentHost) window.MCPAgentHost.bridgeChanged();
   var detail = document.getElementById("statusDetail");
   if (detail) {
     if (state === "connected") detail.textContent = "Premiere Pro link is active";
@@ -196,6 +199,13 @@ function ensureDir(dir) {
   return bridgeDirectorySecurity.ensurePrivateBridgeDirectory(dir);
 }
 
+// Stop is saved in the private bridge folder because the visible panel and the
+// headless engine both take commands from it. Only an explicit Start clears it.
+var BRIDGE_STOPPED_FILE = "bridge-stopped.json";
+function bridgeStopRequested() {
+  try { return !!tempDir && fs.existsSync(path.join(tempDir, BRIDGE_STOPPED_FILE)); } catch (e) { return false; }
+}
+
 function headlessEngineIsLive() {
   try {
     var age = new Date().getTime() - fs.statSync(path.join(tempDir, HEADLESS_ENGINE_FILE)).mtime.getTime();
@@ -272,14 +282,14 @@ function writeBridgeHeartbeat() {
       protocolVersion: 1,
       commandSchemaVersion: 1,
       receiptVersion: 1,
-      state: bridgeRunning ? "running" : "waiting"
+      state: bridgeRunning && !bridgeStopRequested() ? "running" : "waiting"
     }), "utf-8"); }
     finally { fs.closeSync(descriptor); }
     fs.renameSync(stagedPath, heartbeatPath);
   } catch (e) {
     if (stagedOwned) deleteFile(stagedPath);
   }
-  if (IS_HEADLESS_ENGINE && bridgeRunning) {
+  if (IS_HEADLESS_ENGINE && bridgeRunning && !bridgeStopRequested()) {
     var enginePath = path.join(tempDir, HEADLESS_ENGINE_FILE);
     var engineStaged = enginePath + "." + ENGINE_ID + ".staged";
     var engineStagedOwned = false;
@@ -319,6 +329,7 @@ function executeScript(script, callback) {
 
 // ---- Command Processing ----
 function processCommands() {
+  if (bridgeStopRequested()) return;
   if (commandInFlight) return;
   var cmdFiles = listCommandFiles();
   // Premiere's scripting engine is stateful. Starting every discovered command
@@ -454,7 +465,17 @@ function processOneCommand(cmdFileName) {
 }
 
 // ---- Bridge Control ----
-function startBridge() {
+// Saving a new folder changes tempDir at once, but the headless engine can still
+// be using the folder the bridge started with, so Stop covers both. Start clears
+// only the folder it starts.
+var activeBridgeDir = "";
+function bridgeStopFiles() {
+  var dirs = activeBridgeDir && activeBridgeDir !== tempDir ? [activeBridgeDir, tempDir] : [tempDir];
+  return dirs.filter(function (dir) { return !!dir; }).map(function (dir) { return path.join(dir, BRIDGE_STOPPED_FILE); });
+}
+
+function startBridge(automatic) {
+  if (bridgeRunning) return;
   tempDir = document.getElementById("tempDir").value.trim();
   if (!tempDir) {
     log("Please set a temp directory", "err");
@@ -471,6 +492,21 @@ function startBridge() {
     log("Bridge directory rejected: " + e.message, "err");
     return;
   }
+  if (automatic !== true) {
+    // Only this folder: clearing an earlier one would wake the headless engine
+    // there, and a later Stop would no longer reach it.
+    deleteFile(path.join(tempDir, BRIDGE_STOPPED_FILE));
+    if (bridgeStopRequested()) {
+      setStatus("error", "Connector needs attention");
+      log("The saved Stop could not be cleared, so the bridge stays stopped.", "err");
+      return;
+    }
+  } else if (!IS_HEADLESS_ENGINE && bridgeStopRequested()) {
+    setStatus("", "Stopped");
+    log("The bridge was stopped earlier. Select Start Bridge to reconnect.");
+    return;
+  }
+  activeBridgeDir = tempDir;
   bridgeRunning = true;
   startBridgeHeartbeat();
   setStatus("waiting", "Connector running");
@@ -481,12 +517,22 @@ function startBridge() {
 
   refreshConnectionCenter();
 
+  if (pollInterval) clearInterval(pollInterval);
   pollInterval = setInterval(function () {
     if (bridgeRunning) processCommands();
   }, POLL_MS);
 }
 
 function stopBridge() {
+  var unsaved = bridgeStopFiles().filter(function (file) {
+    try {
+      ensureDir(path.dirname(file));
+      return !fs.existsSync(file) && !writeFile(file, "{}");
+    } catch (e) { return true; }
+  });
+  if (unsaved.length) {
+    log("Stop could not be saved. This panel is stopped, but the background engine may still run commands; quit Premiere Pro to stop it.", "err");
+  }
   bridgeRunning = false;
   writeBridgeHeartbeat();
   stopBridgeHeartbeat();
@@ -768,6 +814,6 @@ function handleUpdateClick() {
   }
   startBridgeHeartbeat();
   log("Auto-starting bridge...");
-  setTimeout(startBridge, 500);
+  setTimeout(function () { startBridge(true); }, 500);
   if (!restoreScheduledUpdateStatus()) setTimeout(checkForUpdates, 1200);
 })();

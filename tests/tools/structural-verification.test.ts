@@ -1,4 +1,5 @@
 import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { runInNewContext } from "node:vm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -190,11 +191,43 @@ describe("set_clip_properties verification", () => {
     mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
       app: { project: { activeSequence: { videoTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: clip } } }, audioTracks: { numTracks: 0 } } } },
     }))));
-    await expect(timeline.set_clip_properties.handler({ node_id: "c1", opacity: 50 })).resolves.toMatchObject({
-      success: false, error: expect.stringContaining("Opacity is ambiguous at property indices [0, 1]"),
+    const result = await runWithUndoTracking(true, () => timeline.set_clip_properties.handler({ node_id: "c1", opacity: 50 }));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Opacity is ambiguous at property indices [0, 1]"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
     });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "set_clip_properties").outcome).toBe("not_applied");
     expect(first.setValue).not.toHaveBeenCalled();
     expect(second.setValue).not.toHaveBeenCalled();
+  });
+
+  it("refuses a missing Opacity property before writing and does not lock later edits", async () => {
+    const clip = { nodeId: "audio-1", name: "VO", components: { numItems: 0 } };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      app: { project: { activeSequence: { audioTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: clip } } }, videoTracks: { numTracks: 0 } } } },
+    }))));
+    const result = await runWithUndoTracking(true, () => timeline.set_clip_properties.handler({ node_id: "audio-1", opacity: 50 }));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Opacity property was not found"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "set_clip_properties").outcome).toBe("not_applied");
+  });
+
+  it("refuses a missing Motion component before writing and does not lock later edits", async () => {
+    const clip = { nodeId: "c1", name: "Clip", components: { numItems: 0 } };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      app: { project: { activeSequence: { videoTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: clip } } }, audioTracks: { numTracks: 0 } } } },
+    }))));
+    const result = await runWithUndoTracking(true, () => timeline.set_clip_properties.handler({ node_id: "c1", scale: 110 }));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Motion component was not found"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "set_clip_properties").outcome).toBe("not_applied");
   });
 
   it("preflights requested properties and reads them back after writing", async () => {
@@ -455,94 +488,10 @@ describe("move_clip verification", () => {
     expect(mockedSendCommand).not.toHaveBeenCalled();
   });
 
-  it("re-finds the clip after the move rather than trusting a stale reference", async () => {
-    await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5 });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain('var after = __findClip("abc")');
-    expect(script).toContain("Math.abs(actualStartTicks - newStartTicks) > frameTicks / 1000");
-    expect(script).toContain("actualEndTicks / frameTicks");
-    expect(script).toContain("verified: true");
-  });
-
-  it("rejects an out-of-range track index instead of silently skipping the move", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 99,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain("is out of range");
-    expect(script).toContain("targetTracks.numTracks");
-  });
-
-  it("attempts the track change before writing the start time, so a failure leaves no partial edit", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 1,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    const trackMoveAt = script.indexOf("qeClip.moveToTrack");
-    const startWriteAt = script.indexOf("__writeClipSpan(clip, newStartTicks, newEndTicks)");
-    expect(trackMoveAt).toBeGreaterThan(-1);
-    expect(startWriteAt).toBeGreaterThan(-1);
-    expect(trackMoveAt).toBeLessThan(startWriteAt);
-    // A silent moveToTrack no-op must stop before the time write, not after it.
-    const trackCheckAt = script.indexOf("afterMove.trackIndex !== 1");
-    expect(trackCheckAt).toBeGreaterThan(trackMoveAt);
-    expect(trackCheckAt).toBeLessThan(startWriteAt);
-  });
-
-  it("writes both timeline edges and verifies duration and source in/out (#550)", async () => {
-    await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5 });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).not.toContain("clip.start = __secondsToTicks");
-    expect(script).toContain("var newEndTicks = newStartTicks + spanTicks");
-    expect(script).toContain("__writeClipSpan(clip, newStartTicks, newEndTicks)");
-    expect(script).toContain("visible duration changed from");
-    expect(script).toContain("source in/out points changed, so the clip was trimmed or slipped rather than moved");
-    // Without a track change the vacated range is safe to write back.
-    expect(script).toContain("__writeClipSpan(after.clip, originalStartTicks, originalEndTicks)");
-    expect(script).toContain("The clip was restored to its original timeline range.");
-  });
-
-  it("does not rewrite the original range onto the new track after a failed combined move", async () => {
-    await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5, new_track_index: 1 });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).not.toContain("__writeClipSpan(after.clip, originalStartTicks, originalEndTicks)");
-    expect(script).toContain("its original range is not rewritten automatically");
-    // moveToTrack may corrupt end on its own; the span is re-asserted first.
-    expect(script).toContain("__writeClipSpan(afterMove.clip, originalStartTicks, originalEndTicks)");
-    expect(script).toContain("Premiere changed the clip duration during the track move");
-  });
-
-  it("matches the QE clip by start time because QE item indices include gaps", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 1,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain('String(cand.type) !== "Clip"');
-    expect(script).not.toContain("getItemAt(result.clipIndex)");
-  });
-
-  it("verifies the clip actually landed on the requested track", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 1,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain("after.trackIndex !== 1");
-    expect(script).toContain("qeClip.moveToTrack(videoDelta, audioDelta, \"0\", false)");
-  });
-
   it("does not emit any track-move code when no track change was requested", async () => {
     await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5 });
     const script = mockedSendCommand.mock.calls.at(-1)[0];
     expect(script).not.toContain("moveToTrack");
-    expect(script).not.toContain("after.trackIndex !==");
   });
 });
 

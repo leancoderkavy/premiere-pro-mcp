@@ -92,10 +92,6 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
             description: "Out point in seconds. Provide this, in_seconds, or both.",
           },
         },
-        anyOf: [
-          { required: ["in_seconds"] },
-          { required: ["out_seconds"] },
-        ],
       },
       handler: async (args: { in_seconds?: number; out_seconds?: number }) => {
         if (args.in_seconds === undefined && args.out_seconds === undefined) {

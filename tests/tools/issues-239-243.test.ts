@@ -239,14 +239,13 @@ describe("project-item source range units", () => {
     expect(result).toMatchObject({ success: false, error: expect.stringContaining("did not apply the requested project-item in point") });
   });
 
-  it("advertises non-negative in/out seconds and requires at least one field", () => {
+  it("advertises non-negative in/out seconds and refuses a call with neither field", async () => {
     const tool = getSourceMonitorTools(bridgeOptions).set_source_in_out;
     expect(tool.parameters.properties.in_seconds).toMatchObject({ type: "number", minimum: 0 });
     expect(tool.parameters.properties.out_seconds).toMatchObject({ type: "number", minimum: 0 });
-    expect(tool.parameters.anyOf).toEqual([
-      { required: ["in_seconds"] },
-      { required: ["out_seconds"] },
-    ]);
+    // Anthropic rejects a top-level anyOf (#1030), so the handler enforces the rule.
+    expect(tool.parameters).not.toHaveProperty("anyOf");
+    expect(await tool.handler({})).toMatchObject({ success: false, error: "Provide in_seconds, out_seconds, or both." });
   });
 
   it.each([

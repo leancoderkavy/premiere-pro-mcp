@@ -61,7 +61,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
         const suppress = args.suppress_ui !== false ? "true" : "false";
         const binLookup = args.target_bin
           ? `var targetBin = __findBin("${escapeForExtendScript(args.target_bin)}");
-             if (!targetBin) return __error(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found: ${escapeForExtendScript(args.target_bin)}");`
+             if (!targetBin) return __refuse(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found: ${escapeForExtendScript(args.target_bin)}");`
           : `var targetBin = app.project.rootItem;`;
 
         const script = buildToolScript(`
@@ -72,7 +72,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           var filePaths = [${paths}];
           var missing = [];
           for (var m = 0; m < filePaths.length; m++) if (!new File(filePaths[m]).exists) missing.push(filePaths[m]);
-          if (missing.length) return __error("No file exists at: " + missing.join(", ") + ". Nothing was imported.");
+          if (missing.length) return __refuse("No file exists at: " + missing.join(", ") + ". Nothing was imported.");
           function __childIds() {
             var ids = {};
             var count = __childCount(targetBin);
@@ -147,7 +147,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
         }
         const folderBinLookup = args.target_bin
           ? `var targetBin = __findBin("${escapeForExtendScript(args.target_bin)}");
-             if (!targetBin) return __error(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found: ${escapeForExtendScript(args.target_bin)}");`
+             if (!targetBin) return __refuse(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found: ${escapeForExtendScript(args.target_bin)}");`
           : `var targetBin = app.project.rootItem;`;
         const script = buildToolScript(`
           if (!app.project || !app.project.rootItem || !app.project.rootItem.children || !app.project.sequences) {
@@ -155,7 +155,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           }
           ${folderBinLookup}
           var folder = new Folder("${escapeForExtendScript(resolvedFolder)}");
-          if (!folder.exists) return __error("Folder not found: ${escapeForExtendScript(args.folder_path)}");
+          if (!folder.exists) return __refuse("Folder not found: ${escapeForExtendScript(args.folder_path)}");
           
           var files = folder.getFiles();
           var filePaths = [];
@@ -165,7 +165,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
             }
           }
           
-          if (filePaths.length === 0) return __error("No files found in folder");
+          if (filePaths.length === 0) return __refuse("No files found in folder");
           
           function folderTreeItems(parent, entries) {
             var children = parent.children;
@@ -181,7 +181,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           }
           var before = [], after = [], treeReadable = true;
           try { folderTreeItems(targetBin, before); } catch (eBefore) {
-            return __error("Cannot inspect the destination before import: " + eBefore.toString() + ". Nothing was imported.");
+            return __refuse("Cannot inspect the destination before import: " + eBefore.toString() + ". Nothing was imported.");
           }
           var importSuccess = false, hostError = null;
           try { importSuccess = app.project.importFiles(filePaths, true, targetBin, false); }

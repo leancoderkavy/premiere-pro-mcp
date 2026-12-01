@@ -349,8 +349,18 @@ async function main() {
   debugLog("Starting MCP server...");
   debugLog(`Temp directory: ${tempDir}`);
 
-  // Clean up any stale files from previous sessions
-  cleanupTempDir(bridgeOptions);
+  // Clean up any stale files from previous sessions. A rejected bridge directory
+  // is a local configuration problem: name the rejection on stderr (the generic
+  // fatal handler would only print "Error") and still exit without using it.
+  try {
+    cleanupTempDir(bridgeOptions);
+  } catch (error) {
+    console.error(
+      "[premiere-pro-mcp] Bridge directory check failed; refusing to start:",
+      error instanceof Error ? error.message : String(error),
+    );
+    process.exit(1);
+  }
 
   let uxpBridge: UxpWebSocketBridge | undefined;
   let lazyUxp: LazyUxpStart | undefined;
@@ -373,7 +383,7 @@ async function main() {
         debugLog(`UXP bridge listening on ws://${address.host}:${address.port}${address.path}`);
       },
       onBusy: () => console.error(
-        "[premiere-pro-mcp] UXP loopback port is busy; UXP tools stay unavailable and the bind is retried until it frees up.",
+        "[premiere-pro-mcp] UXP loopback port is busy; the first UXP tool call in this process asks the other server to hand the panel over. The bind is also retried until the port frees up.",
       ),
       onError: (error) => console.error("[premiere-pro-mcp] UXP bridge failed to start:", telemetryErrorType(error)),
     });

@@ -7,9 +7,11 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getSequenceTools } from "../../src/tools/sequence.js";
 import { getAdvancedTools } from "../../src/tools/advanced.js";
 import { getTimelineTools } from "../../src/tools/timeline.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const bridgeOptions = { tempDir: "/tmp/test", timeoutMs: 1000 };
@@ -181,8 +183,13 @@ describe("unnest_sequence refuses unsafe unnests and verifies placements (#642)"
   }
 
   async function unnest(app: unknown) {
-    const script = await scriptFor(sequenceTools.unnest_sequence.handler, { node_id: "nest-clip" });
+    const script = await runWithUndoTracking(true, () => scriptFor(sequenceTools.unnest_sequence.handler, { node_id: "nest-clip" }));
     return execute(script, { app });
+  }
+
+  function expectNotApplied(result: { success: boolean; error?: string; data?: Record<string, unknown> }) {
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "unnest_sequence").outcome).toBe("not_applied");
   }
 
   it("unnests and verifies each clip's start and source in/out", async () => {
@@ -198,9 +205,9 @@ describe("unnest_sequence refuses unsafe unnests and verifies placements (#642)"
   it("refuses a trimmed nest without changing the timeline", async () => {
     const { app, parentV, nestClip } = fixture({ nestOutSeconds: 1.5 });
     const result = await unnest(app);
-    expect(result.success).toBe(false);
     expect(result.error).toContain("trimmed");
     expect(result.error).toContain("nothing was changed");
+    expectNotApplied(result);
     expect(parentV[0].items).toEqual([nestClip]);
     expect(parentV[1].items).toHaveLength(0);
   });
@@ -209,9 +216,9 @@ describe("unnest_sequence refuses unsafe unnests and verifies placements (#642)"
     const { app, parentV, nestClip } = fixture();
     const blocker = parentV[1].add(new FakeClip("blocker", "Blocker", new FakeItem("x", "X", 10), t(11.5), t(13), 0, t(1.5)));
     const result = await unnest(app);
-    expect(result.success).toBe(false);
     expect(result.error).toContain("already occupied by Blocker");
     expect(result.error).toContain("nothing was changed");
+    expectNotApplied(result);
     expect(parentV[0].items).toEqual([nestClip]);
     expect(parentV[1].items).toEqual([blocker]);
   });
@@ -221,8 +228,8 @@ describe("unnest_sequence refuses unsafe unnests and verifies placements (#642)"
     const original = itemA.getOutPoint.bind(itemA);
     itemA.getOutPoint = (type: number) => { if (type === 2) throw new Error("unreadable"); return original(type); };
     const result = await unnest(app);
-    expect(result.success).toBe(false);
     expect(result.error).toContain("other-media timing is unreadable");
+    expectNotApplied(result);
     expect(parentV[0].items).toEqual([nestClip]);
     expect(parentV[1].items).toHaveLength(0);
   });
@@ -231,9 +238,9 @@ describe("unnest_sequence refuses unsafe unnests and verifies placements (#642)"
     const { app, parentV, nestClip, itemA } = fixture();
     itemA.marks[2] = { in: 0, out: t(10) };
     const result = await unnest(app);
-    expect(result.success).toBe(false);
     expect(result.error).toMatch(/^Unnest refused; nothing was changed\. A also has audio/);
     expect(result.error).toContain("Track.overwriteClip");
+    expectNotApplied(result);
     expect(parentV[0].items).toEqual([nestClip]);
     expect(parentV[1].items).toHaveLength(0);
   });
@@ -242,18 +249,43 @@ describe("unnest_sequence refuses unsafe unnests and verifies placements (#642)"
     const { app, parentV, nestClip, itemB } = fixture();
     itemB.maxOutTicks = 0;
     const result = await unnest(app);
-    expect(result.success).toBe(false);
     expect(result.error).toMatch(/^Unnest refused; nothing was changed\. Premiere did not accept a source range of 1s from 0s on project item B/);
+    expectNotApplied(result);
     expect(parentV[0].items).toEqual([nestClip]);
     expect(parentV[1].items).toHaveLength(0);
     expect(itemB.marks[1]).toEqual({ in: 0, out: t(10) });
+  });
+
+  it("does not claim not_applied when a rejected range leaves source marks changed", async () => {
+    const { app, parentV, nestClip, itemB } = fixture();
+    // The host shortens Out to 0.5 s and then rejects every longer value.
+    itemB.setOutPoint = function (_seconds: number, mediaType: number) { this.marks[mediaType].out = t(0.52); };
+    const result = await unnest(app);
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "unknown", timelineChanged: false, marksRestored: false } });
+    expect(result.error).toContain("marks could not be restored on: B");
+    expect(parentV[0].items).toEqual([nestClip]);
+  });
+
+  it("finishes the read-only checks on every item before it writes any source marks", async () => {
+    const { app, itemA, itemB } = fixture();
+    itemB.marks[2] = { in: 0, out: t(10) };
+    const writes: string[] = [];
+    for (const item of [itemA, itemB]) {
+      const setIn = item.setInPoint.bind(item);
+      item.setInPoint = (seconds, mediaType) => { writes.push(item.name); setIn(seconds, mediaType); };
+    }
+    const result = await unnest(app);
+    expect(result.error).toContain("B also has audio");
+    expectNotApplied(result);
+    expect(writes).toEqual([]);
   });
 
   it("refuses when a destination track is locked", async () => {
     const { app, parentV, nestClip } = fixture();
     parentV[1].locked = true;
     const result = await unnest(app);
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining("is locked") });
+    expect(result.error).toContain("is locked");
+    expectNotApplied(result);
     expect(parentV[0].items).toEqual([nestClip]);
   });
 

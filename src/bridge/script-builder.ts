@@ -1986,6 +1986,15 @@ function __sequenceMarkWriteSeconds(seq, ticks, restoring) {
   return ((restoring ? Math.round(samples) : Math.ceil(samples)) + 0.25) / hz;
 }
 
+function __sequenceMarkUnset(seq, isIn) {
+  try {
+    var value = isIn ? seq.getInPoint() : seq.getOutPoint();
+    if (value === null || value === undefined || value === "") return false;
+    var seconds = Number(value);
+    return isFinite(seconds) && seconds <= -399999;
+  } catch (markReadError) { return false; }
+}
+
 function __exportStillFrame(outputPath, ticks) {
   var seq = app.project.activeSequence;
   if (!seq) return { ok: false, error: "No active sequence", notes: [] };
@@ -2121,6 +2130,10 @@ function __exportStillFrame(outputPath, ticks) {
       notes.push("AME: no " + (wantJpeg ? "JPEG" : "PNG") + " still preset found on disk");
     } else {
       var savedIn = null, savedOut = null;
+      // The Time getters can report sequence bounds for a mark that was never
+      // set. Writing those back would leave explicit marks (issue 994), so
+      // record the unset state from the seconds getters (-400000 when unset).
+      var inWasUnset = __sequenceMarkUnset(seq, true), outWasUnset = __sequenceMarkUnset(seq, false);
       try {
         savedIn = seq.getInPointAsTime().ticks;
         savedOut = seq.getOutPointAsTime().ticks;
@@ -2150,6 +2163,7 @@ function __exportStillFrame(outputPath, ticks) {
         var startTicks = parseFloat(atTicks);
         if (!isFinite(frameTicks) || frameTicks <= 0 || !isFinite(startTicks) || startTicks < 0) return { ok: false, error: "Still-frame export requires a readable finite sequence frame grid and requested ticks", notes: notes };
         var ameMutatedMarks = false;
+        var inUnsetRestored = false, outUnsetRestored = false;
         var temporaryIn = String(savedIn), temporaryOut = String(savedOut);
         var guardedSequenceId = String(seq.sequenceID);
         if (destinationExisted || new File(outputPath).exists) amePath = qeBase + "-ame" + ext;
@@ -2173,11 +2187,21 @@ function __exportStillFrame(outputPath, ticks) {
           if (!currentSequence || String(currentSequence.sequenceID) !== guardedSequenceId || currentIn !== temporaryIn || currentOut !== temporaryOut) {
             restorationFailure = "Media Encoder still export observed a concurrent sequence/mark change; automatic restoration was refused. Inspect current sequence marks before continuing.";
           } else {
-            try { seq.setInPoint(__sequenceMarkWriteSeconds(seq, savedIn, true)); } catch (eIn) { restorationFailure = "Media Encoder still export could not restore sequence In point."; }
-            try { seq.setOutPoint(__sequenceMarkWriteSeconds(seq, savedOut, true)); } catch (eOut) { restorationFailure = "Media Encoder still export could not restore sequence Out point."; }
+            // Hosts that reject the unset value keep the bounds restore below.
+            if (inWasUnset) { try { seq.setInPoint(-400000); } catch (eUnsetIn) {} }
+            if (outWasUnset) { try { seq.setOutPoint(-400000); } catch (eUnsetOut) {} }
+            inUnsetRestored = inWasUnset && __sequenceMarkUnset(seq, true);
+            outUnsetRestored = outWasUnset && __sequenceMarkUnset(seq, false);
+            if ((inWasUnset && !inUnsetRestored) || (outWasUnset && !outUnsetRestored)) notes.push("AME: an unset sequence in/out point could not be cleared again, so its previous bounds were written");
+            if (!inUnsetRestored) try { seq.setInPoint(__sequenceMarkWriteSeconds(seq, savedIn, true)); } catch (eIn) { restorationFailure = "Media Encoder still export could not restore sequence In point."; }
+            if (!outUnsetRestored) try { seq.setOutPoint(__sequenceMarkWriteSeconds(seq, savedOut, true)); } catch (eOut) { restorationFailure = "Media Encoder still export could not restore sequence Out point."; }
             var finallyIn = null, finallyOut = null;
             try { finallyIn = String(seq.getInPointAsTime().ticks); finallyOut = String(seq.getOutPointAsTime().ticks); } catch (eFinally) {}
-            if (finallyIn === null || finallyOut === null || isNaN(parseFloat(finallyIn)) || isNaN(parseFloat(finallyOut)) || Math.abs(parseFloat(finallyIn) - parseFloat(savedIn)) > __TICK_MATCH_TOL || Math.abs(parseFloat(finallyOut) - parseFloat(savedOut)) > __TICK_MATCH_TOL) restorationFailure = "Media Encoder still export left sequence in/out points unrestored; inspect marks or Undo before continuing.";
+            inUnsetRestored = inUnsetRestored && __sequenceMarkUnset(seq, true);
+            outUnsetRestored = outUnsetRestored && __sequenceMarkUnset(seq, false);
+            var inMatches = inUnsetRestored || (finallyIn !== null && Math.abs(parseFloat(finallyIn) - parseFloat(savedIn)) <= __TICK_MATCH_TOL);
+            var outMatches = outUnsetRestored || (finallyOut !== null && Math.abs(parseFloat(finallyOut) - parseFloat(savedOut)) <= __TICK_MATCH_TOL);
+            if (!inMatches || !outMatches) restorationFailure = "Media Encoder still export left sequence in/out points unrestored; inspect marks or Undo before continuing.";
           }
         }
         // Premiere 26.x setters can throw or silently no-op. A still file is
@@ -2187,9 +2211,9 @@ function __exportStillFrame(outputPath, ticks) {
           try { restoredIn = seq.getInPointAsTime().ticks; } catch (eRi) {}
           try { restoredOut = seq.getOutPointAsTime().ticks; } catch (eRo) {}
           var restoreTol = ((frameTicks && !isNaN(frameTicks)) ? frameTicks : (TICKS_PER_SECOND / 24)) / 1000;
-          var inRestored = restoredIn != null && !isNaN(parseFloat(restoredIn))
+          var inRestored = inUnsetRestored || restoredIn != null && !isNaN(parseFloat(restoredIn))
             && Math.abs(parseFloat(restoredIn) - parseFloat(savedIn)) <= restoreTol;
-          var outRestored = restoredOut != null && !isNaN(parseFloat(restoredOut))
+          var outRestored = outUnsetRestored || restoredOut != null && !isNaN(parseFloat(restoredOut))
             && Math.abs(parseFloat(restoredOut) - parseFloat(savedOut)) <= restoreTol;
           if (!inRestored || !outRestored) {
             __stillFrameRecoveryRequired = true;
@@ -2272,17 +2296,38 @@ function __clipKeyframeBase(clip) {
 }
 
 // Marker setters accept seconds on some hosts; Time getters may be detached.
+// Canonical decimal tick string. ExtendScript Number.toFixed(0)/toString switch
+// to scientific notation at 1e15 (live 26.5.3, ~1:05:37), so exact-tick compares
+// against Premiere's decimal Time.ticks fail and writes can store "1.1e+15".
+function __tickDigits(value) {
+  if (typeof value === "string") {
+    var text = String(value).replace(/^\\s+|\\s+$/g, "");
+    if (text === "") return null;
+    if (/^\\d+$/.test(text)) return text.replace(/^0+/, "") || "0";
+  }
+  var n = Math.round(Number(value));
+  if (!isFinite(n) || n < 0) return null;
+  if (n === 0) return "0";
+  var digits = "";
+  var remaining = n;
+  while (remaining > 0) {
+    var next = Math.floor(remaining / 10);
+    var digit = Math.round(remaining - next * 10);
+    if (digit === 10) { digit = 0; next += 1; }
+    if (digit < 0) digit = 0;
+    digits = String(digit) + digits;
+    remaining = next;
+  }
+  return digits;
+}
 function __markerStoredTicks(marker, field) {
   try {
-    var text = String(marker[field].ticks).replace(/^\\s+|\\s+$/g, "");
-    if (!/^\\d+$/.test(text)) return null;
-    return text.replace(/^0+/, "") || "0";
+    return __tickDigits(String(marker[field].ticks));
   } catch (readMarkerTimeError) { return null; }
 }
 function __setMarkerTick(marker, field, ticks) {
-  var numeric = Number(ticks);
-  if (!isFinite(numeric) || numeric < 0) return false;
-  var wanted = Math.round(numeric).toFixed(0);
+  var wanted = __tickDigits(ticks);
+  if (wanted === null) return false;
   if (__markerStoredTicks(marker, field) === wanted) return true;
   try { marker[field].ticks = wanted; } catch (markerTickWriteError) {}
   if (__markerStoredTicks(marker, field) === wanted) return true;
@@ -2654,8 +2699,35 @@ function __undoStepsResult(outcome, doneKey) {
   return __result(summary);
 }
 
-// Linked partners of a clip on other tracks (its synced audio for a video
-// clip, and vice versa). getLinkedItems() returns null for unlinked clips.
+// A readable null (or an empty/self-only collection) means unlinked.
+// Missing or malformed evidence must never be treated as a singleton.
+function __linkedClipIds(clip) {
+  var id = clip.nodeId;
+  if (typeof id !== "string" || !id.length || typeof clip.getLinkedItems !== "function") throw new Error("Linked clip identity or accessor is unavailable");
+  var items = clip.getLinkedItems();
+  if (items === null) return [];
+  var count = items && items.numItems;
+  if (typeof count !== "number" || !isFinite(count) || count < 0 || Math.floor(count) !== count || count > 256) throw new Error("Linked collection is unreadable");
+  var ids = [], seen = {};
+  for (var i = 0; i < count; i++) {
+    var member = items[i], memberId = member && member.nodeId;
+    if (typeof memberId !== "string" || !memberId.length || seen["$" + memberId]) throw new Error("Linked member identity is unreadable or duplicated");
+    seen["$" + memberId] = true;
+    if (memberId !== id) ids.push(memberId);
+  }
+  return ids;
+}
+
+function __unlinkedClipGuard(clip) {
+  try {
+    if (!__linkedClipIds(clip).length) return null;
+  } catch (linkError) {
+    return __refuse("Could not prove the live clip is unlinked; inspect and preview again. " + String(linkError));
+  }
+  return __refuse("Expected an unlinked clip but live linked partners were found; inspect and preview again.");
+}
+
+// Linked partners on other tracks (for example synced audio for video).
 function __linkedPartnerClips(result) {
   var partners = [];
   var linked = null;
@@ -2836,7 +2908,8 @@ function __transitionSnapshot(track) {
   }
   return result;
 }
-function __transitionEditGuard(seq, scopes) {
+function __transitionEditGuard(seq, scopes, reportError) {
+  var fail = reportError || __error;
   var affected = [], seen = {};
   try {
     for (var si = 0; si < scopes.length; si++) {
@@ -2850,9 +2923,9 @@ function __transitionEditGuard(seq, scopes) {
       }
     }
   } catch (transitionReadError) {
-    return __error("Transition safety could not be inspected; no edit was attempted. Inspect the track in Premiere before retrying. " + String(transitionReadError), { mutationOutcome: "not_applied", timelineChanged: false, mutationAttempted: false, transitionsAffected: null });
+    return fail("Transition safety could not be inspected; no edit was attempted. Inspect the track in Premiere before retrying. " + String(transitionReadError), { mutationOutcome: "not_applied", timelineChanged: false, mutationAttempted: false, transitionsAffected: null });
   }
-  if (affected.length) return __error("The edit could strand an attached transition. Use remove_transition for the listed indices, or edit the transition in Premiere, then inspect and retry; nothing changed.", { mutationOutcome: "not_applied", timelineChanged: false, mutationAttempted: false, transitionsAffected: affected });
+  if (affected.length) return fail("The edit could strand an attached transition. Use remove_transition for the listed indices, or edit the transition in Premiere, then inspect and retry; nothing changed.", { mutationOutcome: "not_applied", timelineChanged: false, mutationAttempted: false, transitionsAffected: affected });
   return null;
 }
 
@@ -3152,7 +3225,7 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     if (lk) lockedList.push(parts[pi].type + " track " + parts[pi].index);
   }
   if (lockedList.length) {
-    return { ok: false, error: "Insert refused; nothing was changed. These tracks must shift but are locked: " + lockedList.join(", ") + ". Unlock them or use scope 'target_tracks' (which will desync other tracks)." };
+    return { ok: false, refusedBeforeChange: true, error: "Insert refused; nothing was changed. These tracks must shift but are locked: " + lockedList.join(", ") + ". Unlock them or use scope 'target_tracks' (which will desync other tracks)." };
   }
 
   var shiftPlan = [];
@@ -3548,7 +3621,10 @@ function __captureRestorationReceipt(data) {
 function __readUndoIndex() {
   try {
     app.enableQE();
-    var v = Number(qe.project.undoStackIndex());
+    var index = qe.project.undoStackIndex();
+    if (typeof index !== "number" && typeof index !== "string") return null;
+    if (typeof index === "string" && !index.replace(/^\\s+|\\s+$/g, "")) return null;
+    var v = Number(index);
     return isFinite(v) ? v : null;
   } catch (eUndoIdx) {
     return null;

@@ -46,6 +46,12 @@ export const MAX_CHUNK_SIZE = 50;
 export const MAX_REPORTED_CLIPS = 200;
 /** Seconds past the plan's last caption that the overlap guard also covers: importMGT places the template's default length before it is trimmed. */
 export const OVERLAP_GUARD_SECONDS = 10;
+/**
+ * The template's default length is unknown until importMGT has placed it (the font probe is
+ * itself an import) and has no upper bound. Before anything is removed or imported, the rest of
+ * the track after the first caption must therefore hold no clip of another kind.
+ */
+export const UNBOUNDED_TRACK_END_SECONDS = 1_000_000_000;
 /** Start times above this lose tick precision as doubles. */
 const MAX_START_SECONDS = 8 * 3600;
 
@@ -959,13 +965,13 @@ async function runAddCaptionGraphics(args: Record<string, unknown>, bridgeOption
   if (sequence.edit_points_truncated) warnings.push("The sequence has more edit points than the host collected; later cuts were not used for snapping.");
 
   // 3. Look at the track: this tool's earlier clips and anything else in the way.
-  const inspect = await hostCall(buildGraphicsTrackInspectScript(options.track_index, options.name_prefix, rangeStart, rangeEnd + OVERLAP_GUARD_SECONDS), bridgeOptions);
+  const inspect = await hostCall(buildGraphicsTrackInspectScript(options.track_index, options.name_prefix, rangeStart, UNBOUNDED_TRACK_END_SECONDS), bridgeOptions);
   if (!inspect.ok) return captionNotApplied(`Could not inspect video track ${options.track_index}: ${inspect.error ?? "unknown error"}. Nothing was changed.`);
   if (inspect.data.locked === true) return captionNotApplied(`Video track ${options.track_index} is locked; unlock it first. Nothing was changed.`);
   const overlapCount = Number(inspect.data.overlapCount ?? 0);
   if (overlapCount > 0) {
     return captionNotApplied(
-      `${overlapCount} other clip(s) on video track ${options.track_index} overlap the captions' time range (plus ${OVERLAP_GUARD_SECONDS} s for the template's default length); nothing was changed. Use another, empty track (add_track) and pass its track_index.`,
+      `${overlapCount} other clip(s) on video track ${options.track_index} overlap the captions or sit later on that track. The template's default length is unknown until it is imported and could overwrite them, so nothing was changed. Use another, empty video track (add_track) or move those clips.`,
       { overlapping_clips: inspect.data.overlapping, range_seconds: [rangeStart, rangeEnd] },
     );
   }
@@ -977,7 +983,7 @@ async function runAddCaptionGraphics(args: Record<string, unknown>, bridgeOption
     }
     const removal = await hostCall(buildGraphicsRemoveScript(options.track_index, options.name_prefix), bridgeOptions);
     if (!removal.ok) return { success: false, error: `Removing the earlier caption clips failed: ${removal.error ?? "unknown error"}. Inspect the track before retrying.`, data: { outcome: "unknown", removal: removal.data } };
-    const after = await hostCall(buildGraphicsTrackInspectScript(options.track_index, options.name_prefix, rangeStart, rangeEnd + OVERLAP_GUARD_SECONDS), bridgeOptions);
+    const after = await hostCall(buildGraphicsTrackInspectScript(options.track_index, options.name_prefix, rangeStart, UNBOUNDED_TRACK_END_SECONDS), bridgeOptions);
     const remaining = Number(after.data.staleCount ?? NaN);
     if (!after.ok || !Number.isFinite(remaining)) {
       return { success: false, error: "Could not read the track back after removing the earlier caption clips, so nothing new was placed. Inspect the track before retrying.", data: { outcome: "unknown", removal: removal.data } };
@@ -1067,16 +1073,14 @@ async function runAddCaptionGraphics(args: Record<string, unknown>, bridgeOption
   for (let ci = 0; ci < chunkList.length; ci++) {
     const chunk = chunkList[ci];
     // importMGT places the template's default length before it is trimmed: nothing foreign may start inside it.
+    // The whole track was checked before the first write; check again once the length is measured.
     const chunkLastStart = chunk[chunk.length - 1].start;
     if (defaultLengthSeconds !== null && chunkLastStart + defaultLengthSeconds > rangeEnd + OVERLAP_GUARD_SECONDS) {
-      const windowEnd = chunkLastStart + defaultLengthSeconds;
-      const look = await hostCall(buildGraphicsTrackInspectScript(options.track_index, options.name_prefix, chunkLastStart, windowEnd), bridgeOptions);
-      if (!look.ok) {
-        return failRun(`Could not check video track ${options.track_index} before chunk ${ci + 1}: ${look.error ?? "unknown error"}. Stopped after ${placed.length} clip(s).`, {});
-      }
+      const look = await hostCall(buildGraphicsTrackInspectScript(options.track_index, options.name_prefix, chunkLastStart, chunkLastStart + defaultLengthSeconds), bridgeOptions);
+      if (!look.ok) return failRun(`Could not check video track ${options.track_index} before chunk ${ci + 1}: ${look.error ?? "unknown error"}. Stopped after ${placed.length} clip(s).`, {});
       if (Number(look.data.overlapCount ?? 0) > 0) {
         return failRun(
-          `Stopped before chunk ${ci + 1} of ${chunkList.length}: ${Number(look.data.overlapCount)} other clip(s) on video track ${options.track_index} start within the template's default length (${defaultLengthSeconds} s) after caption ${chunk[chunk.length - 1].index + 1}'s start, and importMGT would overwrite them. Move them, use another track, or caption a shorter part (from_s / to_s). Stopped after ${placed.length} clip(s).`,
+          `Stopped before chunk ${ci + 1} of ${chunkList.length}: ${Number(look.data.overlapCount)} other clip(s) on video track ${options.track_index} start within the template's default length (${defaultLengthSeconds} s) after caption ${chunk[chunk.length - 1].index}; importMGT would overwrite them. Use another, empty video track (add_track) or move those clips.`,
           { overlapping_clips: look.data.overlapping, template_default_length_seconds: defaultLengthSeconds },
         );
       }

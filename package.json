@@ -1,7 +1,7 @@
 {
   "name": "premiere-pro-mcp",
   "mcpName": "io.github.leancoderkavy/premiere-pro",
-  "version": "1.31.0",
+  "version": "1.32.0",
   "description": "MCP server for Adobe Premiere Pro with 453 core AI video editing tools, a guarded After Effects MOGRT studio, and a capability-aware UXP bridge for supported Premiere workflows.",
   "main": "dist/index.js",
   "types": "./dist/index.d.ts",
@@ -229,10 +229,10 @@
   "dependencies": {
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
-    "@posthog/core": "1.69.1",
-    "@posthog/types": "1.425.1",
+    "@posthog/core": "1.69.2",
+    "@posthog/types": "1.427.1",
     "jose": "^6.2.18",
-    "posthog-node": "5.74.0",
+    "posthog-node": "6.0.6",
     "ws": "^8.23.0",
     "zod": "^4.6.7"
   },

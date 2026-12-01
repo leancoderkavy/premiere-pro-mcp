@@ -187,8 +187,9 @@ describe("Adobe Premiere 26.3 UXP public MCP catalog", () => {
         expected_project_guid: { type: "string", minLength: 1, maxLength: 512 },
         expected_unique_id: { type: "string", minLength: 1, maxLength: 512 },
       },
-      oneOf: [{ required: ["project_item_id"] }, { required: ["sequence_guid"] }],
     });
+    // The handler enforces exactly one target; a top-level union is rejected by Anthropic (#1030).
+    expect(tools.inspect_unique_object_identity_uxp.parameters).not.toHaveProperty("oneOf");
     expect(tools.inspect_track_item_identity_uxp.parameters).toMatchObject({
       type: "object",
       additionalProperties: false,

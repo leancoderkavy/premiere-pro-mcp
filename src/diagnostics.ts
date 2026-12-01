@@ -342,7 +342,9 @@ export function buildFirstRunReport(
           boundary: "connected",
           state: "needs_attention",
           message: "Premiere Pro did not answer the safe connection check.",
-          repair: "In Premiere Pro, open Window > Extensions > MCP Bridge and make sure it says Running. Close any open Premiere dialog, then try again.",
+          repair: backend === "uxp"
+            ? "In Premiere Pro, open Window > UXP Plugins > MCP for Adobe Premiere Pro and make sure it says Connected. Claude Desktop can run two copies of this server (Chat and Code/Cowork) that share one UXP loopback port; a UXP tool call asks the copy that holds it to hand the panel over. If this check still fails, wait for the other copy to finish its current command, then try again."
+            : "In Premiere Pro, open Window > Extensions > MCP Bridge and make sure it says Running. Close any open Premiere dialog, then try again.",
         },
         {
           id: "active_project",
@@ -362,7 +364,9 @@ export function buildFirstRunReport(
         },
       ],
       nextStep: "Reconnect the Premiere Connector, then run this safe check again.",
-      repair: "If the Connector still does not respond, run get_capabilities to compare the selected bridge directory with the CEP panel, then run premiere-pro-mcp --diagnose-cep and follow its repair guidance.",
+      repair: backend === "uxp"
+        ? "If the UXP panel still does not respond, confirm Window > UXP Plugins > MCP for Adobe Premiere Pro says Connected. Two Claude Desktop sessions share one UXP port: wait for the other session to finish its command, then run this check again so it can hand the panel over."
+        : "If the Connector still does not respond, run get_capabilities to compare the selected bridge directory with the CEP panel, then run premiere-pro-mcp --diagnose-cep and follow its repair guidance.",
     };
   }
 

@@ -237,7 +237,8 @@ describe("edit plan validation and apply coverage", () => {
     expect(script).toContain("function __planFindClip");
     // TrackItem.remove(true, ...) does not ripple on 25.2; the verified ripple delete does.
     expect(script).not.toContain("remove(true, true)");
-    expect(script).toContain("var ripple0 = (function () { var __result = function (d)");
+    expect(script).toMatch(/var ripple0 = \(function \(\) \{\s+function __result\(data\) \{ return \{ success: true, data: data \}; \}/);
+    expect(script).toContain('return __error(message, { mutationOutcome: "not_applied", timelineChanged: false });');
     expect(script).toContain("app.project.activeSequence = seq");
     expect(result).toEqual({ success: false, error: "Premiere rejected the edit (operation apply-remove)" });
     expect(auditSink.mock.calls.map(([event]) => event.outcome)).toEqual(["started", "failed"]);
