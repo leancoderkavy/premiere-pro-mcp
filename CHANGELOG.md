@@ -6,11 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.32.0] - 2026-12-01
+
+### Added
+
+- `move_clip` moves linked clips together and verifies every member; `include_linked: false` moves only the selected clip and checks that its partners stayed put (#999).
+- `add_title` accepts named text fields, lists the template's fields and flags text left at its default (#1000).
+- The CEP panel has an experimental agent chat, off by default, that runs a signed-in Claude Code, Codex or Grok command-line tool (#989). Its scripts load only after you turn it on. It needs the matching installed server version, downloads nothing, and limits that server to `inspect,edit` authority. It can edit the open project without asking first. A feature tour introduces it and can be replayed from Settings.
+
+### Changed
+
+- Stop in the CEP panel is saved in the private bridge folder. The visible panel and the headless engine both honour it, including after a reload, until you select Start. Start/Stop is available on every panel tab.
+- `add_caption_graphics` now refuses, before it removes or imports anything, when another clip overlaps the captions or sits anywhere later on the track. A template's default length is unknown until it is imported and has no upper bound (#996). Use an empty video track.
+
 ### Fixed
 
-- A stdio server that refuses its bridge directory at startup now prints the reason on stderr (`Bridge directory check failed; refusing to start: ...`) instead of only `Fatal error: Error`, and still exits without using the directory. The ACL, ownership and ancestor checks are unchanged (#1010).
+- `set_source_in_out` and `inspect_unique_object_identity_uxp` no longer advertise a top-level `anyOf` or `oneOf`, which made Anthropic reject every Claude Code request. The handlers enforce the same rules, and a test checks the listed schemas (#1030).
+- Markers past about 1:05:37 keep exact decimal tick values, and marker names, comments and colours are written before the tick check (#1020).
+- The Windows ancestor check ignores `Delete` on a volume root, which cannot be deleted or renamed. `DeleteSubdirectoriesAndFiles`, `ChangePermissions` and `TakeOwnership` on the root, and `Delete` on every other ancestor, are still refused (#1010).
+- A Media Encoder still capture restores sequence In/Out points to unset when they were unset before. If the host rejects the unset value, their previous bounds are written and reported. This does not explain why the capture wrote no frames on Premiere 27 (#994).
+- `transcribe_audio` no longer uploads the source file when Channel Volume or Panner changes, has keyframes or cannot be read (#1006).
+- An audio transition is reported as `not_applied` only when the transitions and undo position are confirmed unchanged (#1001).
+- Confirmed pre-write refusals are reported as `not_applied`, so they no longer lock later edits, in: clipboard attribute copies (#1029), `unnest_sequence` (#1028), media imports (#1027), `set_clip_properties` (#1026), effects (#1025), `add_transition` (#1018), `delete_track` (#1017), `add_transition_to_clip` (#1014), and `ripple_delete`, including inside edit plans (#1011).
+- UXP connection guidance points to the UXP panel and explains the port shared by two Claude Desktop copies. The authenticated handoff added in 1.31.0 still moves the panel to the copy that needs it; commands are not relayed between copies (#992, #993).
+- A stdio server that refuses its bridge directory at startup now prints the reason on stderr (`Bridge directory check failed; refusing to start: ...`) instead of only `Fatal error: Error`, and still exits without using the directory (#1010).
 - `export_sequence_review_frames`, `export_sequence_marker_review_frames` and the clip review-frames tool keep each frame's failure reason and capture notes (QE, Media Encoder) when no frame was written, instead of returning only "Premiere did not write any review frames" (#994).
-- The UXP first-run check now points at Window > UXP Plugins and mentions the shared loopback port, instead of the CEP Extensions panel.
+
+### Dependencies
+
+- `posthog-node` 6.0.6, plus grouped minor and patch updates (#1023, #1024).
+
+### Verification boundary
+
+- Automated checks cover package behavior only. No live Premiere Pro or After Effects host was run for this release, on Windows or macOS. The agent chat has not been run inside Premiere Pro.
+- Client install pins and the README latest-published heading stay on verified npm `1.31.0` until `1.32.0` is published.
 
 ## [1.31.0] - 2026-11-11
 
