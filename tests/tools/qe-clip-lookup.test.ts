@@ -292,7 +292,12 @@ describe("copy_effects_between_clips value-copy delegation", () => {
   it("surfaces an unknown effect and does not start a value copy", async () => {
     mockedSendCommand.mockResolvedValueOnce(listing([]) as never);
     const result = await clipboard.copy_effects_between_clips.handler({ source_node_id: "b", target_node_id: "a", effect_name: "Missing FX" } as never) as any;
-    expect(result).toMatchObject({ success: false, error: "The source clip has no Missing FX effect; nothing was changed." });
+    expect(result).toMatchObject({
+      success: false,
+      error: "The source clip has no Missing FX effect; nothing was changed.",
+      data: { mutationOutcome: "not_applied", timelineChanged: false },
+    });
+    expect(mutationReceipt(result.success, result.data, { dispatched: true }, "copy_effects_between_clips").outcome).toBe("not_applied");
     expect(mockedSendCommand).toHaveBeenCalledTimes(1);
   });
 
