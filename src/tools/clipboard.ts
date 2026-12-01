@@ -22,6 +22,11 @@ type PasteClipAttributesArgs = {
   apply_missing_effects?: boolean;
 };
 
+/** Pre-write refusal after a dispatched listing, so later Premiere edits are not locked. */
+function notApplied(error: string) {
+  return { success: false as const, error, data: { mutationOutcome: "not_applied" as const, timelineChanged: false as const } };
+}
+
 /** Maximum keyframes copied per property; larger curves are reported instead of truncated. */
 const PASTE_ATTRIBUTES_MAX_KEYS_PER_PROPERTY = 500;
 
@@ -68,11 +73,11 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
     var OPAQUE_REASON = "Premiere did not expose this parameter as a readable number, boolean, string, or numeric array, so it cannot be copied or verified (masks, curves, and custom effect data fall in this group).";
 
     var srcFound = __findClip(SOURCE_ID);
-    if (!srcFound) return __error("Source clip not found in the active sequence: " + SOURCE_ID);
+    if (!srcFound) return __refuse("Source clip not found in the active sequence: " + SOURCE_ID);
     var tgtFound = __findClip(TARGET_ID);
-    if (!tgtFound) return __error("Target clip not found in the active sequence: " + TARGET_ID);
+    if (!tgtFound) return __refuse("Target clip not found in the active sequence: " + TARGET_ID);
     if (srcFound.trackType !== tgtFound.trackType) {
-      return __error("Source is on a " + srcFound.trackType + " track but target is on a " + tgtFound.trackType + " track; paste_clip_attributes only copies between clips of the same track type. No changes were made.");
+      return __refuse("Source is on a " + srcFound.trackType + " track but target is on a " + tgtFound.trackType + " track; paste_clip_attributes only copies between clips of the same track type. No changes were made.");
     }
     var trackType = srcFound.trackType;
     var src = srcFound.clip;
@@ -552,10 +557,10 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
         if (!listing.success) return listing;
         const found = listing.data as { names: string[]; source: string; target: string };
         if (!found || !Array.isArray(found.names)) {
-          return { success: false, error: "Premiere returned an invalid source effect list; no effects were copied." };
+          return notApplied("Premiere returned an invalid source effect list; no effects were copied.");
         }
         if (!found.names.length) {
-          return { success: false, error: args.effect_name ? `The source clip has no ${args.effect_name} effect; nothing was changed.` : "The source clip has no non-intrinsic effects to copy; nothing was changed." };
+          return notApplied(args.effect_name ? `The source clip has no ${args.effect_name} effect; nothing was changed.` : "The source clip has no non-intrinsic effects to copy; nothing was changed.");
         }
         const pasted = await tools.paste_clip_attributes.handler({
           source_node_id: args.source_node_id,
@@ -694,7 +699,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!srcComp) return __error("Effect not found on source clip: ${escapeForExtendScript(args.effect_name)}");
+          if (!srcComp) return __refuse("Effect not found on source clip: ${escapeForExtendScript(args.effect_name)}");
 
           for (var i = 0; i < tgtResult.clip.components.numItems; i++) {
             if (tgtResult.clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}") {
@@ -702,7 +707,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!tgtComp) return __error("Effect not found on target clip: ${escapeForExtendScript(args.effect_name)}");
+          if (!tgtComp) return __refuse("Effect not found on target clip: ${escapeForExtendScript(args.effect_name)}");
 
           function valuesMatch(left, right) {
             if (typeof left === "number" && typeof right === "number") return Math.abs(left - right) < 0.000001;

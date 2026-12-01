@@ -23,4 +23,27 @@ describe("effect-copy receipt safety", () => {
     expect(result).toMatchObject({ success: true, data: { ...evidence, verified: false, valuesCopied: false, copiedEffects: 0, copied: [] } });
     expect(mutationReceipt(result.success, result.data, { dispatched: true }, "copy_effects_between_clips").outcome).toBe(expected);
   });
+
+  it("keeps an empty source-effect listing as not_applied after the listing was dispatched", async () => {
+    send.mockResolvedValueOnce({ success: true, data: { names: [], source: "Source", target: "Target" } } as never);
+    const result = await tool.handler({ source_node_id: "source", target_node_id: "target", effect_name: "Missing FX" });
+    expect(result).toMatchObject({
+      success: false,
+      error: "The source clip has no Missing FX effect; nothing was changed.",
+      data: { mutationOutcome: "not_applied", timelineChanged: false },
+    });
+    expect(mutationReceipt(result.success, result.data, { dispatched: true }, "copy_effects_between_clips").outcome).toBe("not_applied");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an invalid source-effect listing as not_applied after the listing was dispatched", async () => {
+    send.mockResolvedValueOnce({ success: true, data: { names: null, source: "Source", target: "Target" } } as never);
+    const result = await tool.handler({ source_node_id: "source", target_node_id: "target" });
+    expect(result).toMatchObject({
+      success: false,
+      error: "Premiere returned an invalid source effect list; no effects were copied.",
+      data: { mutationOutcome: "not_applied", timelineChanged: false },
+    });
+    expect(mutationReceipt(result.success, result.data, { dispatched: true }, "copy_effects_between_clips").outcome).toBe("not_applied");
+  });
 });
