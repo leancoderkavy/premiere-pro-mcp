@@ -110,6 +110,7 @@ describe("marker integer tick storage", () => {
     try {
       expect(runInNewContext(`${getHelpersSource()}\n__tickDigits(${wanted})`)).toBe(wanted);
       expect(runInNewContext(`${getHelpersSource()}\n__tickDigits(1e15)`)).toBe("1000000000000000");
+      for (const blank of ['""', '"   "']) expect(runInNewContext(`${getHelpersSource()}\n__tickDigits(${blank})`)).toBeNull();
       let stored = "0";
       const marker = {
         get start() {

@@ -1,7 +1,7 @@
 /* MCP for Adobe Premiere Pro - in-panel AI agent host.
  *
  * Runs inside the CEP panel's Node context, after main.js. It drives the
- * official CLIs the user is already signed in to (Claude Code, Codex, Grok)
+ * official CLIs the user is already signed in to (Claude Code, Codex)
  * headless, one turn at a time. Each CLI reaches Premiere through the
  * premiere-pro-mcp stdio server, which talks to this panel's file bridge.
  * The CLIs get only the Premiere MCP tools: no shell, file, browser or web.
@@ -34,7 +34,9 @@
   var LIVE_MODELS_FILE = path.join(DATA_DIR, "models.json");
   var CODEX_HOME = env.CODEX_HOME || path.join(HOME, ".codex");
 
-  var ACCOUNTS = ["ClaudeAccount", "ChatGPTAccount", "GrokAccount"];
+  // Grok stays off. Its tool calls are approved automatically, and it is not
+  // known whether it can be kept away from the user's other MCP servers.
+  var ACCOUNTS = ["ClaudeAccount", "ChatGPTAccount"];
   var LABELS = { ClaudeAccount: "Claude", ChatGPTAccount: "ChatGPT", GrokAccount: "Grok" };
   var TOOL_PACKS = ["full", "essential", "inspection", "assistant-edit", "captions", "delivery", "intake"];
 
@@ -364,10 +366,13 @@
   }
 
   function createSession(backend, model, thinking) {
+    if (ACCOUNTS.indexOf(backend) === -1) throw new Error("This account isn't available in the agent chat.");
     var exe = exeFor(backend);
     if (!exe) throw new Error(LABELS[backend] + " isn't installed on this computer.");
     var launch = mcpLaunch();
     var session = { backend: backend, exe: exe, model: model, thinking: thinking, resumeId: null, turn: 0, hidden: {} };
+    // The bridge folder and tool set can change between replies.
+    session.refreshLaunch = function () { launch = mcpLaunch(); };
 
     if (backend === "ClaudeAccount") {
       session.extraEnv = { MCP_TIMEOUT: "120000" };
@@ -529,6 +534,7 @@
   function runTurn(session, userText, observer, cancel) {
     session.turn++;
     var prompt = session.buildPrompt(userText);
+    session.refreshLaunch();
     var args = session.buildArgs(prompt);
     return new Promise(function (resolve, reject) {
       var child;
@@ -539,9 +545,9 @@
         return;
       }
       var cancelled = false;
-      cancel.kill = function () {
+      cancel.kill = function (force) {
         cancelled = true;
-        launcher.killTree(child);
+        launcher.killTree(child, force === true);
       };
       var failure = null;
       var buffer = "";
@@ -816,8 +822,8 @@
     if (running) post({ type: "running", value: true });
   }
 
-  function resetSession() {
-    if (running) running.kill();
+  function resetSession(force) {
+    if (running) running.kill(force === true);
     session = null;
   }
 
@@ -890,7 +896,7 @@
     post({ type: "sent" });
     showConversation(false);
     var cancel = { kill: function () { cancel.requested = true; } };
-    running = { kill: function () { cancel.kill(); } };
+    running = { kill: function (force) { cancel.kill(force); } };
     post({ type: "running", value: true });
 
     var resumed = false;
@@ -1185,9 +1191,16 @@
     }
   }
 
+  // Closing or reloading the panel must not leave an agent sending edits that
+  // the headless engine would still run.
+  if (window.addEventListener) {
+    window.addEventListener("beforeunload", function () { resetSession(true); });
+    window.addEventListener("unload", function () { resetSession(true); });
+  }
+
   window.MCPAgentHost = {
     /** Stops any reply before the chat is turned off. */
-    shutdown: resetSession,
+    shutdown: function () { resetSession(true); },
     postMessage: function (msg) {
       try {
         handle(msg || {});

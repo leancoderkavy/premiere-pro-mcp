@@ -2302,6 +2302,7 @@ function __clipKeyframeBase(clip) {
 function __tickDigits(value) {
   if (typeof value === "string") {
     var text = String(value).replace(/^\\s+|\\s+$/g, "");
+    if (text === "") return null;
     if (/^\\d+$/.test(text)) return text.replace(/^0+/, "") || "0";
   }
   var n = Math.round(Number(value));

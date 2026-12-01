@@ -9,11 +9,10 @@
 
   if (typeof IS_HEADLESS_ENGINE !== "undefined" && IS_HEADLESS_ENGINE) return;
 
-  var LABELS = { ClaudeAccount: "Claude", ChatGPTAccount: "ChatGPT", GrokAccount: "Grok" };
+  var LABELS = { ClaudeAccount: "Claude", ChatGPTAccount: "ChatGPT" };
   var INSTALL_PAGES = {
     ClaudeAccount: "https://code.claude.com/docs/en/setup",
     ChatGPTAccount: "https://github.com/openai/codex",
-    GrokAccount: "https://docs.x.ai/",
   };
   // The chat approves Premiere tools by itself, so the server it starts gets less
   // authority than the default: no export, filesystem or unsafe scripting. This
@@ -74,13 +73,15 @@
           : null;
         return native || findOnPath("codex");
       }
-      if (backend === "GrokAccount") {
-        return findOnPath("grok") || existing(path.join(home, ".grok", "bin", isWindows ? "grok.exe" : "grok"));
-      }
       return null;
     }
 
     function openConsole(title, exe, args) {
+      // cmd.exe expands % even inside quotes, and a line break would end the
+      // AppleScript string, so refuse such a path instead of quoting it.
+      if (isWindows ? /[\r\n"%&|^<>!]/.test(exe) : /[\r\n]/.test(exe)) {
+        return Promise.reject(new Error("Sign-in can't be opened from this folder because its path has special characters. Sign in from a terminal, then press Refresh."));
+      }
       return new Promise(function (resolve, reject) {
         var child;
         if (isWindows) {
@@ -99,7 +100,7 @@
     function signIn(backend) {
       var exe = exeFor(backend);
       if (!exe) return Promise.reject(new Error(LABELS[backend] + " sign-in isn't available on this computer."));
-      var args = { ClaudeAccount: "auth login", ChatGPTAccount: "login", GrokAccount: "login" }[backend];
+      var args = { ClaudeAccount: "auth login", ChatGPTAccount: "login" }[backend];
       var wait = openConsole("Sign in to " + LABELS[backend], exe, args);
       // Terminal on macOS returns at once; give the browser login time before re-checking.
       return isWindows ? wait : wait.then(function () { return new Promise(function (done) { setTimeout(done, 30000); }); });
@@ -137,33 +138,58 @@
       var node = nodeExe();
       if (!node) throw new Error("Node.js wasn't found, so the Premiere MCP server can't start. Install Node.js 20.19 or later, then restart Premiere Pro.");
       if (!bridgeDir) throw new Error("The Premiere bridge folder isn't set.");
-      var serverEnv = { PREMIERE_TEMP_DIR: bridgeDir, PREMIERE_MCP_CAPABILITIES: SERVER_CAPABILITIES };
-      if (toolPack && toolPack !== "full") serverEnv.PREMIERE_MCP_TOOL_PACKS = toolPack;
-      return { command: node, args: [installedServer()], env: serverEnv };
+      return {
+        command: node,
+        args: [installedServer()],
+        env: {
+          PREMIERE_TEMP_DIR: bridgeDir,
+          PREMIERE_MCP_CAPABILITIES: SERVER_CAPABILITIES,
+          PREMIERE_MCP_TOOL_PACKS: toolPack || "full",
+        },
+      };
     }
 
-    /** Stops the tool and everything it started, including the MCP server. */
-    function killTree(child) {
-      try {
-        if (isWindows) {
-          childProcess.spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-        } else {
-          // spawnAgent starts a new process group on macOS, so signal the group.
-          nodeKill(-child.pid);
-        }
-      } catch (e) {
-        try { child.kill("SIGTERM"); } catch (ignored) {}
+    /**
+     * Stops the tool and everything it started, including the MCP server.
+     * force: the panel is about to unload, so no later step can run.
+     */
+    function killTree(child, force) {
+      if (!child || !child.pid) return;
+      if (isWindows) {
+        // Wait for taskkill, so a reload cannot get ahead of it. Use its full
+        // path so a PATH entry cannot replace it.
+        var taskkill = path.join(env.SystemRoot || env.SYSTEMROOT || "C:\\Windows", "System32", "taskkill.exe");
+        var result = null;
+        try {
+          result = childProcess.spawnSync(taskkill, ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5000 });
+        } catch (e) {}
+        if (!result || result.error || result.status !== 0) endChild(child);
+        return;
+      }
+      // spawnAgent starts a new process group on macOS, so signal the group.
+      signalGroup(child, force ? "SIGKILL" : "SIGTERM");
+      if (!force) {
+        setTimeout(function () {
+          if (child.exitCode === null && child.signalCode === null) signalGroup(child, "SIGKILL");
+        }, 2000);
       }
     }
 
-    function nodeKill(pid) { options.require("process").kill(pid, "SIGTERM"); }
+    function signalGroup(child, signal) {
+      try { options.require("process").kill(-child.pid, signal); } catch (e) { endChild(child); }
+    }
+
+    function endChild(child) {
+      try { child.kill("SIGKILL"); } catch (e) {}
+    }
 
     function spawnAgent(exe, args, cwd, extraEnv) {
       return childProcess.spawn(exe, args, {
         cwd: cwd,
         windowsHide: true,
         detached: !isWindows,
-        env: Object.assign({}, env, extraEnv || {}),
+        // Also limit the CLI's own environment, in case it passes that on.
+        env: Object.assign({}, env, extraEnv || {}, { PREMIERE_MCP_CAPABILITIES: SERVER_CAPABILITIES }),
       });
     }
 

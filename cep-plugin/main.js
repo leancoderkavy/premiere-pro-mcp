@@ -465,7 +465,16 @@ function processOneCommand(cmdFileName) {
 }
 
 // ---- Bridge Control ----
+// Saving a new folder changes tempDir at once, but the headless engine can still
+// be using the folder the bridge started with, so Stop and Start cover both.
+var activeBridgeDir = "";
+function bridgeStopFiles() {
+  var dirs = activeBridgeDir && activeBridgeDir !== tempDir ? [activeBridgeDir, tempDir] : [tempDir];
+  return dirs.filter(function (dir) { return !!dir; }).map(function (dir) { return path.join(dir, BRIDGE_STOPPED_FILE); });
+}
+
 function startBridge(automatic) {
+  if (bridgeRunning) return;
   tempDir = document.getElementById("tempDir").value.trim();
   if (!tempDir) {
     log("Please set a temp directory", "err");
@@ -483,7 +492,7 @@ function startBridge(automatic) {
     return;
   }
   if (automatic !== true) {
-    deleteFile(path.join(tempDir, BRIDGE_STOPPED_FILE));
+    bridgeStopFiles().forEach(deleteFile);
     if (bridgeStopRequested()) {
       setStatus("error", "Connector needs attention");
       log("The saved Stop could not be cleared, so the bridge stays stopped.", "err");
@@ -494,6 +503,7 @@ function startBridge(automatic) {
     log("The bridge was stopped earlier. Select Start Bridge to reconnect.");
     return;
   }
+  activeBridgeDir = tempDir;
   bridgeRunning = true;
   startBridgeHeartbeat();
   setStatus("waiting", "Connector running");
@@ -504,13 +514,20 @@ function startBridge(automatic) {
 
   refreshConnectionCenter();
 
+  if (pollInterval) clearInterval(pollInterval);
   pollInterval = setInterval(function () {
     if (bridgeRunning) processCommands();
   }, POLL_MS);
 }
 
 function stopBridge() {
-  if (tempDir && !writeFile(path.join(tempDir, BRIDGE_STOPPED_FILE), "{}") && !bridgeStopRequested()) {
+  var unsaved = bridgeStopFiles().filter(function (file) {
+    try {
+      ensureDir(path.dirname(file));
+      return !fs.existsSync(file) && !writeFile(file, "{}");
+    } catch (e) { return true; }
+  });
+  if (unsaved.length) {
     log("Stop could not be saved. This panel is stopped, but the background engine may still run commands; quit Premiere Pro to stop it.", "err");
   }
   bridgeRunning = false;

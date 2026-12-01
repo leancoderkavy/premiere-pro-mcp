@@ -23,6 +23,7 @@ type Host = {
   shutdown: () => void;
 };
 
+
 function loadHost(options: { headless?: boolean; bridgeRunning?: boolean } = {}) {
   const data = tempRoot();
   const startBridge = vi.fn();
@@ -87,9 +88,12 @@ describe("CEP agent chat host", () => {
   it("limits each CLI to the Premiere MCP tools", () => {
     const host = read("agent-host.cjs");
     for (const flag of ['"--allowedTools", "mcp__premiere"', '"--tools", ""', '"--strict-mcp-config"',
-      '"--setting-sources", ""', '"--sandbox", "read-only"', '"--tools", "search_tool,use_tool"']) {
+      '"--setting-sources", ""', '"--sandbox", "read-only"', '"--ignore-user-config"']) {
       expect(host).toContain(flag);
     }
+    // Grok's isolation from other MCP servers is unverified, so it cannot be chosen.
+    expect(host).toContain('var ACCOUNTS = ["ClaudeAccount", "ChatGPTAccount"];');
+    expect(host).toContain('if (ACCOUNTS.indexOf(backend) === -1) throw');
   });
 
   it("folds narration between steps into one step group", () => {
@@ -109,17 +113,19 @@ describe.each(["win32", "darwin"])("CEP agent launcher on %s", (platform) => {
       files.set(entry, "");
       files.set(path.join(modules, "premiere-pro-mcp", "package.json"), JSON.stringify({ name: "premiere-pro-mcp", ...installed }));
     }
-    const spawn = vi.fn(() => ({ pid: 42, on() {} }));
+    const spawn = vi.fn(() => ({ pid: 42, exitCode: null, signalCode: null, kill: vi.fn(), on() {} }));
+    const spawnSync = vi.fn((): { status: number } => ({ status: 0 }));
+    const timers: Array<() => void> = [];
     const kill = vi.fn();
     const window: Record<string, any> = {};
-    runInNewContext(read("agent-launcher.cjs"), { window, Promise, JSON, setTimeout });
+    runInNewContext(read("agent-launcher.cjs"), { window, Promise, JSON, setTimeout: (fn: () => void) => timers.push(fn) });
     const api = window.MCPAgentLauncher.create({
       version: "9.9.9",
       env: { APPDATA: "C:\\Users\\u\\AppData\\Roaming", ...env },
       require: (name: string) => ({
         path,
         os: { platform: () => platform, homedir: () => home },
-        child_process: { spawn },
+        child_process: { spawn, spawnSync },
         process: { kill },
         fs: {
           statSync: (file: string) => { if (!files.has(file)) throw new Error("ENOENT"); return { isFile: () => true }; },
@@ -128,7 +134,7 @@ describe.each(["win32", "darwin"])("CEP agent launcher on %s", (platform) => {
         },
       } as Record<string, unknown>)[name],
     });
-    return { api, entry, files, spawn, kill, path };
+    return { api, entry, files, spawn, spawnSync, timers, kill, path };
   }
 
   it("runs only the matching installed server, without wider inherited authority", () => {
@@ -138,6 +144,8 @@ describe.each(["win32", "darwin"])("CEP agent launcher on %s", (platform) => {
     expect({ ...launch.env }).toEqual({
       PREMIERE_TEMP_DIR: "/private/bridge", PREMIERE_MCP_CAPABILITIES: "inspect,edit", PREMIERE_MCP_TOOL_PACKS: "essential",
     });
+    // "full" is explicit, so an inherited tool pack cannot replace the choice.
+    expect(api.mcpLaunch("/private/bridge", "full").env.PREMIERE_MCP_TOOL_PACKS).toBe("full");
   });
 
   it.each([
@@ -157,17 +165,44 @@ describe.each(["win32", "darwin"])("CEP agent launcher on %s", (platform) => {
   });
 
   it("stops the whole process tree", () => {
-    const { api, spawn, kill } = launcher();
+    const { api, spawn, spawnSync, timers, kill } = launcher(undefined, { SystemRoot: "D:\\Win", PREMIERE_MCP_CAPABILITIES: "unsafe-script" });
     const child = api.spawnAgent("/bin/claude", ["-p"], "/work", { EXTRA: "1" });
     expect(spawn).toHaveBeenCalledWith("/bin/claude", ["-p"], expect.objectContaining({
-      cwd: "/work", detached: platform !== "win32", env: expect.objectContaining({ EXTRA: "1" }),
+      cwd: "/work", detached: platform !== "win32",
+      env: expect.objectContaining({ EXTRA: "1", PREMIERE_MCP_CAPABILITIES: "inspect,edit" }),
     }));
+    api.killTree(undefined);
+    api.killTree({});
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+
     api.killTree(child);
     if (platform === "win32") {
-      expect(spawn).toHaveBeenLastCalledWith("taskkill", ["/pid", "42", "/T", "/F"], expect.anything());
+      expect(spawnSync).toHaveBeenCalledWith("D:\\Win\\System32\\taskkill.exe", ["/pid", "42", "/T", "/F"], expect.anything());
+      expect(child.kill).not.toHaveBeenCalled();
+      spawnSync.mockReturnValueOnce({ status: 1 });
+      api.killTree(child);
+      expect(child.kill).toHaveBeenCalledWith("SIGKILL");
     } else {
-      expect(kill).toHaveBeenCalledWith(-42, "SIGTERM");
+      expect(kill).toHaveBeenLastCalledWith(-42, "SIGTERM");
+      timers.splice(0).forEach((fn) => fn());
+      expect(kill).toHaveBeenLastCalledWith(-42, "SIGKILL");
+      // Before the panel unloads there is no time for a second step.
+      kill.mockClear();
+      api.killTree(child, true);
+      expect(kill.mock.calls).toEqual([[-42, "SIGKILL"]]);
+      expect(timers).toEqual([]);
     }
+  });
+
+  it("refuses to open a sign-in window for a path the shell could misread", async () => {
+    const folder = platform === "win32" ? "C:\\100%PATH%" : "/Users/u/a\nb";
+    const { api, files, path, spawn } = launcher(undefined, { PATH: folder });
+    files.set(path.join(folder, platform === "win32" ? "claude.exe" : "claude"), "");
+    expect(api.exeFor("ClaudeAccount")).toContain(folder);
+    await expect(api.signIn("ClaudeAccount")).rejects.toThrow("special characters");
+    expect(spawn).not.toHaveBeenCalled();
+    expect(api.exeFor("GrokAccount")).toBeNull();
   });
 });
 
@@ -195,7 +230,7 @@ describe("CEP bridge Stop", () => {
     runInNewContext([
       between("var BRIDGE_STOPPED_FILE", "function headlessEngineIsLive("),
       between("function processCommands()", "// Both the visible panel"),
-      between("function startBridge(", "function saveTempDir("),
+      between("var activeBridgeDir", "function saveTempDir("),
     ].join("\n"), state);
     return { run: (code: string) => runInNewContext(code, state), processed, statuses };
   }
@@ -226,6 +261,31 @@ describe("CEP bridge Stop", () => {
     expect(reloaded.run("bridgeRunning")).toBe(true);
     restarted.run("processCommands()");
     expect(restarted.processed).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one poll timer when Start is selected before the automatic start", () => {
+    const panel = engine(tempRoot(), false);
+    panel.run("var made = 0; setInterval = function () { made++; return made; };");
+    panel.run("startBridge(); startBridge(true); startBridge()");
+    expect(panel.run("made")).toBe(1);
+  });
+
+  it("stops and restarts the folder in use as well as a newly saved one", () => {
+    const first = tempRoot();
+    const second = tempRoot();
+    const visible = engine(first, false);
+    const headless = engine(first, true);
+    visible.run("startBridge(true)");
+    headless.run("startBridge(true)");
+    visible.run(`tempDir = ${JSON.stringify(second)}; stopBridge()`);
+    headless.run("processCommands()");
+    expect(headless.processed).not.toHaveBeenCalled();
+    const reloaded = engine(second, false);
+    reloaded.run("startBridge(true)");
+    expect(reloaded.run("bridgeRunning")).toBe(false);
+    visible.run("startBridge()");
+    headless.run("processCommands()");
+    expect(headless.processed).toHaveBeenCalledTimes(1);
   });
 
   it("has no automatic restart, folder fallback or registry lookup", () => {

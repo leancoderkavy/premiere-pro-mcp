@@ -101,7 +101,7 @@ export function moveClipScript(args: MoveClipArgs): string {
       return sameSource(current, before) && current.index === where.index && current.start === where.start && current.end === where.end;
     }
     function evidence(current, member) {
-      return { nodeId: member.id, trackType: current.type, trackIndex: current.index, startTicks: String(current.start), endTicks: String(current.end),
+      return { nodeId: member.id, trackType: current.type, trackIndex: current.index, startTicks: __tickDigits(current.start), endTicks: __tickDigits(current.end),
         inPointTicks: current.sourceIn, outPointTicks: current.sourceOut };
     }
     function failMove(message, rollback) {

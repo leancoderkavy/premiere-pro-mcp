@@ -28,7 +28,7 @@ describe("advertised tool schemas", () => {
       } while (cursor);
       expect(offenders).toEqual([]);
       expect(names).toContain("set_source_in_out");
-      expect(names.includes("inspect_unique_identity_uxp") || !withUxp || names.some((name) => name.endsWith("_uxp"))).toBe(true);
+      expect(names.includes("inspect_unique_object_identity_uxp")).toBe(withUxp);
     } finally {
       await client.close();
       await server.close();

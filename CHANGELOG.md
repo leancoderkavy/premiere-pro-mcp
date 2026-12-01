@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `move_clip` moves linked clips together and verifies every member; `include_linked: false` moves only the selected clip and checks that its partners stayed put (#999).
 - `add_title` accepts named text fields, lists the template's fields and flags text left at its default (#1000).
-- The CEP panel has an experimental agent chat, off by default, that runs a signed-in Claude Code, Codex or Grok command-line tool (#989). Its scripts load only after you turn it on. It needs the matching installed server version, downloads nothing, and limits that server to `inspect,edit` authority. It can edit the open project without asking first. A feature tour introduces it and can be replayed from Settings.
+- The CEP panel has an experimental agent chat, off by default, that runs a signed-in Claude Code or Codex command-line tool (#989). Grok is not offered, because its isolation from the user's other MCP servers is unverified. Its scripts load only after you turn it on. It needs the matching installed server version, downloads nothing, and limits that server to `inspect,edit` authority. It can edit the open project without asking first. A feature tour introduces it and can be replayed from Settings.
 
 ### Changed
 
@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `transcribe_audio` no longer uploads the source file when Channel Volume or Panner changes, has keyframes or cannot be read (#1006).
 - An audio transition is reported as `not_applied` only when the transitions and undo position are confirmed unchanged (#1001).
 - Confirmed pre-write refusals are reported as `not_applied`, so they no longer lock later edits, in: clipboard attribute copies (#1029), `unnest_sequence` (#1028), media imports (#1027), `set_clip_properties` (#1026), effects (#1025), `add_transition` (#1018), `delete_track` (#1017), `add_transition_to_clip` (#1014), and `ripple_delete`, including inside edit plans (#1011).
+- `unnest_sequence` finishes its read-only checks before it tests source ranges, and reports an unknown outcome, not `not_applied`, if source marks could not be restored.
 - UXP connection guidance points to the UXP panel and explains the port shared by two Claude Desktop copies. The authenticated handoff added in 1.31.0 still moves the panel to the copy that needs it; commands are not relayed between copies (#992, #993).
 - A stdio server that refuses its bridge directory at startup now prints the reason on stderr (`Bridge directory check failed; refusing to start: ...`) instead of only `Fatal error: Error`, and still exits without using the directory (#1010).
 - `export_sequence_review_frames`, `export_sequence_marker_review_frames` and the clip review-frames tool keep each frame's failure reason and capture notes (QE, Media Encoder) when no frame was written, instead of returning only "Premiere did not write any review frames" (#994).

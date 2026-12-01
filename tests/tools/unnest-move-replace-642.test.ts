@@ -256,6 +256,30 @@ describe("unnest_sequence refuses unsafe unnests and verifies placements (#642)"
     expect(itemB.marks[1]).toEqual({ in: 0, out: t(10) });
   });
 
+  it("does not claim not_applied when a rejected range leaves source marks changed", async () => {
+    const { app, parentV, nestClip, itemB } = fixture();
+    // The host shortens Out to 0.5 s and then rejects every longer value.
+    itemB.setOutPoint = function (_seconds: number, mediaType: number) { this.marks[mediaType].out = t(0.52); };
+    const result = await unnest(app);
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "unknown", timelineChanged: false, marksRestored: false } });
+    expect(result.error).toContain("marks could not be restored on: B");
+    expect(parentV[0].items).toEqual([nestClip]);
+  });
+
+  it("finishes the read-only checks on every item before it writes any source marks", async () => {
+    const { app, itemA, itemB } = fixture();
+    itemB.marks[2] = { in: 0, out: t(10) };
+    const writes: string[] = [];
+    for (const item of [itemA, itemB]) {
+      const setIn = item.setInPoint.bind(item);
+      item.setInPoint = (seconds, mediaType) => { writes.push(item.name); setIn(seconds, mediaType); };
+    }
+    const result = await unnest(app);
+    expect(result.error).toContain("B also has audio");
+    expectNotApplied(result);
+    expect(writes).toEqual([]);
+  });
+
   it("refuses when a destination track is locked", async () => {
     const { app, parentV, nestClip } = fixture();
     parentV[1].locked = true;

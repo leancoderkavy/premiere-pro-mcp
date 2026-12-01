@@ -621,6 +621,8 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           // Live 26.5.2: Track.overwriteClip with an item that also has the other
           // media type places that media too, on the matching track (or a new
           // one if it is locked), overwriting whatever is there.
+          // These checks only read, so finish them for every item before
+          // __itemAcceptsRange writes and restores any source marks.
           for (var pf = 0; pf < planned.length; pf++) {
             var otherType = mediaType === 1 ? 2 : 1;
             var otherSpan = NaN;
@@ -630,8 +632,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
               var otherLabel = otherType === 2 ? "audio" : "video";
               return __refuse("Unnest refused; nothing was changed. " + planned[pf].name + " also has " + otherLabel + ", and Premiere's Track.overwriteClip would place that " + otherLabel + " on the matching " + otherLabel + " track too, overwriting the clips there. Unnest a nest of " + reference.mediaType + "-only items, or use Premiere's Unnest command.");
             }
-            var check = __itemAcceptsRange(planned[pf].projectItem, planned[pf].inTicks, planned[pf].outTicks, mediaType);
-            if (!check.marksRestored) markWarnings.push(planned[pf].projectItem.name);
+          }
+          for (var pa = 0; pa < planned.length; pa++) {
+            var check = __itemAcceptsRange(planned[pa].projectItem, planned[pa].inTicks, planned[pa].outTicks, mediaType);
+            if (!check.marksRestored) markWarnings.push(planned[pa].projectItem.name);
+            if (!check.ok && markWarnings.length) {
+              return __error("Unnest stopped before changing the timeline. " + check.error + "." + markNote() + " Inspect those marks before another edit.", { mutationOutcome: "unknown", timelineChanged: false, marksRestored: false });
+            }
             if (!check.ok) return __refuse("Unnest refused; nothing was changed. " + check.error + "." + markNote());
           }
 
