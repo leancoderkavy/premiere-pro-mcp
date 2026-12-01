@@ -209,6 +209,20 @@ describe("add_transition_to_clip and batch_add_transitions readback", () => {
     expect(result).toMatchObject({ success: false, data: { outcome: "committed_unverified", timelineChanged: true, added: 1, requestedCount: 2, failedCuts: [1] } });
   });
 
+  it("refuses a stale clip id as not_applied without adding a transition", async () => {
+    const host = hostWith((cut) => [cut - 0.5, cut + 0.5]);
+    const result = await runWithUndoTracking(true, () =>
+      tools.add_transition_to_clip.handler({ node_id: "gone", transition_name: "Cross Dissolve" }),
+    ) as { success: boolean; error?: string; data?: Record<string, unknown> };
+    expect(result).toMatchObject({
+      success: false,
+      error: "Clip not found",
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "add_transition_to_clip").outcome).toBe("not_applied");
+    expect(host.calls()).toBe(0);
+  });
+
   it("add_transition_to_clip verifies a dissolve that covers the clip start", async () => {
     const drift = 2726 / TICKS;
     hostWith((cut) => [cut - (12 * FRAME) / TICKS + drift, cut + (13 * FRAME) / TICKS + drift]);

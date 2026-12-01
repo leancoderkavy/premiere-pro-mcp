@@ -122,4 +122,13 @@ describe("refusals in tool scripts", () => {
     expect(result).toMatchObject({ success: false, error: "Track not found in the Premiere DOM", data: { mutationOutcome: "not_applied", timelineChanged: false } });
     expect(mutationReceipt(false, result.data, { dispatched: true }, "add_transition").outcome).toBe("not_applied");
   });
+
+  it("add_transition_to_clip refuses a stale node ID as not_applied", async () => {
+    const run = engine({ value: 7 });
+    vi.mocked(sendCommand).mockImplementation(async (script) => run(script));
+    const tools = getTransitionsTools({});
+    const result = await runWithUndoTracking(true, () => tools.add_transition_to_clip.handler({ node_id: "000fffff", transition_name: "Cross Dissolve" })) as { success: boolean; error?: string; data?: Record<string, unknown> };
+    expect(result).toMatchObject({ success: false, error: "Clip not found", data: { mutationOutcome: "not_applied", timelineChanged: false } });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "add_transition_to_clip").outcome).toBe("not_applied");
+  });
 });
