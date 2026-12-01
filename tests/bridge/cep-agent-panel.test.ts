@@ -270,19 +270,31 @@ describe("CEP bridge Stop", () => {
     expect(panel.run("made")).toBe(1);
   });
 
-  it("stops and restarts the folder in use as well as a newly saved one", () => {
+  it("keeps an abandoned folder stopped after a switch, until it is started again", () => {
     const first = tempRoot();
     const second = tempRoot();
     const visible = engine(first, false);
     const headless = engine(first, true);
     visible.run("startBridge(true)");
     headless.run("startBridge(true)");
-    visible.run(`tempDir = ${JSON.stringify(second)}; stopBridge()`);
+    // Save updates both the field Start reads and the current folder.
+    const save = (dir: string) => visible.run(`document.getElementById("tempDir").value = tempDir = ${JSON.stringify(dir)}`);
+    save(second);
+    visible.run("stopBridge()");
     headless.run("processCommands()");
     expect(headless.processed).not.toHaveBeenCalled();
     const reloaded = engine(second, false);
     reloaded.run("startBridge(true)");
     expect(reloaded.run("bridgeRunning")).toBe(false);
+    visible.run("startBridge()");
+    expect(visible.run("bridgeRunning")).toBe(true);
+    headless.run("processCommands()");
+    expect(headless.processed).not.toHaveBeenCalled();
+    visible.run("stopBridge()");
+    headless.run("processCommands()");
+    expect(headless.processed).not.toHaveBeenCalled();
+
+    save(first);
     visible.run("startBridge()");
     headless.run("processCommands()");
     expect(headless.processed).toHaveBeenCalledTimes(1);

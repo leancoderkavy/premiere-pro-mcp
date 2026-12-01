@@ -466,7 +466,8 @@ function processOneCommand(cmdFileName) {
 
 // ---- Bridge Control ----
 // Saving a new folder changes tempDir at once, but the headless engine can still
-// be using the folder the bridge started with, so Stop and Start cover both.
+// be using the folder the bridge started with, so Stop covers both. Start clears
+// only the folder it starts.
 var activeBridgeDir = "";
 function bridgeStopFiles() {
   var dirs = activeBridgeDir && activeBridgeDir !== tempDir ? [activeBridgeDir, tempDir] : [tempDir];
@@ -492,7 +493,9 @@ function startBridge(automatic) {
     return;
   }
   if (automatic !== true) {
-    bridgeStopFiles().forEach(deleteFile);
+    // Only this folder: clearing an earlier one would wake the headless engine
+    // there, and a later Stop would no longer reach it.
+    deleteFile(path.join(tempDir, BRIDGE_STOPPED_FILE));
     if (bridgeStopRequested()) {
       setStatus("error", "Connector needs attention");
       log("The saved Stop could not be cleared, so the bridge stays stopped.", "err");

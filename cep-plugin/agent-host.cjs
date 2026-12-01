@@ -545,7 +545,11 @@
         return;
       }
       var cancelled = false;
+      var forced = false;
       cancel.kill = function (force) {
+        // Turning chat off also reloads the panel, so this can be called again.
+        if (forced) return;
+        forced = force === true;
         cancelled = true;
         launcher.killTree(child, force === true);
       };
