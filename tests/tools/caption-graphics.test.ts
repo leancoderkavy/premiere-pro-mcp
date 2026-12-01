@@ -365,7 +365,7 @@ describe("add_caption_graphics against a fake Premiere", () => {
     const result = await run({ transcript_text: THREE });
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({ outcome: "verified", verified: true, clip_count: 3, verified_count: 3, removed_existing: 0, track_index: 1 });
-    expect(calls).toEqual(["read", "inspect", "inspect", "place", "readback"]);
+    expect(calls).toEqual(["read", "inspect", "place", "readback"]);
     expect(result.data.chunks).toEqual([expect.objectContaining({ chunk: 1, clips: 3, placed_ok: 3, verified: 3, mismatch: 0 })]);
     const clips = host.tracks[1].clips as any[];
     expect(clips.map((c) => c.name)).toEqual(["Caption 001", "Caption 002", "Caption 003"]);
@@ -418,18 +418,18 @@ describe("add_caption_graphics against a fake Premiere", () => {
     const existing = [
       { track: 1, name: "Caption 001", start: 0, end: 1 },
       { track: 1, name: "Caption 002", start: 1, end: 2 },
-      { track: 1, name: "Caption 99", start: 200, end: 201 },
-      { track: 1, name: "Captions 001", start: 203, end: 204 },
-      { track: 1, name: "Far away", start: 100, end: 101 },
+      { track: 1, name: "Caption 99", start: 0, end: 0.2 },
+      { track: 1, name: "Captions 001", start: 0.2, end: 0.4 },
+      { track: 1, name: "Earlier clip", start: 0.4, end: 0.6 },
     ];
     const { host, calls } = install({ existing });
     const staleIds = (host.tracks[1].clips as any[]).filter((c) => /^Caption \d{3}$/.test(c.name)).map((c) => c.nodeId);
     const result = await run({ transcript_text: THREE });
     expect(result.success).toBe(true);
     expect(result.data.removed_existing).toBe(2);
-    expect(calls).toEqual(["read", "inspect", "remove", "inspect", "inspect", "place", "readback"]);
+    expect(calls).toEqual(["read", "inspect", "remove", "inspect", "place", "readback"]);
     const names = (host.tracks[1].clips as any[]).map((c) => c.name);
-    expect(names).toEqual(expect.arrayContaining(["Caption 99", "Captions 001", "Far away", "Caption 001", "Caption 002", "Caption 003"]));
+    expect(names).toEqual(expect.arrayContaining(["Caption 99", "Captions 001", "Earlier clip", "Caption 001", "Caption 002", "Caption 003"]));
     const ids = (host.tracks[1].clips as any[]).map((c) => c.nodeId);
     for (const stale of staleIds) expect(ids).not.toContain(stale);
     expect(host.log.removes).toBe(2);
@@ -610,57 +610,35 @@ describe("add_caption_graphics against a fake Premiere", () => {
     expect(failed.error).toContain("exact frame");
   });
 
-  it("stops before a chunk when a foreign clip starts inside the template's default length", async () => {
-    const { host, calls } = install({ mogrtSeconds: 30, existing: [{ track: 1, name: "B-roll", start: 25, end: 28 }] });
-    const result = await run({ transcript_text: THREE, chunk_size: 1 });
+  it.each([
+    ["with font_size_px", true],
+    ["with the font probe", false],
+  ])("refuses before any import when a clip sits later than a >60 s template could be guessed (%s)", async (_label, withSize) => {
+    const { host, calls } = install({ mogrtSeconds: 90, existing: [{ track: 1, name: "B-roll", start: 80, end: 85 }] });
+    const { font_size_px: size, ...noSize } = base;
+    const result = await tool.handler({ ...noSize, ...(withSize ? { font_size_px: size } : {}), transcript_text: THREE }) as any;
     expect(result.success).toBe(false);
-    expect(result.error).toContain("Stopped before chunk 1");
-    expect(result.error).toContain("assuming 60 s");
-    expect(result.data).toMatchObject({
-      mutationOutcome: "not_applied",
-      timelineChanged: false,
-      template_default_length_seconds: 60,
-      template_default_length_assumed: true,
-    });
+    expect(result.error).toContain("sit later on that track");
+    expect(result.data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false });
     expect(result.data.overlapping_clips.map((c: any) => c.name)).toEqual(["B-roll"]);
     expect(host.log.imports).toBe(0);
-    expect(calls.filter((c) => c === "place")).toHaveLength(0);
-  });
-
-  it("refuses the whole first chunk when font_size_px skipped the probe and B-roll sits past the 10 s guard", async () => {
-    const { host } = install({ mogrtSeconds: 30, existing: [{ track: 1, name: "B-roll", start: 25, end: 28 }] });
-    const result = await run({ transcript_text: THREE });
-    expect(result.success).toBe(false);
-    expect(result.error).toContain("Stopped before chunk 1");
-    expect(result.error).toContain("assuming 60 s");
-    expect(result.data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false, template_default_length_assumed: true });
-    expect(host.log.imports).toBe(0);
+    expect(calls.filter((c) => c !== "inspect" && c !== "sequence")).not.toContain("place");
     expect(host.tracks[1].clips.map((c: { name: string }) => c.name)).toEqual(["B-roll"]);
   });
 
-  it("reports a failed pre-chunk track check, and lets the run through when nothing foreign is near", async () => {
-    let inspects = 0;
-    install({ mogrtSeconds: 30 }, (_s, kind) => (kind === "inspect" && ++inspects === 2 ? { success: false, error: "bridge lost" } : undefined));
-    const stopped = await run({ transcript_text: THREE, chunk_size: 1 });
-    expect(stopped.success).toBe(false);
-    expect(stopped.error).toContain("Could not check video track 1 before chunk 1");
-    expect(stopped.data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false });
-    install({ mogrtSeconds: 30 });
-    const clear = await run({ transcript_text: THREE, chunk_size: 1 });
-    expect(clear.success).toBe(true);
-    expect(clear.data.clip_count).toBe(3);
-  });
-
-  it("learns the default length from the font probe and checks before chunk 1", async () => {
-    const { host } = install({ mogrtSeconds: 30, existing: [{ track: 1, name: "B-roll", start: 25, end: 28 }] });
-    const { font_size_px: _drop, ...noSize } = base;
-    const result = await tool.handler({ ...noSize, transcript_text: THREE }) as any;
+  it("keeps the earlier captions when a later clip blocks the replacement", async () => {
+    const { host, calls } = install({
+      mogrtSeconds: 90,
+      existing: [{ track: 1, name: "Caption 001", start: 1, end: 2 }, { track: 1, name: "B-roll", start: 80, end: 85 }],
+    });
+    const result = await run({ transcript_text: THREE, name_prefix: "Caption" });
     expect(result.success).toBe(false);
-    expect(result.error).toContain("Stopped before chunk 1");
-    expect(host.log.imports).toBe(1);
+    expect(result.data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false });
+    expect(calls).not.toContain("remove");
+    expect(host.tracks[1].clips.map((c: { name: string }) => c.name)).toEqual(["Caption 001", "B-roll"]);
   });
 
-  it("reports a failed pre-chunk check as partial after the font probe has already placed clip 1", async () => {
+  it("checks again once the default length is measured, and reports a failed check as partial", async () => {
     let inspects = 0;
     const { font_size_px: _drop, ...noSize } = base;
     install({ mogrtSeconds: 30 }, (_s, kind) => (kind === "inspect" && ++inspects === 2 ? { success: false, error: "bridge lost" } : undefined));
@@ -668,6 +646,10 @@ describe("add_caption_graphics against a fake Premiere", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("Could not check video track 1 before chunk 1");
     expect(result.data.outcome).toBe("partial");
+    install({ mogrtSeconds: 30 });
+    const clear = await run({ transcript_text: THREE, chunk_size: 1 });
+    expect(clear.success).toBe(true);
+    expect(clear.data.clip_count).toBe(3);
   });
 
   it("marks a clip committed_unverified when the font size cannot be read back after shrinking", async () => {

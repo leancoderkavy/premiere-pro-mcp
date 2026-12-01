@@ -375,6 +375,40 @@ describe("__exportStillFrame AME fallback restores sequence in/out", () => {
     expect(marks).toEqual({ inPoint: 10, outPoint: 20 });
   });
 
+  it.each([
+    ["clears", true],
+    ["falls back to the previous bounds when the host rejects", false],
+  ])("%s the unset value for marks that were never set (#994)", (_label, acceptsUnset) => {
+    // The Time getters report sequence bounds (0-20 s) while the marks are unset.
+    const marks: { in: number | null; out: number | null } = { in: null, out: null };
+    const write = (key: "in" | "out", value: number) => {
+      if (value <= -399999) { if (acceptsUnset) marks[key] = null; return; }
+      marks[key] = value;
+    };
+    let exported = false;
+    const result = runExport({
+      name: "Seq",
+      timebase: String(TICKS / 24),
+      getPlayerPosition() { return { ticks: String(TICKS * 5) }; },
+      getInPoint() { return String(marks.in ?? -400000); },
+      getOutPoint() { return String(marks.out ?? -400000); },
+      getInPointAsTime() { return { ticks: String((marks.in ?? 0) * TICKS) }; },
+      getOutPointAsTime() { return { ticks: String((marks.out ?? 20) * TICKS) }; },
+      setInPoint(value: number) { write("in", value); },
+      setOutPoint(value: number) { write("out", value); },
+      exportAsMediaDirect() { exported = true; },
+    });
+    expect(exported).toBe(true);
+    expect((result as { recoveryRequired?: boolean }).recoveryRequired).toBeUndefined();
+    if (acceptsUnset) {
+      expect(marks).toEqual({ in: null, out: null });
+    } else {
+      expect(marks.in).toBeCloseTo(0, 4);
+      expect(marks.out).toBeCloseTo(20, 4);
+      expect(result.notes?.join(" ")).toMatch(/could not be cleared again/);
+    }
+  });
+
   it("fails closed when restore setters no-op after the one-frame export", () => {
     const marks = { inPoint: 10, outPoint: 20 };
     const result = runExport({

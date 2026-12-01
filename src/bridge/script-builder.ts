@@ -1986,6 +1986,15 @@ function __sequenceMarkWriteSeconds(seq, ticks, restoring) {
   return ((restoring ? Math.round(samples) : Math.ceil(samples)) + 0.25) / hz;
 }
 
+function __sequenceMarkUnset(seq, isIn) {
+  try {
+    var value = isIn ? seq.getInPoint() : seq.getOutPoint();
+    if (value === null || value === undefined || value === "") return false;
+    var seconds = Number(value);
+    return isFinite(seconds) && seconds <= -399999;
+  } catch (markReadError) { return false; }
+}
+
 function __exportStillFrame(outputPath, ticks) {
   var seq = app.project.activeSequence;
   if (!seq) return { ok: false, error: "No active sequence", notes: [] };
@@ -2121,6 +2130,10 @@ function __exportStillFrame(outputPath, ticks) {
       notes.push("AME: no " + (wantJpeg ? "JPEG" : "PNG") + " still preset found on disk");
     } else {
       var savedIn = null, savedOut = null;
+      // The Time getters can report sequence bounds for a mark that was never
+      // set. Writing those back would leave explicit marks (issue 994), so
+      // record the unset state from the seconds getters (-400000 when unset).
+      var inWasUnset = __sequenceMarkUnset(seq, true), outWasUnset = __sequenceMarkUnset(seq, false);
       try {
         savedIn = seq.getInPointAsTime().ticks;
         savedOut = seq.getOutPointAsTime().ticks;
@@ -2150,6 +2163,7 @@ function __exportStillFrame(outputPath, ticks) {
         var startTicks = parseFloat(atTicks);
         if (!isFinite(frameTicks) || frameTicks <= 0 || !isFinite(startTicks) || startTicks < 0) return { ok: false, error: "Still-frame export requires a readable finite sequence frame grid and requested ticks", notes: notes };
         var ameMutatedMarks = false;
+        var inUnsetRestored = false, outUnsetRestored = false;
         var temporaryIn = String(savedIn), temporaryOut = String(savedOut);
         var guardedSequenceId = String(seq.sequenceID);
         if (destinationExisted || new File(outputPath).exists) amePath = qeBase + "-ame" + ext;
@@ -2173,11 +2187,21 @@ function __exportStillFrame(outputPath, ticks) {
           if (!currentSequence || String(currentSequence.sequenceID) !== guardedSequenceId || currentIn !== temporaryIn || currentOut !== temporaryOut) {
             restorationFailure = "Media Encoder still export observed a concurrent sequence/mark change; automatic restoration was refused. Inspect current sequence marks before continuing.";
           } else {
-            try { seq.setInPoint(__sequenceMarkWriteSeconds(seq, savedIn, true)); } catch (eIn) { restorationFailure = "Media Encoder still export could not restore sequence In point."; }
-            try { seq.setOutPoint(__sequenceMarkWriteSeconds(seq, savedOut, true)); } catch (eOut) { restorationFailure = "Media Encoder still export could not restore sequence Out point."; }
+            // Hosts that reject the unset value keep the bounds restore below.
+            if (inWasUnset) { try { seq.setInPoint(-400000); } catch (eUnsetIn) {} }
+            if (outWasUnset) { try { seq.setOutPoint(-400000); } catch (eUnsetOut) {} }
+            inUnsetRestored = inWasUnset && __sequenceMarkUnset(seq, true);
+            outUnsetRestored = outWasUnset && __sequenceMarkUnset(seq, false);
+            if ((inWasUnset && !inUnsetRestored) || (outWasUnset && !outUnsetRestored)) notes.push("AME: an unset sequence in/out point could not be cleared again, so its previous bounds were written");
+            if (!inUnsetRestored) try { seq.setInPoint(__sequenceMarkWriteSeconds(seq, savedIn, true)); } catch (eIn) { restorationFailure = "Media Encoder still export could not restore sequence In point."; }
+            if (!outUnsetRestored) try { seq.setOutPoint(__sequenceMarkWriteSeconds(seq, savedOut, true)); } catch (eOut) { restorationFailure = "Media Encoder still export could not restore sequence Out point."; }
             var finallyIn = null, finallyOut = null;
             try { finallyIn = String(seq.getInPointAsTime().ticks); finallyOut = String(seq.getOutPointAsTime().ticks); } catch (eFinally) {}
-            if (finallyIn === null || finallyOut === null || isNaN(parseFloat(finallyIn)) || isNaN(parseFloat(finallyOut)) || Math.abs(parseFloat(finallyIn) - parseFloat(savedIn)) > __TICK_MATCH_TOL || Math.abs(parseFloat(finallyOut) - parseFloat(savedOut)) > __TICK_MATCH_TOL) restorationFailure = "Media Encoder still export left sequence in/out points unrestored; inspect marks or Undo before continuing.";
+            inUnsetRestored = inUnsetRestored && __sequenceMarkUnset(seq, true);
+            outUnsetRestored = outUnsetRestored && __sequenceMarkUnset(seq, false);
+            var inMatches = inUnsetRestored || (finallyIn !== null && Math.abs(parseFloat(finallyIn) - parseFloat(savedIn)) <= __TICK_MATCH_TOL);
+            var outMatches = outUnsetRestored || (finallyOut !== null && Math.abs(parseFloat(finallyOut) - parseFloat(savedOut)) <= __TICK_MATCH_TOL);
+            if (!inMatches || !outMatches) restorationFailure = "Media Encoder still export left sequence in/out points unrestored; inspect marks or Undo before continuing.";
           }
         }
         // Premiere 26.x setters can throw or silently no-op. A still file is
@@ -2187,9 +2211,9 @@ function __exportStillFrame(outputPath, ticks) {
           try { restoredIn = seq.getInPointAsTime().ticks; } catch (eRi) {}
           try { restoredOut = seq.getOutPointAsTime().ticks; } catch (eRo) {}
           var restoreTol = ((frameTicks && !isNaN(frameTicks)) ? frameTicks : (TICKS_PER_SECOND / 24)) / 1000;
-          var inRestored = restoredIn != null && !isNaN(parseFloat(restoredIn))
+          var inRestored = inUnsetRestored || restoredIn != null && !isNaN(parseFloat(restoredIn))
             && Math.abs(parseFloat(restoredIn) - parseFloat(savedIn)) <= restoreTol;
-          var outRestored = restoredOut != null && !isNaN(parseFloat(restoredOut))
+          var outRestored = outUnsetRestored || restoredOut != null && !isNaN(parseFloat(restoredOut))
             && Math.abs(parseFloat(restoredOut) - parseFloat(savedOut)) <= restoreTol;
           if (!inRestored || !outRestored) {
             __stillFrameRecoveryRequired = true;

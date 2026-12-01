@@ -88,10 +88,10 @@ standard, gaps are at least 2 frames, and shorter gaps than the last column clos
   same index for the video and the audio track, so a template that carries audio places it on the
   audio track with the same index as `track_index`. The tool does not move or remove that audio.
 - **Tell how long the template really is.** `importMGT` places the template's default length before
-  the tool trims it. The tool refuses to place a chunk (and reports what it has placed) when a
-  clip of another kind starts on the track inside that default length after the chunk's last
-  caption. If `font_size_px` skipped the font probe, the template length is not known yet: the
-  tool assumes 60 s for that inspect so a later B-roll is not overwritten by the first import.
+  the tool trims it. Before it
+  removes or imports anything, the tool refuses when a clip of another kind overlaps the captions
+  or sits anywhere later on that track, because a template can be longer than any fixed guess.
+  Use an empty video track. It checks again before later chunks once the length is measured.
 
 ## Captions and the end of the sequence
 

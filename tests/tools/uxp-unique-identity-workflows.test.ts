@@ -16,8 +16,8 @@ describe("public documented UXP unique serializable identity tool", () => {
         expected_project_guid: { minLength: 1, maxLength: 512 },
         expected_unique_id: { minLength: 1, maxLength: 512 },
       },
-      oneOf: [{ required: ["project_item_id"] }, { required: ["sequence_guid"] }],
     });
+    expect(tool.parameters).not.toHaveProperty("oneOf");
     expect(tool.description).toContain("does not expose paths");
     expect(tool.operationalCapability).toMatchObject({
       backend: "UXP", minimumPremiereVersion: "26.3", hostVerificationRequired: true,
@@ -29,5 +29,9 @@ describe("public documented UXP unique serializable identity tool", () => {
       projectItemId: "item-1", expectedProjectGuid: "project-1", expectedUniqueId: "unique-1",
     });
     expect(request).toHaveBeenNthCalledWith(2, "object.uniqueIdentity.inspect", { sequenceGuid: "sequence-1" });
+    const refusal = { success: false, error: "Provide exactly one of project_item_id or sequence_guid." };
+    expect(await tool.handler({})).toEqual(refusal);
+    expect(await tool.handler({ project_item_id: "item-1", sequence_guid: "sequence-1" })).toEqual(refusal);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

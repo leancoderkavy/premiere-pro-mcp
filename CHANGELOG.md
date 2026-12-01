@@ -10,7 +10,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A stdio server that refuses its bridge directory at startup now prints the reason on stderr (`Bridge directory check failed; refusing to start: ...`) instead of only `Fatal error: Error`, and still exits without using the directory. The ACL, ownership and ancestor checks are unchanged (#1010).
 - `export_sequence_review_frames`, `export_sequence_marker_review_frames` and the clip review-frames tool keep each frame's failure reason and capture notes (QE, Media Encoder) when no frame was written, instead of returning only "Premiere did not write any review frames" (#994).
-- Two long-lived Claude Desktop instances (Chat and Code/Cowork) no longer fight over UXP loopback port 7777. The instance that loses `listen()` joins the owner as an authenticated relay client instead of retrying the bind every 3 s, so `*_uxp` tools work in both sessions (#992, KAV-388).
 - The UXP first-run check now points at Window > UXP Plugins and mentions the shared loopback port, instead of the CEP Extensions panel.
 
 ## [1.31.0] - 2026-11-11

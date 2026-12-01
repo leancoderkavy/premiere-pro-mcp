@@ -172,6 +172,20 @@ describe("move_clip linked readback", () => {
     expect(range(audio)).toEqual(oldAudio);
   });
 
+  it.each(["occupied range", "transition", "locked track"])(
+    "ignores a stationary partner's displaced %s when opting out", async scenario => {
+      const { video, audio, a } = host();
+      if (scenario === "occupied range") a.clips.push(clip("neighbor", 9 * T, 11 * T));
+      if (scenario === "transition") a.transitions.push({ start: time(8 * T - 1000), end: time(8 * T) });
+      if (scenario === "locked track") a.isLocked = () => true;
+      const oldAudio = range(audio);
+      expect(await move({ include_linked: false })).toMatchObject({ success: true, data: { outcome: "verified", verified: true } });
+      expect(video.start.ticks).toBe(String(8 * T));
+      expect(range(audio)).toEqual(oldAudio);
+      expect(audio.writes).toEqual([]);
+    },
+  );
+
   it("warns and avoids a verified receipt if a partner changes despite explicit false", async () => {
     const { video, audio } = host();
     video.onWrite = (field, tick) => { if (field === "start") audio.hostShift(6 * T); return tick; };

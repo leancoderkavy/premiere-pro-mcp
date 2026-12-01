@@ -376,19 +376,14 @@ async function main() {
     // first real request so Claude Desktop's discover-only probe never holds it.
     uxpBridge = bridge;
     lazyUxp = createLazyUxpStart({
-      start: () => bridge.startOrJoin(),
+      start: () => bridge.start(),
       isPortInUse: isLoopbackPortInUse,
       onStarted: () => {
-        const state = bridge.getState();
         const address = bridge.address();
-        if (state.route === "relay") {
-          debugLog(`UXP bridge relaying through the process on ws://${address.host}:${address.port}${address.path}`);
-        } else {
-          debugLog(`UXP bridge listening on ws://${address.host}:${address.port}${address.path}`);
-        }
+        debugLog(`UXP bridge listening on ws://${address.host}:${address.port}${address.path}`);
       },
       onBusy: () => console.error(
-        "[premiere-pro-mcp] UXP loopback port is busy; this process will retry joining the instance that holds it instead of binding again.",
+        "[premiere-pro-mcp] UXP loopback port is busy; the first UXP tool call in this process asks the other server to hand the panel over. The bind is also retried until the port frees up.",
       ),
       onError: (error) => console.error("[premiere-pro-mcp] UXP bridge failed to start:", telemetryErrorType(error)),
     });

@@ -163,6 +163,13 @@ export function moveClipScript(args: MoveClipArgs): string {
       var scopes = [], trackOrder = {};
       for (var m = 0; m < initial.length; m++) {
         var before = initial[m], index = m === 0 ? destinationTrack : before.index;
+        // include_linked:false leaves partners where they are. Only their
+        // identity and unchanged range are read back, so no displaced range,
+        // grid, lock, transition or vacancy check applies to them.
+        if (!includeLinked && m > 0) {
+          members.push({ id: ids[m], before: before, dest: before, moves: false });
+          continue;
+        }
         var dest = span(before.type, index, before.start + delta, before.end + delta);
         if (before.start < 0 || before.end <= before.start || dest.start < 0 || !isExactTick(dest.start) || !isExactTick(dest.end)) {
           return __refuse("An original or destination clip range is invalid or outside exact timeline ticks.");
@@ -181,7 +188,7 @@ export function moveClipScript(args: MoveClipArgs): string {
         var trackKey = before.type + ":" + before.index;
         if (trackOrder[trackKey] === undefined) trackOrder[trackKey] = m;
         scopes.push(before, dest);
-        members.push({ id: ids[m], before: before, dest: dest, trackOrder: trackOrder[trackKey] });
+        members.push({ id: ids[m], before: before, dest: dest, moves: true, trackOrder: trackOrder[trackKey] });
       }
       // QE changes track at the old time before the separate time move.
       if (changesTrack) scopes.push(span(primary.type, destinationTrack, primary.start, primary.end));
@@ -189,7 +196,7 @@ export function moveClipScript(args: MoveClipArgs): string {
       if (transitionFailure) return transitionFailure;
       var primaryOnly = {};
       primaryOnly["$" + ids[0]] = true;
-      for (var d = 0; d < members.length; d++) requireVacant(members[d].dest, !includeLinked && d === 0 ? primaryOnly : memberIds);
+      for (var d = 0; d < members.length; d++) if (members[d].moves) requireVacant(members[d].dest, !includeLinked && d === 0 ? primaryOnly : memberIds);
       if (changesTrack) requireVacant(scopes[scopes.length - 1], memberIds);
     } catch (preflightError) {
       return __refuse("Move preflight failed: " + String(preflightError));
