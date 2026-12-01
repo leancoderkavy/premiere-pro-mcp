@@ -60,6 +60,11 @@ describe("UXP tool handler coverage", () => {
     it.each([["required", false], ["all", true]])(`${name} handles %s arguments`, async (_label, all) => {
       const args = argsFor(tool.parameters, all);
       if (name === "manage_timeline_selection_uxp" && all) args.action = "replace";
+      // Exactly one target is accepted, and neither is marked required in the schema.
+      if (name === "inspect_unique_object_identity_uxp") {
+        delete args.sequence_guid;
+        args.project_item_id = "item-1";
+      }
       // Each manage_sequences_uxp action accepts only its own parameters, so the
       // "all properties" sweep has to narrow to one action's argument set.
       if (name === "manage_sequences_uxp" && all) {

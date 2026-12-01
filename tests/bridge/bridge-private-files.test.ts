@@ -50,13 +50,13 @@ function harness(plugin: "cep-plugin" | "after-effects-cep-plugin") {
   const callbacks: Array<() => void> = [];
   const context: Record<string, any> = {
     fs, path: { join: (...parts: string[]) => parts.join("/") }, tempDir: "/private/bridge",
-    ENGINE_ID: "engine", engineId: "engine", bridgeRunning: true, running: true,
+    BRIDGE_STOPPED_FILE: "bridge-stopped.json", ENGINE_ID: "engine", engineId: "engine", bridgeRunning: true, running: true,
     IS_HEADLESS_ENGINE: false, HEADLESS_ENGINE_FILE: "headless-engine.json",
     log() {}, setStatus() {}, commandInFlight: false,
     setInterval: (callback: () => void) => { callbacks.push(callback); return 1; },
     clearInterval() {}, cs: { evalScript: vi.fn() },
   };
-  const names = plugin === "cep-plugin" ? ["writeFile", "writeResponseFile", "deleteFile", "writeBridgeHeartbeat"] : ["writeFileAtomic", "heartbeat", "processOne", "replyFor"];
+  const names = plugin === "cep-plugin" ? ["writeFile", "writeResponseFile", "deleteFile", "bridgeStopRequested", "writeBridgeHeartbeat"] : ["writeFileAtomic", "heartbeat", "processOne", "replyFor"];
   runInNewContext(functions(`${plugin}/main.js`, names), context);
   return { fs, files, descriptors, context, callbacks, publish: plugin === "cep-plugin" ? context.writeResponseFile : context.writeFileAtomic, heartbeat: plugin === "cep-plugin" ? context.writeBridgeHeartbeat : context.heartbeat };
 }
