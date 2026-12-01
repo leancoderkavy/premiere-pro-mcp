@@ -659,17 +659,12 @@ const handlers = {
 // ---------------------------------------------------------------- Premiere MCP settings
 function renderMcp() {
   if (!state.mcp) return;
-  const field = $("mcpServerInput");
-  if (document.activeElement !== field) field.value = state.mcp.server || "";
   $("mcpServerHelp").textContent = "Now using: " + state.mcp.description;
   const sel = $("toolPackSelect");
   if (!sel.options.length) state.mcp.toolPacks.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p === "full" ? "Full catalog" : p; sel.appendChild(o); });
   sel.value = state.mcp.toolPack;
 }
-$("mcpServerSave").onclick = () => post({ type: "setMcpServer", value: $("mcpServerInput").value });
-$("mcpServerInput").addEventListener("keydown", e => { if (e.key === "Enter") post({ type: "setMcpServer", value: e.target.value }); });
 $("toolPackSelect").onchange = (e) => post({ type: "setToolPack", value: e.target.value });
-$("bridgePill").onclick = () => toast($("statusText").textContent + " - " + $("statusDetail").textContent);
 
 // Links open in the default browser, not inside the panel.
 document.addEventListener("click", (e) => {

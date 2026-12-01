@@ -346,3 +346,11 @@ footer { padding-top: 4px; }
 #latestBtn { position: relative; z-index: 5; height: 26px; margin: -34px 0 8px; }
 /* A failed step marks the group title instead of forcing the group open. */
 .worklog.has-errors .worklog-head { color: var(--err); }
+
+/* ---- Agent chat opt-in and feature tour ---- */
+.chat-toggle { display: flex; align-items: center; gap: 8px; }
+#quickBridge { flex: none; }
+.tour-target { outline: 2px solid var(--accent-premiere); outline-offset: 2px; }
+#tour { position: fixed; z-index: 50; right: 12px; bottom: 12px; left: 12px; max-width: 360px; max-height: calc(100% - 24px); margin-left: auto; padding: 12px; overflow: auto; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-2); box-shadow: 0 8px 24px #0009; }
+#tour h3, #tour p { margin: 0 0 8px; }
+#tour .dialog-buttons { flex-wrap: wrap; }

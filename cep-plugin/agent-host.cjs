@@ -32,7 +32,6 @@
   var HISTORY_DIR = path.join(DATA_DIR, "history");
   var SETTINGS_FILE = path.join(ROAMING_DATA, "PremiereAgent", "settings.json");
   var LIVE_MODELS_FILE = path.join(DATA_DIR, "models.json");
-  var NPM_GLOBAL = path.join(ROAMING_DATA, "npm");
   var CODEX_HOME = env.CODEX_HOME || path.join(HOME, ".codex");
 
   var ACCOUNTS = ["ClaudeAccount", "ChatGPTAccount", "GrokAccount"];
@@ -60,6 +59,12 @@
     "- When you finish, summarise briefly what you changed (sequence, tracks, times).",
   ].join("\n");
 
+  var launcher = window.MCPAgentLauncher.create({
+    require: nodeRequire,
+    env: env,
+    version: MCPBridgeUpdater.CURRENT_VERSION,
+  });
+
   // ------------------------------------------------------------------ files
 
   function ensureDir(dir) {
@@ -84,42 +89,10 @@
 
   function existing(file) {
     try {
-      return file && fs.statSync(file).isFile() ? file : null;
+      return fs.statSync(file).isFile() ? file : null;
     } catch (e) {
       return null;
     }
-  }
-
-  function findOnPath(name) {
-    var names = IS_WIN && !/\.(exe|cmd)$/i.test(name) ? [name + ".exe"] : [name];
-    var dirs = String(env.PATH || env.Path || "").split(path.delimiter);
-    for (var i = 0; i < dirs.length; i++) {
-      for (var j = 0; j < names.length; j++) {
-        var candidate = dirs[i] && existing(path.join(dirs[i].trim(), names[j]));
-        if (candidate) return candidate;
-      }
-    }
-    return null;
-  }
-
-  function findFile(dir, fileName, mustContain, depth) {
-    if (depth > 8) return null;
-    var entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (e) {
-      return null;
-    }
-    for (var i = 0; i < entries.length; i++) {
-      var full = path.join(dir, entries[i].name);
-      if (entries[i].isFile() && entries[i].name.toLowerCase() === fileName && full.indexOf(mustContain) !== -1) return full;
-    }
-    for (var k = 0; k < entries.length; k++) {
-      if (!entries[k].isDirectory()) continue;
-      var found = findFile(path.join(dir, entries[k].name), fileName, mustContain, depth + 1);
-      if (found) return found;
-    }
-    return null;
   }
 
   // ------------------------------------------------------------------ settings
@@ -133,7 +106,6 @@
       modelList: s.modelList || {},
       disabledModels: s.disabledModels || {},
       seenModels: s.seenModels || {},
-      mcpServer: typeof s.mcpServer === "string" ? s.mcpServer : "",
       toolPack: TOOL_PACKS.indexOf(s.toolPack) !== -1 ? s.toolPack : "full",
     };
   }
@@ -150,34 +122,8 @@
 
   // ------------------------------------------------------------------ CLI discovery
 
-  var Exes = {
-    ClaudeAccount: function () {
-      return (
-        findOnPath("claude") ||
-        existing(path.join(HOME, ".local", "bin", IS_WIN ? "claude.exe" : "claude")) ||
-        existing(path.join(NPM_GLOBAL, "node_modules", "@anthropic-ai", "claude-code", "bin", IS_WIN ? "claude.exe" : "claude"))
-      );
-    },
-    // The npm package installs a cmd shim; use the native binary it wraps so arguments pass through untouched.
-    ChatGPTAccount: function () {
-      if (IS_WIN) {
-        var pkg = path.join(NPM_GLOBAL, "node_modules", "@openai", "codex");
-        var native = findFile(pkg, "codex.exe", path.sep + "bin" + path.sep, 0);
-        if (native) return native;
-      }
-      return findOnPath("codex");
-    },
-    GrokAccount: function () {
-      return findOnPath("grok") || existing(path.join(HOME, ".grok", "bin", IS_WIN ? "grok.exe" : "grok"));
-    },
-  };
-
   function exeFor(backend) {
-    try {
-      return Exes[backend]();
-    } catch (e) {
-      return null;
-    }
+    return launcher.exeFor(backend);
   }
 
   function runCapture(exe, args, timeoutMs) {
@@ -242,93 +188,6 @@
       }));
       var account = /logged in with ([^\s.]+(?:\.[a-z]+)?)/i.exec(r.text);
       return { state: "SignedIn", detail: account ? account[1] : "signed in" };
-    });
-  }
-
-  function openConsole(title, exe, args) {
-    return new Promise(function (resolve) {
-      var child;
-      if (IS_WIN) {
-        var line = '/d /s /c "title ' + title + ' & "' + exe + '" ' + args + ' & timeout /t 4"';
-        child = childProcess.spawn("cmd.exe", [line], { detached: true, windowsHide: false, windowsVerbatimArguments: true, stdio: "ignore" });
-      } else {
-        var script = "'" + exe.replace(/'/g, "'\\''") + "' " + args;
-        child = childProcess.spawn("osascript", ["-e", 'tell application "Terminal" to do script "' + script.replace(/"/g, '\\"') + '"'], { stdio: "ignore" });
-      }
-      child.on("error", function () { resolve(); });
-      child.on("exit", function () { resolve(); });
-    });
-  }
-
-  function signIn(backend) {
-    var exe = exeFor(backend);
-    if (!exe) return Promise.reject(new Error(LABELS[backend] + " sign-in isn't available on this computer."));
-    var args = { ClaudeAccount: "auth login", ChatGPTAccount: "login", GrokAccount: "login" }[backend];
-    var wait = openConsole("Sign in to " + LABELS[backend], exe, args);
-    // On macOS Terminal returns at once; give the browser login time before re-checking.
-    return IS_WIN ? wait : wait.then(function () { return new Promise(function (r) { setTimeout(r, 30000); }); });
-  }
-
-  function npmInstallScript(pkg) {
-    return [
-      "if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {",
-      "  if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {",
-      "    Start-Process 'https://nodejs.org/en/download'",
-      "    throw 'Node.js is needed first. Install it from the page that just opened, then press Install again.'",
-      "  }",
-      "  Write-Host 'Installing Node.js first...' -ForegroundColor Cyan",
-      "  winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements",
-      "  Update-Path",
-      "  if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Node.js did not install.' }",
-      "}",
-      "npm install -g " + pkg,
-      "if ($LASTEXITCODE -ne 0) { throw \"npm install exited with code $LASTEXITCODE\" }",
-    ].join("\n");
-  }
-
-  function install(backend) {
-    if (!IS_WIN) return Promise.reject(new Error("Install " + LABELS[backend] + "'s CLI from a terminal, then press Refresh."));
-    var name = { ClaudeAccount: "Claude Code", ChatGPTAccount: "Codex CLI", GrokAccount: "Grok CLI" }[backend];
-    var steps = {
-      ClaudeAccount: "irm https://claude.ai/install.ps1 | iex",
-      ChatGPTAccount: npmInstallScript("@openai/codex"),
-      GrokAccount: npmInstallScript("@xai-official/grok"),
-    }[backend];
-    var script = [
-      "$ErrorActionPreference = 'Stop'",
-      "$Host.UI.RawUI.WindowTitle = 'Installing " + name + "'",
-      "function Update-Path { $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') }",
-      "Update-Path",
-      "try {",
-      "  Write-Host 'Installing " + name + "...' -ForegroundColor Cyan",
-      steps,
-      "  Write-Host ''",
-      "  Write-Host '" + name + " installed. Return to Premiere Pro to sign in.' -ForegroundColor Green",
-      "  Start-Sleep -Seconds 3",
-      "} catch {",
-      "  Write-Host ''",
-      "  Write-Host \"Install failed: $($_.Exception.Message)\" -ForegroundColor Red",
-      "  Read-Host 'Press Enter to close'",
-      "  exit 1",
-      "}",
-    ].join("\r\n");
-    var file = path.join(ensureDir(WORK_DIR), "install-" + backend + ".ps1");
-    fs.writeFileSync(file, script, "utf8");
-    return new Promise(function (resolve, reject) {
-      var line = '/d /s /c "start "Installing ' + name + '" /wait powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + file + '""';
-      var child = childProcess.spawn("cmd.exe", [line], { detached: true, windowsHide: true, windowsVerbatimArguments: true, stdio: "ignore" });
-      child.on("error", reject);
-      child.on("exit", function (code) {
-        // Premiere's PATH predates the install; pick up the new one for discovery.
-        try {
-          var fresh = childProcess.execFileSync("powershell.exe", ["-NoProfile", "-Command",
-            "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"],
-            { windowsHide: true, encoding: "utf8" }).trim();
-          if (fresh) env.PATH = fresh;
-        } catch (e) {}
-        if (code) reject(new Error(name + " didn't install - see the install window for why."));
-        else resolve();
-      });
     });
   }
 
@@ -467,62 +326,14 @@
 
   // ------------------------------------------------------------------ Premiere MCP server
 
-  function nodeExe() {
-    return findOnPath("node") || existing(IS_WIN ? "C:\\Program Files\\nodejs\\node.exe" : "/usr/local/bin/node") ||
-      existing("/opt/homebrew/bin/node");
-  }
-
-  /**
-   * The server keeps its title cache and project context in private folders that pass
-   * the same ownership/ancestry check as the bridge. When the user chose their own bridge
-   * folder (often because the default location fails that check), keep those folders
-   * next to it: its parent has already passed the check. Explicit settings still win.
-   */
-  function privateWorkDirs(bridgeDir) {
-    var extra = {};
-    if (!bridgeDir) return extra;
-    var bridge = path.resolve(bridgeDir);
-    var fallback = path.resolve(path.join(os.tmpdir(), "premiere-mcp-bridge"));
-    if (bridge.toLowerCase() === fallback.toLowerCase()) return extra;
-    var base = path.dirname(bridge);
-    if (!env.PREMIERE_MCP_TITLE_DIR) extra.PREMIERE_MCP_TITLE_DIR = path.join(base, "titles");
-    if (!env.PREMIERE_CONTEXT_DIR) extra.PREMIERE_CONTEXT_DIR = path.join(base, "context");
-    return extra;
-  }
-
-  /** How the CLIs start the premiere-pro-mcp stdio server. */
   function mcpLaunch() {
-    var node = nodeExe();
-    var override = (settings.mcpServer || "").trim();
-    var launch = null;
-    if (override) {
-      if (!existing(override)) throw new Error("The MCP server set in Settings wasn't found: " + override);
-      launch = /\.(c|m)?js$/i.test(override) ? { command: node, args: [override], source: "custom" } : { command: override, args: [], source: "custom" };
-    } else {
-      var globalEntry = existing(path.join(NPM_GLOBAL, "node_modules", "premiere-pro-mcp", "dist", "index.js")) ||
-        existing("/usr/local/lib/node_modules/premiere-pro-mcp/dist/index.js") ||
-        existing("/opt/homebrew/lib/node_modules/premiere-pro-mcp/dist/index.js");
-      if (globalEntry) launch = { command: node, args: [globalEntry], source: "global" };
-      else if (node) {
-        var npxCli = existing(path.join(path.dirname(node), "node_modules", "npm", "bin", "npx-cli.js")) ||
-          existing(path.join(path.dirname(node), "..", "lib", "node_modules", "npm", "bin", "npx-cli.js"));
-        if (npxCli) launch = { command: node, args: [npxCli, "-y", "premiere-pro-mcp"], source: "npx" };
-      }
-    }
-    if (!launch || !launch.command) {
-      throw new Error("Node.js wasn't found, so the Premiere MCP server can't start. Install Node.js 20.19+ (nodejs.org) and press Refresh.");
-    }
-    var serverEnv = { PREMIERE_TEMP_DIR: typeof tempDir === "string" ? tempDir : "" };
-    if (settings.toolPack && settings.toolPack !== "full") serverEnv.PREMIERE_MCP_TOOL_PACKS = settings.toolPack;
-    Object.assign(serverEnv, privateWorkDirs(serverEnv.PREMIERE_TEMP_DIR));
-    launch.env = serverEnv;
-    return launch;
+    return launcher.mcpLaunch(typeof tempDir === "string" ? tempDir : "", settings.toolPack);
   }
 
   function mcpDescription() {
     try {
-      var l = mcpLaunch();
-      return { global: "Global install", npx: "npx premiere-pro-mcp (downloads on first use)", custom: "Custom: " + path.basename(settings.mcpServer) }[l.source];
+      mcpLaunch();
+      return "Installed premiere-pro-mcp " + MCPBridgeUpdater.CURRENT_VERSION + ", limited to inspecting and editing the project";
     } catch (e) {
       return e.message;
     }
@@ -534,13 +345,6 @@
     if (typeof content === "string") return content;
     if (Array.isArray(content)) return content.filter(function (c) { return c && typeof c.text === "string"; }).map(function (c) { return c.text; }).join("\n");
     return content == null ? "" : JSON.stringify(content);
-  }
-
-  function killTree(child) {
-    try {
-      if (IS_WIN) childProcess.spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-      else child.kill("SIGTERM");
-    } catch (e) {}
   }
 
   function tomlString(s) {
@@ -566,7 +370,7 @@
     var session = { backend: backend, exe: exe, model: model, thinking: thinking, resumeId: null, turn: 0, hidden: {} };
 
     if (backend === "ClaudeAccount") {
-      session.extraEnv = { MCP_TIMEOUT: "120000" }; // npx may download the server on first use
+      session.extraEnv = { MCP_TIMEOUT: "120000" };
       session.promptOnStdin = true;
       session.buildPrompt = function (t) { return t; };
       session.buildArgs = function () {
@@ -729,7 +533,7 @@
     return new Promise(function (resolve, reject) {
       var child;
       try {
-        child = childProcess.spawn(session.exe, args, { cwd: ensureDir(WORK_DIR), windowsHide: true, env: Object.assign({}, env, session.extraEnv || {}) });
+        child = launcher.spawnAgent(session.exe, args, ensureDir(WORK_DIR), session.extraEnv);
       } catch (e) {
         reject(new Error("Couldn't start " + path.basename(session.exe) + ": " + e.message));
         return;
@@ -737,7 +541,7 @@
       var cancelled = false;
       cancel.kill = function () {
         cancelled = true;
-        killTree(child);
+        launcher.killTree(child);
       };
       var failure = null;
       var buffer = "";
@@ -917,7 +721,7 @@
 
   function bridgeSummary() {
     var running = typeof bridgeRunning !== "undefined" && bridgeRunning;
-    return running ? "Premiere connection: active" : "Premiere connection: starting…";
+    return running ? "Premiere connection: active" : "Premiere connection: stopped";
   }
 
   function pushState() {
@@ -948,7 +752,7 @@
       },
       groups: groups, accounts: accounts, modelGroups: modelGroups, keys: [],
       premiere: bridgeSummary(),
-      mcp: { server: settings.mcpServer, description: mcpDescription(), toolPack: settings.toolPack, toolPacks: TOOL_PACKS },
+      mcp: { description: mcpDescription(), toolPack: settings.toolPack, toolPacks: TOOL_PACKS },
     });
   }
 
@@ -1092,11 +896,9 @@
     var resumed = false;
     var turn;
     try {
-      // Tool calls only run while the bridge polls, so make sure it is running.
-      if (typeof bridgeRunning !== "undefined" && !bridgeRunning && typeof startBridge === "function" && !startBridge()) {
-        throw new Error("The Premiere connection couldn't start: " +
-          (typeof lastBridgeDirectoryError === "string" && lastBridgeDirectoryError ? lastBridgeDirectoryError : "no usable bridge directory.") +
-          "\n\nSet the PREMIERE_TEMP_DIR user environment variable to a folder only you can write to, then restart Premiere Pro.");
+      // A message never starts the bridge: after Stop, only Start reconnects it.
+      if (typeof bridgeRunning === "undefined" || !bridgeRunning) {
+        throw new Error("The Premiere bridge is stopped. Select Start at the top of the panel, then send your message again.");
       }
       if (!session) {
         session = createSession(backend, model.id, thinkingLevel(backend, model));
@@ -1340,20 +1142,13 @@
       case "signIn":
         status[b] = { state: "Checking", detail: "finish signing in in the window that opened…" };
         pushState();
-        signIn(b).then(null, function (e) { post({ type: "error", text: e.message }); }).then(function () {
+        launcher.signIn(b).then(null, function (e) { post({ type: "error", text: e.message }); }).then(function () {
           return getStatus(b).then(function (s) { status[b] = s; pushState(); });
         });
         break;
       case "install":
-        status[b] = { state: "Checking", detail: "installing - see the window that opened…" };
-        pushState();
-        install(b).then(null, function (e) { post({ type: "error", text: e.message }); }).then(function () {
-          return getStatus(b);
-        }).then(function (s) {
-          status[b] = s;
-          pushState();
-          if (s.state === "SignedOut" && exeFor(b)) handle({ type: "signIn", backend: b });
-        });
+        openUrl(launcher.installPage(b));
+        toast("Follow the install page, restart Premiere Pro, then sign in here.");
         break;
       case "toggleModel":
         if (running && b === settings.backend && !msg.enabled && msg.id === defaultModel(b).id) {
@@ -1382,12 +1177,6 @@
         if (settings.disabledModels[b]) settings.disabledModels[b] = settings.disabledModels[b].filter(function (x) { return x !== msg.id; });
         saveAndRefresh(wasActive && !!session);
         break;
-      case "setMcpServer":
-        if (!canLeaveChat()) break;
-        settings.mcpServer = String(msg.value || "").trim();
-        saveAndRefresh(true);
-        toast(settings.mcpServer ? "MCP server saved." : "Using the automatic MCP server.");
-        break;
       case "setToolPack":
         if (!canLeaveChat() || TOOL_PACKS.indexOf(msg.value) === -1) break;
         settings.toolPack = msg.value;
@@ -1397,6 +1186,8 @@
   }
 
   window.MCPAgentHost = {
+    /** Stops any reply before the chat is turned off. */
+    shutdown: resetSession,
     postMessage: function (msg) {
       try {
         handle(msg || {});
@@ -1410,6 +1201,8 @@
     },
     /** main.js calls this when the bridge starts or stops so the chat header and empty state stay current. */
     bridgeChanged: function () {
+      // Stopping the bridge also stops a reply, so it cannot queue more edits.
+      if (running && !bridgeRunning) running.kill();
       if (pageReady) pushState();
     },
   };

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 // close commands are named *.headless.jsx and left to the surviving headless engine.
 const source = readFileSync(new URL("../../cep-plugin/main.js", import.meta.url), "utf8");
 const between = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-const routing = between("function headlessEngineIsLive(", "function readFile(");
+const routing = between("var BRIDGE_STOPPED_FILE", "function readFile(");
 const heartbeat = between("function writeBridgeHeartbeat(", "function startBridgeHeartbeat(");
 const identity = between("var IS_HEADLESS_ENGINE = false;", "// ---- Logging ----");
 const COMMANDS = ["cmd_a.jsx", "cmd_b.headless.jsx", "cmd_c.jsx.staged", "res_a.json"];
@@ -21,7 +21,7 @@ function engine({ headless, engineFileAgeMs }: { headless: boolean; engineFileAg
     Date: class { getTime() { return now; } },
     deleteFile() {},
     fs: {
-      existsSync: () => true,
+      existsSync: (file: string) => !file.endsWith("bridge-stopped.json"),
       readdirSync: () => COMMANDS,
       statSync: (file: string) => {
         if (!file.endsWith("headless-engine.json") || engineFileAgeMs === undefined) throw Error("ENOENT");

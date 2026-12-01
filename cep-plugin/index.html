@@ -11,12 +11,13 @@
 
 <header>
   <div class="tabs">
-    <button class="tab active" data-tab="chat">Chat</button>
-    <button class="tab" data-tab="settings">Settings</button>
+    <button class="tab" id="chatTab" data-tab="chat" data-chat-only hidden>Chat</button>
+    <button class="tab active" id="settingsTab" data-tab="settings">Settings</button>
   </div>
   <div class="grow"></div>
-  <button class="bridge-pill" id="bridgePill" type="button" title="Premiere connection"><span class="bridge-dot" aria-hidden="true"></span><span class="bridge-pill-label">Premiere</span></button>
-  <div class="chat-navigation" role="group" aria-label="Conversations">
+  <button class="bridge-pill" id="bridgePill" type="button" title="Open connection details" aria-label="Open connection details"><span class="bridge-dot" aria-hidden="true"></span><span class="bridge-pill-label">Premiere</span></button>
+  <button class="small-btn" id="quickBridge" type="button">Start</button>
+  <div class="chat-navigation" role="group" aria-label="Conversations" data-chat-only hidden>
     <button class="nav-icon" id="historyToggle" title="History (Ctrl+K)" aria-label="Open chat history" aria-controls="historyView" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M5.5 8h1M5.5 11h1"/></svg>
     </button>
@@ -28,7 +29,7 @@
 
 <main id="mainContent">
 <!-- ===================== chat ===================== -->
-<div class="view" id="chatView">
+<div class="view" id="chatView" hidden>
   <div id="empty">
     <h2>What should we edit?</h2>
     <p>Describe a cut, a sequence or a change. The agent works in your open Premiere project.</p>
@@ -73,20 +74,7 @@
 </div>
 
 <!-- ===================== settings ===================== -->
-<div class="view" id="settingsView" hidden>
-  <div class="section">
-    <h4>Accounts</h4>
-    <div class="card" id="accountsCard"></div>
-  </div>
-
-  <div class="section">
-    <h4>Models</h4>
-    <div class="card" id="modelsCard"></div>
-  </div>
-
-  <!-- Bridge internals: main.js drives these elements. The bridge runs by itself, so they stay hidden. -->
-  <div id="bridgeInternals" hidden>
-    <!-- Premiere connection: the CEP file bridge the MCP server talks to. Element ids are used by main.js. -->
+<div class="view" id="settingsView">
     <div class="section" id="bridgeSection">
       <h4>Premiere connection</h4>
       <div class="card bridge-card">
@@ -115,19 +103,8 @@
     </div>
   
     <div class="section">
-      <h4>MCP server</h4>
+      <h4>Bridge folder</h4>
       <div class="card form-card">
-        <label class="field-label" for="mcpServerInput">Server entry <span class="label-faint">· blank = automatic</span></label>
-        <div class="inline-field">
-          <input class="field" id="mcpServerInput" spellcheck="false" autocomplete="off" placeholder="Auto: global install, else npx premiere-pro-mcp" aria-describedby="mcpServerHelp">
-          <button class="small-btn" id="mcpServerSave" type="button">Save</button>
-        </div>
-        <p class="hint" id="mcpServerHelp"></p>
-  
-        <label class="field-label" for="toolPackSelect">Tool set</label>
-        <select class="field" id="toolPackSelect"></select>
-        <p class="hint">Smaller sets keep the agent focused. The full catalog has every Premiere tool.</p>
-  
         <div class="section-heading">
           <label class="field-label" for="tempDir">Bridge directory</label>
           <button class="link-btn" id="btnSave" onclick="saveTempDir()" type="button" title="Save bridge directory">Save</button>
@@ -155,8 +132,36 @@
       </div>
       <p class="hint">CEP needs no UXP token. Claude Desktop's Premiere UXP Token field is only for <strong>Window → UXP Plugins</strong>.</p>
     </div>
-  
+
+  <div class="section" id="chatSection">
+    <h4>Agent chat (experimental)</h4>
+    <div class="card form-card">
+      <label class="chat-toggle"><input type="checkbox" id="chatToggle" aria-describedby="chatToggleHelp"> Turn on agent chat</label>
+      <p class="hint" id="chatToggleHelp">Off by default. When it's on, the panel looks for Claude Code, Codex and Grok on this computer and checks whether you're signed in. Your messages and the project details the agent reads go to the provider you choose. <strong>It can edit the open project without asking first.</strong> It can't use the export, file or scripting tools. Chats are saved on this computer. This feature hasn't been verified inside Premiere Pro, so use it on a copy of your project.</p>
+      <p class="hint" id="chatToggleStatus" role="status"></p>
+      <div data-chat-only hidden>
+        <label class="field-label" for="toolPackSelect">Tool set</label>
+        <select class="field" id="toolPackSelect"></select>
+        <p class="hint" id="mcpServerHelp"></p>
+      </div>
     </div>
+  </div>
+
+  <div data-chat-only hidden>
+  <div class="section">
+    <h4>Accounts</h4>
+    <div class="card" id="accountsCard"></div>
+  </div>
+
+  <div class="section">
+    <h4>Models</h4>
+    <div class="card" id="modelsCard"></div>
+  </div>
+  </div>
+
+  <div class="section">
+    <button class="link-btn" id="tourReplay" type="button">Feature tour</button>
+  </div>
 
   <!-- API keys are not used by this panel; the element stays for the shared settings renderer. -->
   <details class="card" id="keysCard" hidden><summary>API keys</summary><div id="keysBody"></div></details>
@@ -182,6 +187,17 @@
   </div>
 </aside>
 
+<section id="tour" role="dialog" aria-labelledby="tourTitle" aria-describedby="tourText" hidden>
+  <p class="hint" id="tourProgress" aria-live="polite"></p>
+  <h3 id="tourTitle"></h3>
+  <p id="tourText" aria-live="polite"></p>
+  <div class="dialog-buttons">
+    <button type="button" class="small-btn" id="tourSkip">Skip</button>
+    <button type="button" class="small-btn" id="tourBack">Back</button>
+    <button type="button" class="small-btn primary" id="tourNext">Next</button>
+  </div>
+</section>
+
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <button type="button" id="quoteSelectionBtn" aria-label="Quote selected text" hidden>Quote</button>
 <dialog id="actionDialog" aria-labelledby="dialogTitle">
@@ -199,7 +215,7 @@
 <script src="bridge-directory-security.cjs"></script>
 <script src="panel-commands.cjs"></script>
 <script src="main.js"></script>
-<script src="agent-host.cjs"></script>
-<script src="chat-ui.js"></script>
+<!-- Loads the agent chat scripts only after the user turns the chat on. -->
+<script src="panel-shell.js"></script>
 </body>
 </html>
