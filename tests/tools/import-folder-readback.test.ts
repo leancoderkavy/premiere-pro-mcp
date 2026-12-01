@@ -6,7 +6,9 @@ import { getHelpersSource } from "../../src/bridge/script-builder.js";
 vi.mock("node:fs", () => ({ existsSync: () => true, statSync: () => ({ isDirectory: () => true }) }));
 vi.mock("../../src/bridge/file-bridge.js", () => ({ sendCommand: vi.fn() }));
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getMediaTools } from "../../src/tools/media.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 const tool = getMediaTools({ tempDir: "/tmp/folder-readback", timeoutMs: 5000 }).import_folder;
 const folderPath = resolve('/media/folder "quoted"');
@@ -110,10 +112,28 @@ describe("import_folder project readback", () => {
 
   it("rejects empty folders and invalid arguments without mutation", async () => {
     const { importFiles } = host({ empty: true });
-    expect(await tool.handler({ folder_path: folderPath })).toMatchObject({ success: false, error: "No files found in folder" });
+    const result = await runWithUndoTracking(true, () => tool.handler({ folder_path: folderPath }));
+    expect(result).toMatchObject({
+      success: false,
+      error: "No files found in folder",
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "import_folder").outcome).toBe("not_applied");
     expect(importFiles).not.toHaveBeenCalled();
     vi.clearAllMocks();
     expect(await tool.handler({ folder_path: " " })).toMatchObject({ success: false });
     expect(sendCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses a missing target bin before importing and does not lock later edits", async () => {
+    const { importFiles } = host();
+    const result = await runWithUndoTracking(true, () => tool.handler({ folder_path: folderPath, target_bin: "Nope" }));
+    expect(result).toMatchObject({
+      success: false,
+      error: "Bin not found: Nope",
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "import_folder").outcome).toBe("not_applied");
+    expect(importFiles).not.toHaveBeenCalled();
   });
 });
