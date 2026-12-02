@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `list_extension_actions` and `call_extension_action` run actions that other CEP extensions declare for agents. An extension opts in by shipping `mcp/actions.ppro.json` in its bundle; the connector panel discovers it, checks arguments against the action's input schema, and talks to the extension's panel over APPLICATION-scope CEP events (ack, progress, one response), opening a closed panel and resending once. The protocol is the Chroma product-automation contract v1, which the chroma-ae MCP uses in After Effects. Writing actions report `applied`, `no_op`, `not_applied` or `unknown`; `call_extension_action` needs the `edit`, `export` and `filesystem` authorities.
+
 ## [1.32.0] - 2026-12-01
 
 ### Added

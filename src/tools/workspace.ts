@@ -72,5 +72,56 @@ export function getWorkspaceTools(bridgeOptions: BridgeOptions) {
         return sendPanelCommand({ action: "open_extension", extensionId: args.extension_id.trim(), params: typeof args.params === "string" ? args.params : "" }, bridgeOptions);
       },
     },
+
+    list_extension_actions: {
+      description: "List the actions that installed CEP extensions offer to agents in Premiere Pro (each product's actions with their input schemas, its skills, and with ping: true whether its panel answers). A product opts in by shipping mcp/actions.ppro.json in its extension bundle (Chroma product-automation contract v1). Run an action with call_extension_action. CEP connector only.",
+      parameters: {
+        type: "object" as const,
+        properties: {
+          ping: { type: "boolean", description: "Also ping each product's panel (about 1.5 s) and report ready, busy, not_ready, not_licensed or not_answering (closed panels are opened by call_extension_action)." },
+          include_output_schemas: { type: "boolean", description: "Include each action's output schema (documentation only)." },
+        },
+      },
+      handler: async (args: { ping?: boolean; include_output_schemas?: boolean } = {}) =>
+        sendPanelCommand({ action: "list_extension_actions", ping: args.ping === true, includeSchemas: args.include_output_schemas === true }, bridgeOptions),
+    },
+
+    call_extension_action: {
+      description: "Run one action of an installed CEP extension (see list_extension_actions), through the extension's own panel code, and return its result. Arguments are checked against the action's input schema first. A closed panel is opened and the request sent once more. Long actions keep the connector busy until they answer (up to the action's timeout). For a writing action the outcome is applied, no_op, not_applied or unknown; unknown means inspect Premiere before retrying. After panel_not_ready, retry with the same request_id: the product never runs one id twice. CEP connector only.",
+      parameters: {
+        type: "object" as const,
+        properties: {
+          product: { type: "string", description: "Product name from list_extension_actions, for example voxmark" },
+          action: { type: "string", description: "Action name from list_extension_actions" },
+          args: { type: "object", description: "The action's arguments, as its input_schema describes" },
+          timeout_ms: { type: "integer", minimum: 1000, maximum: 1800000, description: "Override the action's own timeout" },
+          request_id: { type: "string", maxLength: 128, description: "Reuse the request_id of an earlier call that ended in panel_not_ready, so a late request is not run twice" },
+        },
+        required: ["product", "action"],
+      },
+      handler: async (args: { product: string; action: string; args?: Record<string, unknown>; timeout_ms?: number; request_id?: string }) => {
+        if (typeof args.product !== "string" || !args.product.trim()) return { success: false, error: "product must be a product name from list_extension_actions." };
+        if (typeof args.action !== "string" || !args.action.trim()) return { success: false, error: "action must be an action name from list_extension_actions." };
+        if (args.args !== undefined && (args.args === null || typeof args.args !== "object" || Array.isArray(args.args))) return { success: false, error: "args must be an object." };
+        if (args.timeout_ms !== undefined && !(Number.isInteger(args.timeout_ms) && args.timeout_ms >= 1000 && args.timeout_ms <= 1_800_000)) return { success: false, error: "timeout_ms must be an integer from 1000 to 1800000." };
+        if (args.request_id !== undefined && (typeof args.request_id !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(args.request_id))) return { success: false, error: "request_id must be the request_id an earlier call returned." };
+        const product = args.product.trim();
+        const action = args.action.trim();
+        // The action's timeout and whether it writes decide how long the bridge waits and how a
+        // missing answer is reported, so read them first (a quick panel command).
+        const listed = await sendPanelCommand({ action: "list_extension_actions" }, bridgeOptions);
+        if (!listed.success) return listed;
+        const products = ((listed.data as { products?: Array<{ product: string; actions: Array<{ name: string; writes: boolean; timeout_ms: number }> }> } | undefined)?.products) ?? [];
+        const spec = products.find((p) => p.product === product)?.actions.find((a) => a.name === action);
+        const actionTimeout = args.timeout_ms ?? spec?.timeout_ms ?? 120_000;
+        // Ack 2 s + panel open up to 15 s + retry ack 2 s + the action + 10 s grace, plus slack.
+        const timeoutMs = actionTimeout + 2_000 + 15_000 + 2_000 + 10_000 + 15_000;
+        const writes = spec ? spec.writes === true : true;
+        return sendPanelCommand(
+          { action: "call_extension_action", product, actionName: action, args: args.args ?? {}, timeoutMs: args.timeout_ms, requestId: args.request_id },
+          { ...bridgeOptions, timeoutMs, mutating: writes, mutationOnTimeout: writes },
+        );
+      },
+    },
   };
 }

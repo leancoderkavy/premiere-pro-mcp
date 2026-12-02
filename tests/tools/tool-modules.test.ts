@@ -249,12 +249,12 @@ describe("Tool Module Structure", () => {
 });
 
 describe("Total Tool Count", () => {
-  it("all modules together have 440 tools", () => {
+  it("all modules together have 442 tools", () => {
     let total = 0;
     for (const mod of ALL_MODULES) {
       total += Object.keys(mod.getter(bridgeOptions)).length;
     }
-    expect(total).toBe(440);
+    expect(total).toBe(442);
   });
 
   it("there are 64 directly enumerated modules", () => {
@@ -570,6 +570,32 @@ describe("Tool Handler Behavior", () => {
       const calls = mockedSendPanelCommand.mock.calls.length;
       const refused = await (tools.open_extension.handler as any)({ extension_id: "  " });
       expect(refused.success).toBe(false);
+      expect(mockedSendPanelCommand.mock.calls.length).toBe(calls);
+    });
+
+    it("list_extension_actions is a panel command with its options", async () => {
+      const tools = getWorkspaceTools(bridgeOptions);
+      await (tools.list_extension_actions.handler as any)({ ping: true });
+      expect(mockedSendPanelCommand.mock.calls.at(-1)).toEqual([{ action: "list_extension_actions", ping: true, includeSchemas: false }, bridgeOptions]);
+      expect(mockedSendCommand).not.toHaveBeenCalled();
+    });
+
+    it("call_extension_action reads the action, then waits as long as its timeout and marks writes", async () => {
+      const tools = getWorkspaceTools(bridgeOptions);
+      mockedSendPanelCommand.mockResolvedValueOnce({ success: true, data: { products: [{ product: "voxmark", actions: [{ name: "transcribe", writes: true, timeout_ms: 1_200_000 }] }] } } as any);
+      mockedSendPanelCommand.mockResolvedValueOnce({ success: true, data: { ok: true } } as any);
+      await (tools.call_extension_action.handler as any)({ product: " voxmark ", action: "transcribe", args: { dry_run: true } });
+      const [payload, options] = mockedSendPanelCommand.mock.calls.at(-1)!;
+      expect(payload).toEqual({ action: "call_extension_action", product: "voxmark", actionName: "transcribe", args: { dry_run: true }, timeoutMs: undefined, requestId: undefined });
+      expect(options).toMatchObject({ timeoutMs: 1_244_000, mutating: true, mutationOnTimeout: true });
+    });
+
+    it("call_extension_action refuses malformed input before sending anything", async () => {
+      const tools = getWorkspaceTools(bridgeOptions);
+      const calls = mockedSendPanelCommand.mock.calls.length;
+      for (const bad of [{ product: "", action: "x" }, { product: "p", action: "x", args: [] }, { product: "p", action: "x", timeout_ms: 5 }, { product: "p", action: "x", request_id: "a b" }]) {
+        expect((await (tools.call_extension_action.handler as any)(bad)).success).toBe(false);
+      }
       expect(mockedSendPanelCommand.mock.calls.length).toBe(calls);
     });
   });
