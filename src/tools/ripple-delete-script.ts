@@ -300,11 +300,10 @@ export function rippleDeleteScriptBody(options: {
               try {
                 if (typeof found.move === "function") {
                   var delta = new Time();
-                  delta.ticks = String(-shiftT);
+                  if (!__setTimeTicks(delta, -shiftT)) throw new Error("ripple shift ticks are not valid");
                   found.move(delta);
                 } else {
-                  found.start = (want.start - shiftT).toString();
-                  found.end = (want.end - shiftT).toString();
+                  __writeClipSpan(found, want.start - shiftT, want.end - shiftT);
                 }
                 moved++;
               } catch (shiftErr) {

@@ -1343,7 +1343,7 @@ ${sequenceRangeGuardScript(range)}
         const script = buildToolScript(`
           var outputPath = "${escapeForExtendScript(args.output_path)}";
           var ticks = ${args.time_seconds !== undefined
-            ? `__secondsToTicks(${args.time_seconds}).toString()`
+            ? `__secondsToTickDigits(${args.time_seconds})`
             : "null"};
 
           var res = __exportStillFrame(outputPath, ticks);
@@ -1433,7 +1433,7 @@ ${sequenceRangeGuardScript(range)}
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/review_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTicks(atSeconds).toString());
+            var result = __exportStillFrame(requestedPath, __secondsToTickDigits(atSeconds));
             if (result.recoveryRequired) {
               failures.push({ index: i, timeSeconds: atSeconds, requestedPath: requestedPath, error: result.error, notes: result.notes });
               return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: requested, complete: false });
@@ -1562,7 +1562,7 @@ ${sequenceRangeGuardScript(range)}
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/marker_review_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTicks(entry.timeSeconds).toString());
+            var result = __exportStillFrame(requestedPath, __secondsToTickDigits(entry.timeSeconds));
             if (result.recoveryRequired) {
               failures.push({ index: i, marker: entry, requestedPath: requestedPath, error: result.error, notes: result.notes });
               return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: requested, complete: false });
@@ -1635,7 +1635,7 @@ ${sequenceRangeGuardScript(range)}
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/clip_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTicks(atSeconds).toString());
+            var result = __exportStillFrame(requestedPath, __secondsToTickDigits(atSeconds));
             if (result.recoveryRequired) {
               failures.push({ index: i, clipName: clip.name, timeSeconds: atSeconds, error: result.error, notes: result.notes });
               return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: count, complete: false });
@@ -2190,8 +2190,9 @@ ${ameQueueBatchStartScript(startBatch)}
           // A range shorter than one frame can snap both points to one frame;
           // keep at least one frame so Premiere gets a nonempty range.
           if (sourceGridTicks > 0 && outTicksValue <= inTicksValue) outTicksValue = inTicksValue + Math.round(sourceGridTicks);
-          var inTicks = inTicksValue.toString();
-          var outTicks = outTicksValue.toString();
+          var inTicks = __tickDigits(inTicksValue);
+          var outTicks = __tickDigits(outTicksValue);
+          if (!inTicks || !outTicks) return __refuse("Subclip in/out ticks are not valid");
 
           var subclip = item.createSubClip(
             "${escapeForExtendScript(args.name)}",
@@ -2268,7 +2269,7 @@ ${ameQueueBatchStartScript(startBatch)}
         const script = buildToolScript(`
           var outputPath = "${escapedPath}";
           var ticks = ${args.time_seconds !== undefined
-            ? `__secondsToTicks(${args.time_seconds}).toString()`
+            ? `__secondsToTickDigits(${args.time_seconds})`
             : "null"};
 
           var res = __exportStillFrame(outputPath, ticks);

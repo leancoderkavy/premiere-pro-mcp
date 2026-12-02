@@ -66,9 +66,9 @@ describe("trim_clip verification", () => {
     // Head trim: the start edge and the in point move together; the tail is untouched.
     expect(script).toContain("var trimInTicks = parseFloat(originalInPointTicks) + __trimDeltaTicks;");
     expect(script).toContain("clip.start = trimStart;");
-    expect(script).toContain("clip.inPoint = String(Math.round(trimInTicks));");
+    expect(script).toContain("clip.inPoint = __tickDigits(trimInTicks);");
     expect(script).not.toContain("clip.end = trimEnd;");
-    expect(script).not.toContain("clip.outPoint = String(Math.round(trimOutTicks));");
+    expect(script).not.toContain("clip.outPoint = __tickDigits(trimOutTicks);");
   });
 
   it("derives its tolerance from the sequence timebase so frame snapping is not a failure", async () => {
