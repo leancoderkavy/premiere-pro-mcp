@@ -74,8 +74,25 @@
     };
   }
 
-  /** Runs one panel command file's contents. Never throws: a failure is a result. */
-  function run(script, cep) {
+  // Extension actions (extension-actions.cjs): the panel global, or require() in tests.
+  function extensionActions() {
+    var g = typeof globalThis !== "undefined" ? globalThis : this;
+    if (g && g.MCPExtensionActions) return g.MCPExtensionActions;
+    if (typeof require === "function") { try { return require("./extension-actions.cjs"); } catch (e) {} }
+    return null;
+  }
+
+  // An async command's promise, made to resolve with a result whatever happens.
+  function settle(promise) {
+    return Promise.resolve(promise).then(null, function (e) {
+      return { success: false, error: "Panel command failed: " + (e && e.message ? e.message : String(e)) };
+    });
+  }
+
+  /** Runs one panel command file's contents. Never throws: a failure is a result.
+   * Most commands answer at once; the extension-action ones return a Promise of the result
+   * (`env` carries Node's fs and path for them). */
+  function run(script, cep, env) {
     var payload;
     try {
       payload = JSON.parse(script.slice(MARKER.length));
@@ -85,6 +102,15 @@
     try {
       if (payload && payload.action === "list_extensions") return listExtensions(cep);
       if (payload && payload.action === "open_extension") return openExtension(cep, payload.extensionId, payload.params);
+      if (payload && (payload.action === "list_extension_actions" || payload.action === "call_extension_action")) {
+        var ea = extensionActions();
+        if (!ea || !cep || typeof cep.getExtensions !== "function" || typeof cep.dispatchEvent !== "function") {
+          return { success: false, error: "This CEP runtime cannot reach other extensions' actions." };
+        }
+        if (!env || !env.fs || !env.path) return { success: false, error: "The connector panel has no Node file access for extension manifests." };
+        if (payload.action === "list_extension_actions") return settle(ea.listActions(cep, env, payload));
+        return settle(ea.callAction(cep, env, payload));
+      }
       return { success: false, error: "Unknown panel command: " + (payload && payload.action) };
     } catch (e) {
       return { success: false, error: "Panel command failed: " + (e && e.message ? e.message : String(e)) };
