@@ -168,7 +168,7 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
     }
     function makeTime(ticks) {
       var t = new Time();
-      t.ticks = String(ticks);
+      __setTimeTicks(t, ticks);
       return t;
     }
 

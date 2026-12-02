@@ -117,12 +117,15 @@ function __writeClipSpan(item, startTicks, endTicks) {
   var wantedStart = parseFloat(startTicks);
   var wantedEnd = parseFloat(endTicks);
   if (!(wantedEnd > wantedStart)) throw new Error("clip span must end after it starts");
+  var startDigits = __tickDigits(wantedStart);
+  var endDigits = __tickDigits(wantedEnd);
+  if (!startDigits || !endDigits) throw new Error("clip span ticks are not valid");
   if (wantedStart > parseFloat(item.start.ticks)) {
-    item.end = String(wantedEnd);
-    item.start = String(wantedStart);
+    item.end = endDigits;
+    item.start = startDigits;
   } else {
-    item.start = String(wantedStart);
-    item.end = String(wantedEnd);
+    item.start = startDigits;
+    item.end = endDigits;
   }
 }
 
@@ -517,7 +520,9 @@ function __overwriteRangeOnTrack(track, item, startTicks, inTicks, outTicks, med
     return { ok: false, attempted: false, marksRestored: restore(), error: "Premiere did not apply the source In/Out range to project item " + item.name };
   }
   var at = new Time();
-  at.ticks = String(startTicks);
+  if (!__setTimeTicks(at, startTicks)) {
+    return { ok: false, attempted: false, marksRestored: restore(), error: "Overwrite start time is not a valid tick value" };
+  }
   try {
     track.overwriteClip(item, at);
   } catch (eOverwrite) {
@@ -539,8 +544,12 @@ function __overwriteItemOnRequestedTracks(seq, item, startTicks, videoTrackIndex
     if (!seq || typeof seq.overwriteClip !== "function") {
       return { ok: false, attempted: false, error: "Sequence.overwriteClip is unavailable on this Premiere build." };
     }
+    var overwriteDigits = __tickDigits(startTicks);
+    if (!overwriteDigits) {
+      return { ok: false, attempted: false, error: "Overwrite start time is not a valid tick value" };
+    }
     try {
-      seq.overwriteClip(item, String(startTicks), videoTrackIndex, audioTrackIndex);
+      seq.overwriteClip(item, overwriteDigits, videoTrackIndex, audioTrackIndex);
     } catch (eOverwrite) {
       return { ok: false, attempted: true, error: "Sequence.overwriteClip failed: " + eOverwrite.toString() };
     }
@@ -551,7 +560,9 @@ function __overwriteItemOnRequestedTracks(seq, item, startTicks, videoTrackIndex
     return { ok: false, attempted: false, error: "Track.overwriteClip is unavailable on this Premiere build" };
   }
   var at = new Time();
-  at.ticks = String(startTicks);
+  if (!__setTimeTicks(at, startTicks)) {
+    return { ok: false, attempted: false, error: "Overwrite start time is not a valid tick value" };
+  }
   try {
     track.overwriteClip(item, at);
   } catch (eTrackOverwrite) {
@@ -1953,9 +1964,9 @@ function __qeTimecodeForTicks(seq, ticks) {
   var displayFormat = 100;
   try { displayFormat = seq.getSettings().videoDisplayFormat; } catch (e) {}
   try {
-    var fr = new Time(); fr.ticks = String(tb);
-    var t = new Time(); t.ticks = String(frameTicks);
-    if (typeof t.getFormatted === "function") {
+    var fr = new Time();
+    var t = new Time();
+    if (__setTimeTicks(fr, tb) && __setTimeTicks(t, frameTicks) && typeof t.getFormatted === "function") {
       return { timecode: t.getFormatted(fr, displayFormat), frame: frameIdx };
     }
   } catch (e2) {}
@@ -2007,6 +2018,8 @@ function __exportStillFrame(outputPath, ticks) {
   }
 
   if (!isFinite(Number(atTicks)) || Number(atTicks) < 0) return { ok: false, error: "Still-frame export requires finite non-negative ticks", notes: notes };
+  atTicks = __tickDigits(atTicks);
+  if (!atTicks) return { ok: false, error: "Still-frame export requires finite non-negative ticks", notes: notes };
 
   var dot = outputPath.lastIndexOf(".");
   var slash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf("\\\\"));
@@ -2299,17 +2312,23 @@ function __clipKeyframeBase(clip) {
 // Canonical decimal tick string. ExtendScript Number.toFixed(0)/toString switch
 // to scientific notation at 1e15 (live 26.5.3, ~1:05:37), so exact-tick compares
 // against Premiere's decimal Time.ticks fail and writes can store "1.1e+15".
+// Negative strings are required for ripple move deltas past that same clock.
 function __tickDigits(value) {
   if (typeof value === "string") {
     var text = String(value).replace(/^\\s+|\\s+$/g, "");
     if (text === "") return null;
-    if (/^\\d+$/.test(text)) return text.replace(/^0+/, "") || "0";
+    if (/^-?\\d+$/.test(text)) {
+      var negative = text.charAt(0) === "-";
+      var digitsOnly = (negative ? text.substring(1) : text).replace(/^0+/, "") || "0";
+      return digitsOnly === "0" ? "0" : (negative ? "-" + digitsOnly : digitsOnly);
+    }
   }
   var n = Math.round(Number(value));
-  if (!isFinite(n) || n < 0) return null;
+  if (!isFinite(n)) return null;
   if (n === 0) return "0";
+  var sign = n < 0 ? "-" : "";
+  var remaining = n < 0 ? -n : n;
   var digits = "";
-  var remaining = n;
   while (remaining > 0) {
     var next = Math.floor(remaining / 10);
     var digit = Math.round(remaining - next * 10);
@@ -2318,7 +2337,16 @@ function __tickDigits(value) {
     digits = String(digit) + digits;
     remaining = next;
   }
-  return digits;
+  return sign + digits;
+}
+function __secondsToTickDigits(seconds) {
+  return __tickDigits(__secondsToTicks(seconds));
+}
+function __setTimeTicks(time, ticks) {
+  var digits = __tickDigits(ticks);
+  if (!digits) return false;
+  time.ticks = digits;
+  return true;
 }
 function __markerStoredTicks(marker, field) {
   try {
@@ -2355,7 +2383,7 @@ function __setMarkerRangeTicks(marker, startTicks, endTicks) {
 
 function __clipKeyTime(base, clipSeconds) {
   var time = new Time();
-  time.ticks = String(base.inTicks + __secondsToTicks(clipSeconds));
+  __setTimeTicks(time, base.inTicks + __secondsToTicks(clipSeconds));
   return time;
 }
 
@@ -3359,8 +3387,12 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     ? " after sync-locked tracks were razored at the insert point, so the timeline is partially changed"
     : "";
 
+  var insertDigits = __tickDigits(insertTicks);
+  if (!insertDigits) {
+    return { ok: false, changed: needRazor, error: "Insert time is not a valid tick value" + afterRazorNote };
+  }
   try {
-    seq.insertClip(item, String(timeTicks), vTrackIndex, aTrackIndex);
+    seq.insertClip(item, insertDigits, vTrackIndex, aTrackIndex);
   } catch (insErr) {
     return { ok: false, changed: true, error: "Premiere rejected Sequence.insertClip" + afterRazorNote + ". The timeline may be partially changed: " + insErr.toString() };
   }

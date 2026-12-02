@@ -160,15 +160,16 @@ export function getAdvancedTools(
             // and inconsistent with what the timeline shows.
             var beforeOut = String(result.clip.outPoint.ticks);
             var beforeIncomingIn = String(outgoing.inPoint.ticks);
-            var expectedOut = String(Math.round(parseFloat(beforeOut) + offsetTicks));
-            var expectedIncomingIn = String(Math.round(parseFloat(beforeIncomingIn) + offsetTicks));
+            var expectedOut = __tickDigits(parseFloat(beforeOut) + offsetTicks);
+            var expectedIncomingIn = __tickDigits(parseFloat(beforeIncomingIn) + offsetTicks);
+            if (!expectedOut || !expectedIncomingIn) return __editFail("The requested roll source range is not a valid tick value.");
             if (!sourceEnds[String(result.clip.nodeId)] || !sourceEnds[String(outgoing.nodeId)]) return __editFail("Adjacent edit target changed after source inspection; nothing was changed.");
             var rollWindowError = __sourceWindowError(result.clip, sourcePhysicalEnds[String(result.clip.nodeId)], parseFloat(result.clip.inPoint.ticks), parseFloat(expectedOut), "roll target") || __sourceWindowError(outgoing, sourcePhysicalEnds[String(outgoing.nodeId)], parseFloat(expectedIncomingIn), parseFloat(outgoing.outPoint.ticks), "roll neighbour");
             if (rollWindowError) return __editFail(rollWindowError);
             if (checkOnly) return __editOk({ checked: true, affectedNodeIds: [String(result.clip.nodeId), String(outgoing.nodeId)] });
 
             var newCut = new Time();
-            newCut.ticks = String(Math.round(newCutTicks));
+            if (!__setTimeTicks(newCut, newCutTicks)) return __editFail("The requested roll cut is not a valid tick value.");
             result.clip.end = newCut;
             outgoing.start = newCut;
             try {
@@ -300,16 +301,16 @@ export function getAdvancedTools(
             var newStartTicks = checked.data.newStartTicks;
             var newEndTicks = checked.data.newEndTicks;
             var newStart = new Time();
-            newStart.ticks = String(Math.round(newStartTicks));
             var newEnd = new Time();
-            newEnd.ticks = String(Math.round(newEndTicks));
+            if (!__setTimeTicks(newStart, newStartTicks) || !__setTimeTicks(newEnd, newEndTicks)) return __editFail("The requested slide span is not a valid tick value.");
             // A slide trims the neighbours: the previous clip's out point and the
             // following clip's in point move with their edges. Moving only the
             // edges kept the following clip's old in point, which shifted its
             // picture by the slide amount (a hidden slip; verified on 25.2).
             var slideTicks = Math.round(deltaTicks);
-            var expectedPreviousOut = String(Math.round(parseFloat(previous.outPoint.ticks) + slideTicks));
-            var expectedFollowingIn = String(Math.round(parseFloat(following.inPoint.ticks) + slideTicks));
+            var expectedPreviousOut = __tickDigits(parseFloat(previous.outPoint.ticks) + slideTicks);
+            var expectedFollowingIn = __tickDigits(parseFloat(following.inPoint.ticks) + slideTicks);
+            if (!expectedPreviousOut || !expectedFollowingIn) return __editFail("The requested slide source range is not a valid tick value.");
             previous.end = newStart;
             __writeClipSpan(result.clip, newStart.ticks, newEnd.ticks);
             following.start = newEnd;
@@ -324,8 +325,8 @@ export function getAdvancedTools(
             }
             var after = __findClip(nodeId);
             if (!after) return __editFail("Clip could not be found after the slide edit");
-            if (String(after.clip.start.ticks) !== String(Math.round(newStartTicks)) ||
-                String(after.clip.end.ticks) !== String(Math.round(newEndTicks)) ||
+            if (String(after.clip.start.ticks) !== __tickDigits(newStartTicks) ||
+                String(after.clip.end.ticks) !== __tickDigits(newEndTicks) ||
                 String(after.clip.inPoint.ticks) !== checked.data.centerIn || String(after.clip.outPoint.ticks) !== checked.data.centerOut ||
                 String(previous.start.ticks) !== checked.data.previousStart || String(following.end.ticks) !== checked.data.followingEnd ||
                 String(previous.inPoint.ticks) !== checked.data.previousIn || String(following.outPoint.ticks) !== checked.data.followingOut) {
@@ -454,9 +455,8 @@ export function getAdvancedTools(
             // probed Node-side and embedded exactly), never the editable mark.${slipMediaBound}
             if (checkOnly) return __editOk({ checked: true });
             var newIn = new Time();
-            newIn.ticks = String(Math.round(newInTicks));
             var newOut = new Time();
-            newOut.ticks = String(Math.round(newOutTicks));
+            if (!__setTimeTicks(newIn, newInTicks) || !__setTimeTicks(newOut, newOutTicks)) return __editFail("The requested slip range is not a valid tick value.");
             result.clip.inPoint = newIn;
             result.clip.outPoint = newOut;
             var after = __findClip(nodeId);
@@ -1100,7 +1100,7 @@ export function getAdvancedTools(
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
           if (!item) return __refuse("Project item not found: ${escapeForExtendScript(args.item_id)}");
 
-          var startTicks = __secondsToTicks(${startSeconds}).toString();
+          var startTicks = __secondsToTickDigits(${startSeconds});
           var wantedItemId = String(item.nodeId);
           var wantedStartTicks = parseFloat(startTicks);
           var frameTicks = seq.timebase ? parseFloat(seq.timebase) : NaN;
@@ -1122,7 +1122,7 @@ export function getAdvancedTools(
             if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
               return __error("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
             }
-            var rangeStart = parseFloat(__secondsToTicks(${startSeconds}).toString());
+            var rangeStart = __secondsToTicks(${startSeconds});
             var rangeEnd = rangeStart + placementSpan;
             audioTrackChosen = -1;
             for (var at = 0; at < seq.audioTracks.numTracks && audioTrackChosen < 0; at++) {
