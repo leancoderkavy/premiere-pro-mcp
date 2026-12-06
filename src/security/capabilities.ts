@@ -178,6 +178,10 @@ const TOOL_CAPABILITY_REQUIREMENTS: Readonly<Record<string, readonly Capability[
   send_raw_script: ["edit", "export", "filesystem", "unsafe-script"],
   evaluate_expression: ["edit", "export", "filesystem", "unsafe-script"],
   search_project_context: ["inspect", "filesystem"],
+  // Another extension's action runs that extension's own code: it may change the project,
+  // send media to a service it uses (a transcription provider), and read or write files by path.
+  call_extension_action: ["edit", "export", "filesystem"],
+  list_extension_actions: ["inspect"],
   // Host imports, saves, render jobs, and artifact writes carry separate authority.
   apply_lut: ["edit", "filesystem"],
   consolidate_and_transfer: ["edit", "filesystem"],
