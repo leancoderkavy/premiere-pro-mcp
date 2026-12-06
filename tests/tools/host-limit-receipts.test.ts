@@ -64,6 +64,18 @@ describe("#641 host acceptance is not independent verification", () => {
     expect(result).toMatchObject({ success: true, data: { hostAccepted: true, outcome: "committed_unverified", verified: false, renderVerified: false } });
     expect(result.data).not.toHaveProperty("imported");
   });
+  it("refuses negative or unconvertible start_seconds before importMGTFromLibrary", async () => {
+    const importer = vi.fn(() => true);
+    host({ activeSequence: { importMGTFromLibrary: importer } });
+    const tool = getTextTools(bridge).import_mogrt_from_library;
+    for (const start_seconds of [-5, Number.NaN]) {
+      expect(await tool.handler({ library_name: "Brand", mogrt_name: "Title", start_seconds })).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    }
+    expect(command).not.toHaveBeenCalled();
+    expect(await tool.handler({ library_name: "Brand", mogrt_name: "Title", start_seconds: 1e308 })).toMatchObject({ success: false, error: expect.stringContaining("no import was attempted") });
+    expect(importer).not.toHaveBeenCalled();
+    expect((tool.parameters.properties as Record<string, unknown>).start_seconds).toMatchObject({ minimum: 0 });
+  });
   it("refuses a missing library API before attempting an import", async () => {
     host({ activeSequence: {} });
     expect(await getTextTools(bridge).import_mogrt_from_library.handler({ library_name: "Brand", mogrt_name: "Title" })).toMatchObject({ success: false, error: expect.stringContaining("no import was attempted") });

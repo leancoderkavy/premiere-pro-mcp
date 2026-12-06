@@ -7,6 +7,7 @@ vi.mock("../../src/bridge/file-bridge.js", async (importOriginal) => {
 });
 
 import { sendPanelCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { collectTools, createServer } from "../../src/server.js";
 import { resolveCapabilities } from "../../src/security/capabilities.js";
 import {
@@ -128,6 +129,16 @@ describe("extension actions: server-side handler", () => {
     const [payload, options] = mocked.mock.calls.at(-1)!;
     expect(payload).toEqual({ action: "call_extension_action", product: "voxmark", actionName: "transcribe", args: { dry_run: true }, timeoutMs: undefined, requestId: undefined });
     expect(options).toMatchObject({ timeoutMs: 300_000 + 54_000, mutating: true, mutationOnTimeout: true });
+  });
+
+  it("sends the preflight action listing as a pure read, never as a host dispatch", async () => {
+    mocked.mockResolvedValueOnce(listing([{ name: "transcribe", writes: true }]) as never);
+    mocked.mockResolvedValueOnce({ success: true, data: { outcome: "committed_unverified", mutationOutcome: "committed_unverified" } } as never);
+    await runWithUndoTracking(true, () => getExtensionActionTools(bridgeOptions).call_extension_action.handler({ product: "voxmark", action: "transcribe" }));
+    const [payload, options] = mocked.mock.calls[0]!;
+    expect(payload).toEqual({ action: "list_extension_actions" });
+    expect(options).toMatchObject({ mutating: false });
+    expect((options as { mutationOnTimeout?: boolean }).mutationOnTimeout).not.toBe(true);
   });
 
   it("reports a writing action whose reply was lost as unknown", async () => {

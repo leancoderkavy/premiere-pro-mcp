@@ -35,6 +35,13 @@ describe("server-side symlink confinement for UXP paths (#640)", () => {
     expect(findSymlinkedSegment(join(linkedDir, "secret.mp4"))).toBe(linkedDir);
   });
 
+  it.runIf(process.platform === "win32")("walks forward-slash UNC paths the UXP panel accepts", () => {
+    // \\.\C:\... spelled with forward slashes is a UNC-form path the panel parses.
+    const forwardUnc = "//./" + join(linkedDir, "secret.mp4").replace(/\\/g, "/");
+    expect(findSymlinkedSegment(forwardUnc)).not.toBeNull();
+    expect(() => assertNoSymlinkedPaths({ path: forwardUnc })).toThrow(SymlinkPathError);
+  });
+
   it("refuses a linked output directory even when the leaf does not exist yet", () => {
     expect(findSymlinkedSegment(join(linkedDir, "frame.png"))).toBe(linkedDir);
   });

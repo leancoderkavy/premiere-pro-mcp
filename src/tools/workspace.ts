@@ -184,8 +184,10 @@ export function getExtensionActionTools(bridgeOptions: BridgeOptions) {
         if (args.timeout_ms !== undefined && !(Number.isInteger(args.timeout_ms) && args.timeout_ms >= 1000 && args.timeout_ms <= EXTENSION_ACTION_MAX_TIMEOUT_MS)) return { success: false, error: `timeout_ms must be an integer from 1000 to ${EXTENSION_ACTION_MAX_TIMEOUT_MS}.` };
         if (args.request_id !== undefined && (typeof args.request_id !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(args.request_id))) return { success: false, error: "request_id must be the request_id an earlier call returned." };
         // The action's timeout and whether it writes decide how long the bridge waits and how a
-        // missing answer is reported, so read them first (a quick panel command).
-        const listed = await sendPanelCommand({ action: "list_extension_actions" }, bridgeOptions);
+        // missing answer is reported, so read them first (a quick panel command). The listing is a
+        // pure read: this tool runs with edit authority (undo tracking on), so it must not be
+        // treated as a host dispatch that could turn a timeout into an unknown outcome.
+        const listed = await sendPanelCommand({ action: "list_extension_actions" }, { ...bridgeOptions, mutating: false });
         if (!listed.success) return listed;
         const products = ((listed.data as { products?: Array<{ product?: unknown; actions?: Array<{ name?: unknown; writes?: unknown; timeout_ms?: unknown }> }> } | undefined)?.products) ?? [];
         const spec = products.find((p) => p?.product === product)?.actions?.find((a) => a?.name === action);

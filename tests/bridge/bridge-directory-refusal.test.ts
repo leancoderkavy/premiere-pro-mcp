@@ -146,6 +146,10 @@ describe("bridge directory refusal", () => {
     )).toBe(
       "Bridge path has a replaceable ancestor ~\\AppData\\Local\\Temp (replacement_rights: S-1-5-21-*-1105); C:\\ (owner: S-1-5-11) next",
     );
+    expect(redactBridgeDirectoryReason(
+      "Bridge dir c:/users/EDITOR/premiere-temp/premiere-mcp-bridge and C:\\Users/Editor\\x are not private",
+      "C:\\Users\\editor",
+    )).toBe("Bridge dir ~/premiere-temp/premiere-mcp-bridge and ~\\x are not private");
     expect(redactBridgeDirectoryReason("x".repeat(2000))).toHaveLength(1000);
     expect(redactBridgeDirectoryReason("Command failed: powershell.exe -NoProfile -EncodedCommand JABFAHIAcgBv== tail"))
       .toBe("Command failed: powershell.exe -NoProfile -EncodedCommand <script> tail");

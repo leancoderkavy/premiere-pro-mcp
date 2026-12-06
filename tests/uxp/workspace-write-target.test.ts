@@ -97,6 +97,26 @@ describe("UXP workspace write-target mode", () => {
       .resolves.toEqual({ path: "D:/Projects/Film/new.prproj", exists: false });
   });
 
+  it("still runs the bounded listing for a typed not-found code when the host offers it", async () => {
+    const notFound = async () => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); };
+    // A dangling link or alias that reports NotFound but appears in the listing.
+    const aliased = folder("D:\\Projects\\Film", "Film");
+    aliased.getEntry = vi.fn(notFound);
+    aliased.getEntries = vi.fn(async () => [file("D:\\Projects\\Film\\NEW.prproj", "NEW.prproj")]);
+    await expect((await brokerFor(aliased)).assertWriteTargetAllowed("D:/Projects/Film/new.prproj", { requiredExtension: ".prproj" }))
+      .rejects.toMatchObject({ code: "UXP_CANONICAL_PATH_UNAVAILABLE" });
+    const unlisted = folder("D:\\Projects\\Film", "Film");
+    unlisted.getEntry = vi.fn(notFound);
+    unlisted.getEntries = vi.fn(async () => { throw new Error("listing failed"); });
+    await expect((await brokerFor(unlisted)).assertWriteTargetAllowed("D:/Projects/Film/new.prproj", { requiredExtension: ".prproj" }))
+      .rejects.toMatchObject({ code: "UXP_CANONICAL_PATH_UNAVAILABLE" });
+    const clean = folder("D:\\Projects\\Film", "Film", { "other.prproj": file("D:\\Projects\\Film\\other.prproj", "other.prproj") });
+    clean.getEntry = vi.fn(notFound);
+    await expect((await brokerFor(clean)).assertWriteTargetAllowed("D:/Projects/Film/new.prproj", { requiredExtension: ".prproj" }))
+      .resolves.toEqual({ path: "D:/Projects/Film/new.prproj", exists: false });
+    expect(clean.getEntries).toHaveBeenCalled();
+  });
+
   it("resolves an existing leaf with the full canonical check and reports it as existing", async () => {
     const { root } = filmTree();
     const broker = await brokerFor(root);

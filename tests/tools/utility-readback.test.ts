@@ -138,6 +138,15 @@ describe("freeze_frame confirms the imported still", () => {
     useContext({ app, File }, exportOk);
   }
 
+  it("refuses a negative or non-finite time_seconds instead of freezing the playhead frame", async () => {
+    for (const time_seconds of [-5, Number.NaN]) {
+      await expect(run(tools.freeze_frame, { time_seconds, output_path: "/frames/f.png" }))
+        .resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false } });
+    }
+    expect(mockedSendCommand).not.toHaveBeenCalled();
+    expect((tools.freeze_frame.parameters.properties as Record<string, unknown>).time_seconds).toMatchObject({ minimum: 0 });
+  });
+
   it("reports the new item, not an older one with the same path", async () => {
     freezeHost();
     await expect(run(tools.freeze_frame, { time_seconds: 2, output_path: "/frames/f.png" })).resolves.toMatchObject({ success: true, data: { imported: true, nodeId: "new" } });
