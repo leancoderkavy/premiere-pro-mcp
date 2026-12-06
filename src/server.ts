@@ -42,7 +42,7 @@ import { getSourceMonitorTools } from "./tools/source-monitor.js";
 import { getTrackTargetingTools } from "./tools/track-targeting.js";
 import { getUtilityTools } from "./tools/utility.js";
 import { getHealthTools } from "./tools/health.js";
-import { getWorkspaceTools } from "./tools/workspace.js";
+import { getWorkspaceTools, getExtensionActionTools, extensionActionsEnabled, EXTENSION_ACTION_TOOL_NAMES } from "./tools/workspace.js";
 import { getCaptionTools } from "./tools/captions.js";
 import { getPlaybackTools } from "./tools/playback.js";
 import { getProjectManagerTools } from "./tools/project-manager.js";
@@ -438,6 +438,9 @@ export function collectTools(
     ...getMediaWatchTools(mediaWatchRegistry),
     ...getOperationRecoveryTools(selectedUxpBridge, bridgeOptions),
     ...(selectedUxpBridge ? getUxpTools(selectedUxpBridge) : {}),
+    // Experimental and off by default: they run third-party extension code. Read at
+    // collection time (not cached) so the gate is never baked into the static catalog.
+    ...(extensionActionsEnabled() ? getExtensionActionTools(bridgeOptions) : {}),
   };
   // Compositions use the same schema and authority boundary as external calls.
   // A plan token or a discovered tool name is never authority to bypass it.
@@ -518,6 +521,9 @@ export function resolveToolSelection(
     // bridge is enough to enumerate the names it would register.
     for (const name of Object.keys(getUxpTools(undefined as unknown as UxpWebSocketBridge))) known.add(name);
   }
+  // Like UXP tools, the opt-in extension-action tools are known names that are simply not
+  // registered while PREMIERE_MCP_EXTENSION_ACTIONS is off; listing them never enables them.
+  for (const name of EXTENSION_ACTION_TOOL_NAMES) known.add(name);
   const unknown = unknownExplicitTools(selection, known);
   if (unknown.length > 0) {
     throw new Error(

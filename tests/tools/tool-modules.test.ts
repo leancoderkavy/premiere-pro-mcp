@@ -572,6 +572,12 @@ describe("Tool Handler Behavior", () => {
       expect(refused.success).toBe(false);
       expect(mockedSendPanelCommand.mock.calls.length).toBe(calls);
     });
+
+    it("the workspace module does not carry the opt-in extension-action tools", () => {
+      const tools = getWorkspaceTools(bridgeOptions) as Record<string, unknown>;
+      expect(tools.list_extension_actions).toBeUndefined();
+      expect(tools.call_extension_action).toBeUndefined();
+    });
   });
 
   describe("playback tools", () => {

@@ -18,6 +18,7 @@ const requiredFiles = [
   "package/dist/index.d.ts",
   "package/cep-plugin/CSXS/manifest.xml",
   "package/cep-plugin/bridge-directory-security.cjs",
+  "package/cep-plugin/extension-actions.cjs",
   "package/cep-plugin/panel-commands.cjs",
   "package/cep-plugin/panel-shell.js",
   "package/cep-plugin/agent-launcher.cjs",

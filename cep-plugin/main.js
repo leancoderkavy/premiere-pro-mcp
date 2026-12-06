@@ -367,23 +367,43 @@ function processOneCommand(cmdFileName) {
   var id = cmdFileName.replace("cmd_", "").replace(".jsx", "");
   var resFilePath = path.join(tempDir, "res_" + id + ".json");
 
-  // Panel-side commands (list/open extensions) need this panel's CEP runtime, not
-  // ExtendScript. They are answered here, synchronously, with the same reply file.
+  // Panel-side commands (list/open extensions, extension actions) need this panel's CEP
+  // runtime, not ExtendScript. They are answered here with the same reply file: at once, or,
+  // for an extension action that waits on another panel, when its promise settles (with the
+  // busy heartbeat meanwhile, so the server keeps waiting while the action runs).
   if (typeof MCPPanelCommands !== "undefined" && MCPPanelCommands.isPanelCommand(script)) {
     log("Panel command: " + cmdFileName, "cmd");
-    var panelResult = MCPPanelCommands.run(script, typeof window !== "undefined" ? window.__adobe_cep__ : null);
-    commandCount++;
-    try {
-      writeResponseFile(resFilePath, JSON.stringify(panelResult));
-    } finally {
-      commandInFlight = false;
-    }
-    try {
-      var panelCount = document.getElementById("cmdCount");
-      if (panelCount) panelCount.textContent = commandCount;
-      log(panelResult.success ? "Result received" : "Command failed", panelResult.success ? "ok" : "err");
-    } catch (panelUiError) {}
-    if (bridgeRunning) processCommands();
+    var finishPanelCommand = function (panelResult) {
+      commandCount++;
+      try {
+        writeResponseFile(resFilePath, JSON.stringify(panelResult));
+      } finally {
+        commandInFlight = false;
+      }
+      try {
+        var panelCount = document.getElementById("cmdCount");
+        if (panelCount) panelCount.textContent = commandCount;
+        log(panelResult.success ? "Result received" : "Command failed", panelResult.success ? "ok" : "err");
+      } catch (panelUiError) {}
+      if (bridgeRunning) processCommands();
+    };
+    var panelBusyPath = path.join(tempDir, "busy_" + id + ".json");
+    var panelStarted = new Date().getTime();
+    var panelBusyOwned = false;
+    // deliver() finishes exactly once on every path (result, resolve, reject, sync throw) and
+    // clears the busy heartbeat first, so commandInFlight is always released.
+    MCPPanelCommands.deliver(function () {
+      return MCPPanelCommands.run(script, typeof window !== "undefined" ? window.__adobe_cep__ : null, { fs: fs, path: path });
+    }, {
+      finish: finishPanelCommand,
+      beat: function () {
+        if (writeFile(panelBusyPath, '{"id":"' + id + '","elapsedMs":' + (new Date().getTime() - panelStarted) + "}")) panelBusyOwned = true;
+      },
+      endBusy: function () {
+        if (panelBusyOwned) deleteFile(panelBusyPath);
+      },
+      beatMs: 2000,
+    });
     return;
   }
 
