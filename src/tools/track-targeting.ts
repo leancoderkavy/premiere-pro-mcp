@@ -502,6 +502,8 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var failures = [];
           var __snapFrameTicks = parseFloat(seq.timebase);
           if (isFinite(__snapFrameTicks) && __snapFrameTicks > 0) ticks = __tickDigits(Math.round(parseFloat(ticks) / __snapFrameTicks) * __snapFrameTicks);
+          else ticks = __tickDigits(ticks);
+          if (!ticks) return __refuse("Razor time is not a valid non-negative tick value; nothing was changed.");
           var linkGroups = __captureLinkGroupsAt(seq, ticks);
 
           // QE razor() expects a timecode string in the sequence's display format.

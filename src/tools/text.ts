@@ -39,13 +39,15 @@ export const MOGRT_DURATION_HELPER = `
         }
       }
       var writeErrors = [];
+      var targetEndDigits = __tickDigits(targetEndTicks);
+      if (!targetEndDigits) { check.error = "the target end is not a valid non-negative tick value; the template's default length was kept"; return check; }
       try {
         var newEnd = new Time();
-        if (!__setTimeTicks(newEnd, targetEndTicks)) throw new Error("target end ticks are not valid");
+        newEnd.ticks = targetEndDigits;
         clip.end = newEnd;
       } catch (timeWriteError) {
         writeErrors.push(String(timeWriteError));
-        try { clip.end = __tickDigits(targetEndTicks); } catch (tickWriteError) { writeErrors.push(String(tickWriteError)); }
+        try { clip.end = targetEndDigits; } catch (tickWriteError) { writeErrors.push(String(tickWriteError)); }
       }
       var afterEnd = NaN;
       try { afterEnd = parseFloat(clip.end.ticks); } catch (readError) {}

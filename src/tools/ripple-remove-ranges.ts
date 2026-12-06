@@ -293,7 +293,7 @@ export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFi
     }
     for (ci2=0;ci2<remove.length;ci2++) { try { remove[ci2].clip.remove(false,false); } catch(delErr) { return __error("Removal failed after mutation began; inspect timeline before retrying: "+delErr.toString(),{mutationOutcome:"unknown",timelineChanged:true,mutationAttempted:true,verified:false}); } }
     move.sort(function(a,b){return a.start-b.start;});
-    for (ci2=0;ci2<move.length;ci2++) { try { var delta = new Time(); if (!__setTimeTicks(delta, -move[ci2].shift)) throw new Error("ripple shift ticks are not valid"); move[ci2].clip.move(delta); } catch(moveErr) { return __error("Move failed after mutation began; inspect timeline before retrying: "+moveErr.toString(),{mutationOutcome:"unknown",timelineChanged:true,mutationAttempted:true,verified:false}); } }
+    for (ci2=0;ci2<move.length;ci2++) { try { var delta = new Time(); if (!__setSignedTimeTicks(delta, -move[ci2].shift)) throw new Error("ripple shift ticks are not valid"); move[ci2].clip.move(delta); } catch(moveErr) { return __error("Move failed after mutation began; inspect timeline before retrying: "+moveErr.toString(),{mutationOutcome:"unknown",timelineChanged:true,mutationAttempted:true,verified:false}); } }
     // Build identity map once and verify once; never rescan all clips per mover.
     var byId={};
     for(tr=0;tr<tracks.length;tr++){t=tracks[tr];for(ci=0;ci<t.dom.clips.numItems;ci++){c=t.dom.clips[ci];byId[String(c.nodeId)]={clip:c,type:t.type,track:t.index};}}

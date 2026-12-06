@@ -200,7 +200,7 @@ describe("editor-request tools", () => {
         const script = mockedSendCommand.mock.calls[0][0];
         expect(script).toContain(`var action = "${action}"`);
         expect(script).toContain("var frames = 3");
-        expect(script).toContain("seq.setPlayerPosition(__tickDigits(target))");
+        expect(script).toContain("seq.setPlayerPosition(targetDigits)");
         expect(script).toContain("Math.abs(observed - target) > frameTicks");
         expect(script).toContain("__result(");
       }

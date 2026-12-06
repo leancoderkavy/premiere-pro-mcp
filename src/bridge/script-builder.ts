@@ -2312,23 +2312,21 @@ function __clipKeyframeBase(clip) {
 // Canonical decimal tick string. ExtendScript Number.toFixed(0)/toString switch
 // to scientific notation at 1e15 (live 26.5.3, ~1:05:37), so exact-tick compares
 // against Premiere's decimal Time.ticks fail and writes can store "1.1e+15".
-// Negative strings are required for ripple move deltas past that same clock.
+// Absolute Time values are never negative, so __tickDigits returns null for a
+// negative, blank, null or non-finite value and every Time writer refuses it.
+// Only relative move deltas may use __signedTickDigits.
 function __tickDigits(value) {
+  if (value === null || value === undefined) return null;
   if (typeof value === "string") {
     var text = String(value).replace(/^\\s+|\\s+$/g, "");
     if (text === "") return null;
-    if (/^-?\\d+$/.test(text)) {
-      var negative = text.charAt(0) === "-";
-      var digitsOnly = (negative ? text.substring(1) : text).replace(/^0+/, "") || "0";
-      return digitsOnly === "0" ? "0" : (negative ? "-" + digitsOnly : digitsOnly);
-    }
+    if (/^\\d+$/.test(text)) return text.replace(/^0+/, "") || "0";
   }
   var n = Math.round(Number(value));
-  if (!isFinite(n)) return null;
+  if (!isFinite(n) || n < 0) return null;
   if (n === 0) return "0";
-  var sign = n < 0 ? "-" : "";
-  var remaining = n < 0 ? -n : n;
   var digits = "";
+  var remaining = n;
   while (remaining > 0) {
     var next = Math.floor(remaining / 10);
     var digit = Math.round(remaining - next * 10);
@@ -2337,13 +2335,40 @@ function __tickDigits(value) {
     digits = String(digit) + digits;
     remaining = next;
   }
-  return sign + digits;
+  return digits;
+}
+// Signed decimal ticks for relative deltas (TrackItem.move). Never use it for
+// an absolute position, in/out point or start/end write.
+function __signedTickDigits(value) {
+  if (value === null || value === undefined) return null;
+  var magnitude;
+  if (typeof value === "string") {
+    var signedText = String(value).replace(/^\\s+|\\s+$/g, "");
+    if (/^-\\d+$/.test(signedText)) {
+      magnitude = __tickDigits(signedText.substring(1));
+      return magnitude === null ? null : (magnitude === "0" ? "0" : "-" + magnitude);
+    }
+    return __tickDigits(signedText);
+  }
+  var n = Math.round(Number(value));
+  if (!isFinite(n)) return null;
+  if (n >= 0) return __tickDigits(n);
+  magnitude = __tickDigits(-n);
+  return magnitude === null ? null : (magnitude === "0" ? "0" : "-" + magnitude);
 }
 function __secondsToTickDigits(seconds) {
   return __tickDigits(__secondsToTicks(seconds));
 }
+// Absolute Time write: refuses negative or invalid ticks without touching time.
 function __setTimeTicks(time, ticks) {
   var digits = __tickDigits(ticks);
+  if (!digits) return false;
+  time.ticks = digits;
+  return true;
+}
+// Relative delta Time write for TrackItem.move only.
+function __setSignedTimeTicks(time, ticks) {
+  var digits = __signedTickDigits(ticks);
   if (!digits) return false;
   time.ticks = digits;
   return true;
@@ -2381,9 +2406,11 @@ function __setMarkerRangeTicks(marker, startTicks, endTicks) {
   return { ok: ok, startTicks: __markerStoredTicks(marker, "start"), endTicks: __markerStoredTicks(marker, "end") };
 }
 
+// Returns null when the media tick is negative or invalid; callers must refuse
+// before any host write.
 function __clipKeyTime(base, clipSeconds) {
   var time = new Time();
-  __setTimeTicks(time, base.inTicks + __secondsToTicks(clipSeconds));
+  if (!__setTimeTicks(time, base.inTicks + __secondsToTicks(clipSeconds))) return null;
   return time;
 }
 
@@ -2405,6 +2432,7 @@ function __isEmptyKeyList(prop, keys) {
 
 // The stored key within 0.01s of a time, or null.
 function __findKeyNear(prop, time, strict) {
+  if (!time) return null;
   var keys = null;
   try { keys = prop.getKeys(); } catch (eKeys) { if (strict) throw eKeys; }
   if (strict && !__isEmptyKeyList(prop, keys) && (!keys || typeof keys.length !== "number" || !isFinite(keys.length) || keys.length < 0 || Math.floor(keys.length) !== keys.length)) throw new Error("Invalid key-list readback");
@@ -3077,7 +3105,10 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
   if (!audioTrack) return { ok: false, error: "Audio track index " + aTrackIndex + " is out of range" };
 
   var insertTicks = parseFloat(timeTicks);
-  if (isNaN(insertTicks)) return { ok: false, error: "Insert time is not a valid tick value" };
+  // Resolve the exact decimal tick string before any razor or insert so an
+  // invalid or negative time is a refusal with no host writes.
+  var insertDigits = isNaN(insertTicks) ? null : __tickDigits(timeTicks);
+  if (!insertDigits) return { ok: false, error: "Insert refused; nothing was changed. Insert time is not a valid non-negative tick value" };
 
   if (!targetOnly) {
     var activeSeq = null;
@@ -3387,10 +3418,6 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     ? " after sync-locked tracks were razored at the insert point, so the timeline is partially changed"
     : "";
 
-  var insertDigits = __tickDigits(insertTicks);
-  if (!insertDigits) {
-    return { ok: false, changed: needRazor, error: "Insert time is not a valid tick value" + afterRazorNote };
-  }
   try {
     seq.insertClip(item, insertDigits, vTrackIndex, aTrackIndex);
   } catch (insErr) {

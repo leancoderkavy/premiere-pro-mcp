@@ -353,7 +353,8 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
       return null;
     }
     function trimPlacedClip(clip, targetEnd) {
-      var requestedEnd = new Time(); requestedEnd.ticks = __secondsToTickDigits(targetEnd);
+      var requestedEnd = new Time();
+      if (!__setTimeTicks(requestedEnd, __secondsToTicks(targetEnd))) return false;
       clip.end = requestedEnd;
       return Math.abs(__ticksToSeconds(clip.end.ticks) - targetEnd) <= frameTolerance;
     }

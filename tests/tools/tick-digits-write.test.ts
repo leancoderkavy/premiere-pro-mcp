@@ -58,12 +58,14 @@ describe("decimal tick writes past 1e15", () => {
     expect(withScientificToString(`(__secondsToTicks(4100)).toString()`)).toMatch(/e\+/i);
   });
 
-  it("formats late clocks as decimal digits, including negative ripple deltas", () => {
+  it("formats late clocks as decimal digits; only the signed helper keeps negative ripple deltas", () => {
     const late = String(4100 * TPS);
     expect(withScientificToString(`__tickDigits(1e15)`)).toBe("1000000000000000");
-    expect(withScientificToString(`__tickDigits(-1e15)`)).toBe("-1000000000000000");
+    expect(withScientificToString(`__tickDigits(-1e15)`)).toBeNull();
+    expect(withScientificToString(`__signedTickDigits(-1e15)`)).toBe("-1000000000000000");
     expect(withScientificToString(`__secondsToTickDigits(4100)`)).toBe(late);
-    expect(withScientificToString(`__tickDigits("-001041465600000000")`)).toBe("-" + late);
+    expect(withScientificToString(`__tickDigits("-001041465600000000")`)).toBeNull();
+    expect(withScientificToString(`__signedTickDigits("-001041465600000000")`)).toBe("-" + late);
     expect(String(withScientificToString(`__secondsToTickDigits(4100)`))).not.toMatch(/e/i);
   });
 
@@ -131,7 +133,8 @@ describe("decimal tick writes past 1e15", () => {
     expect(mogrt).not.toMatch(/__secondsToTicks\(4100\)\.toString\(\)/);
 
     const playhead = await scriptFor(getPlayheadTools(options).set_playhead_position, { time_seconds: 4100 });
-    expect(playhead).toContain("seq.setPlayerPosition(__tickDigits(targetTicks));");
+    expect(playhead).toContain("var targetDigits = __tickDigits(targetTicks);");
+    expect(playhead).toContain("seq.setPlayerPosition(targetDigits);");
     expect(playhead).not.toContain("seq.setPlayerPosition(String(Math.round(targetTicks)));");
 
     const still = await scriptFor(getExportTools(options).export_frame, { output_path: "/tmp/still.png", time_seconds: 4100 });

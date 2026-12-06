@@ -642,12 +642,14 @@ export function buildGraphicsPlaceScript(trackIndex: number, mogrtPath: string, 
           var currentEnd = NaN;
           try { currentEnd = parseFloat(clip.end.ticks); } catch (endReadError) {}
           if (isFinite(currentEnd) && Math.abs(currentEnd - targetEnd) > frameTicksNow / 2) {
+            var exactEndDigits = __tickDigits(targetEnd);
+            if (!exactEndDigits) { entry.duration = "mismatch"; throw new Error("clip end ticks are not a valid non-negative value"); }
             try {
               var exactEnd = new Time();
-              if (!__setTimeTicks(exactEnd, targetEnd)) throw new Error("exact end ticks are not valid");
+              exactEnd.ticks = exactEndDigits;
               clip.end = exactEnd;
             } catch (exactError) {
-              try { clip.end = __tickDigits(targetEnd); } catch (exactError2) {}
+              try { clip.end = exactEndDigits; } catch (exactError2) {}
             }
             var settledEnd = NaN;
             try { settledEnd = parseFloat(clip.end.ticks); } catch (settleReadError) {}

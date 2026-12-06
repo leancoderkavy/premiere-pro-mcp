@@ -90,7 +90,7 @@ const KEYFRAME_SCAN_HELPERS = `
 const HOLD_LAST_VALUE_HELPERS = `
           function __holdTime(ticks) {
             var holdTimeValue = new Time();
-            __setTimeTicks(holdTimeValue, ticks);
+            if (!__setTimeTicks(holdTimeValue, ticks)) throw new Error("hold keyframe time is not a valid non-negative tick value");
             return holdTimeValue;
           }
           function __holdValueKind(property, value) {
@@ -235,6 +235,9 @@ const HOLD_LAST_VALUE_HELPERS = `
               try {
                 var target = item.components[planned.component].properties[planned.property];
                 if (!target || String(target.displayName) !== planned.name) throw new Error("parameter identity changed during the trim");
+                // Validate both edge clocks before the first key write.
+                __holdTime(oldEdgeTicks);
+                __holdTime(newEdgeTicks);
                 if (planned.mode === "anchor_old_and_new_edge") {
                   target.addKey(__holdTime(oldEdgeTicks));
                   target.setValueAtKey(__holdTime(oldEdgeTicks), planned.value, true);
@@ -733,15 +736,17 @@ export function getTimelineTools(
             // timeline edge where it was (the head trim never moved the clip).
             ${args.new_in_seconds !== undefined ? `
             var trimInTicks = parseFloat(originalInPointTicks) + __trimDeltaTicks;
+            var trimInDigits = __tickDigits(trimInTicks);
             var trimStart = new Time();
-            if (!__setTimeTicks(trimStart, parseFloat(originalStartTicks) + (trimInTicks - parseFloat(originalInPointTicks)))) return __editFail("Trim start time is not a valid tick value.");
+            if (!trimInDigits || !__setTimeTicks(trimStart, parseFloat(originalStartTicks) + (trimInTicks - parseFloat(originalInPointTicks)))) return __editFail("Trim start time is not a valid non-negative tick value; nothing was changed.");
             clip.start = trimStart;
-            clip.inPoint = __tickDigits(trimInTicks);` : `
+            clip.inPoint = trimInDigits;` : `
             var trimOutTicks = parseFloat(originalOutPointTicks) + __trimDeltaTicks;
+            var trimOutDigits = __tickDigits(trimOutTicks);
             var trimEnd = new Time();
-            if (!__setTimeTicks(trimEnd, parseFloat(originalEndTicks) + (trimOutTicks - parseFloat(originalOutPointTicks)))) return __editFail("Trim end time is not a valid tick value.");
+            if (!trimOutDigits || !__setTimeTicks(trimEnd, parseFloat(originalEndTicks) + (trimOutTicks - parseFloat(originalOutPointTicks)))) return __editFail("Trim end time is not a valid non-negative tick value; nothing was changed.");
             clip.end = trimEnd;
-            clip.outPoint = __tickDigits(trimOutTicks);`}
+            clip.outPoint = trimOutDigits;`}
 
             // Re-find the TrackItem after the write. Premiere can replace stale
             // DOM references during an edit, especially for audio clips.
@@ -1066,13 +1071,15 @@ export function getTimelineTools(
             // Documented TrackItem.end is a read/write Time. Write a Time built from
             // ticks; fall back to a tick string on hosts that reject the object.
             var writeErrors = [];
+            var targetEndDigits = __tickDigits(targetEndTicks);
+            if (!targetEndDigits) return __editFail("The requested end is not a valid non-negative tick value; nothing was changed.");
             try {
               var newEnd = new Time();
-              if (!__setTimeTicks(newEnd, targetEndTicks)) throw new Error("target end ticks are not valid");
+              newEnd.ticks = targetEndDigits;
               clip.end = newEnd;
             } catch (timeWriteError) {
               writeErrors.push(timeWriteError.toString());
-              try { clip.end = __tickDigits(targetEndTicks); } catch (tickWriteError) { writeErrors.push(tickWriteError.toString()); }
+              try { clip.end = targetEndDigits; } catch (tickWriteError) { writeErrors.push(tickWriteError.toString()); }
             }
             // Keep the source out point consistent with the new visible end. Premiere
             // 25.2 leaves outPoint stale after an end write, which later made
@@ -1081,7 +1088,9 @@ export function getTimelineTools(
             if (!isStillImage) {
               try {
                 var inTicksNow = parseFloat(clip.inPoint.ticks);
-                if (isFinite(inTicksNow)) clip.outPoint = __tickDigits(inTicksNow + (targetEndTicks - startTicks));
+                var outPointDigits = isFinite(inTicksNow) ? __tickDigits(inTicksNow + (targetEndTicks - startTicks)) : null;
+                if (isFinite(inTicksNow) && !outPointDigits) throw new Error("source out point is not a valid non-negative tick value");
+                if (outPointDigits) clip.outPoint = outPointDigits;
               } catch (outPointWriteError) { writeErrors.push("outPoint: " + outPointWriteError.toString()); }
             }
 
@@ -1427,6 +1436,8 @@ export function getTimelineTools(
               expectedInTicks: originalMarks.inTicks, expectedOutTicks: originalMarks.outTicks
             });
           }
+          var startTickDigits = __tickDigits(startTicks);
+          if (!startTickDigits) return __refuse("Duplicate start time is not a valid non-negative tick value; nothing was changed.");
           var placeError = null;
           try {
             if (!reuseHighRateMarks) {
@@ -1437,7 +1448,7 @@ export function getTimelineTools(
             // missing media kind from -1 to 0 overwrites V0 or A0 (occupied or not).
             // Single-kind copies use Track.overwriteClip so the other type is untouched.
             if (videoTarget >= 0 && audioTarget >= 0) {
-              seq.overwriteClip(item, __tickDigits(startTicks), videoTarget, audioTarget);
+              seq.overwriteClip(item, startTickDigits, videoTarget, audioTarget);
             } else {
               var destTrack = videoTarget >= 0 ? seq.videoTracks[videoTarget] : seq.audioTracks[audioTarget];
               if (!destTrack || typeof destTrack.overwriteClip !== "function") {

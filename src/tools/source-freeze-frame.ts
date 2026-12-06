@@ -464,9 +464,10 @@ export function createSourceFreezeFrameTool(bridgeOptions: BridgeOptions, depend
 
           function __sffKeyPair(property, first, last, tolerance) {
             var outcome = { ok: false, readBack: [null, null], keyCount: null, error: "" };
+            var times = [__clipKeyTime(keyBase, 0), __clipKeyTime(keyBase, lastSeconds)];
+            if (!times[0] || !times[1]) { outcome.error = "keyframe times do not map to valid non-negative media ticks; no keyframes were written"; return outcome; }
             try {
               if (!property.isTimeVarying()) property.setTimeVarying(true);
-              var times = [__clipKeyTime(keyBase, 0), __clipKeyTime(keyBase, lastSeconds)];
               var values = [first, last];
               for (var kv = 0; kv < 2; kv++) {
                 property.addKey(times[kv]);
