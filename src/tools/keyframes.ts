@@ -472,9 +472,13 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           } catch(eSupports) {}
           ${keyBaseScript([["time_seconds", args.time_seconds]])}
 
+          // Resolve the key time before any host write; a negative or invalid
+          // media tick is a refusal, not a key at an unset time.
+          var time = __clipKeyTime(keyBase, ${args.time_seconds});
+          if (!time) return __refuse("The keyframe time does not map to a valid non-negative media tick; nothing was changed.");
           var wantedValue = ${valueLiteral};
           var currentValue;
-          try { currentValue = typeof prop.getValue === "function" ? prop.getValue() : prop.getValueAtTime(__clipKeyTime(keyBase, ${args.time_seconds})); }
+          try { currentValue = typeof prop.getValue === "function" ? prop.getValue() : prop.getValueAtTime(time); }
           catch (shapeError) { return __refuse("The current property value shape could not be read; nothing was changed."); }
           function keyValueMatches(actual, wanted) {
             if (typeof wanted === "number") return typeof actual === "number" && isFinite(actual) && Math.abs(actual - wanted) <= 0.0001;
@@ -495,7 +499,6 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
             }
           } catch(e) {}
 
-          var time = __clipKeyTime(keyBase, ${args.time_seconds});
           prop.addKey(time);
           prop.setValueAtKey(time, wantedValue, true);
           var readBack = null;
@@ -651,9 +654,17 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           if (!inRange.length) {
             return __refuse("No keyframes between ${args.start_seconds}s and ${args.end_seconds}s; keys are at [" + __clipKeySeconds(keyBase, prop).join(", ") + "]s from the clip's start. Nothing was changed.");
           }
+          // Resolve every key time before the first removal so an invalid tick
+          // refuses the whole range instead of removing part of it.
+          var rangeTimes = [];
+          for (var rt = 0; rt < inRange.length; rt++) {
+            var rangeTime = __clipKeyTime(keyBase, inRange[rt]);
+            if (!rangeTime) return __refuse("A keyframe time in the range does not map to a valid non-negative media tick; nothing was changed.");
+            rangeTimes.push(rangeTime);
+          }
           var removedStoredKeys = [];
           for (var r = 0; r < inRange.length; r++) {
-            var key = __findKeyNear(prop, __clipKeyTime(keyBase, inRange[r]));
+            var key = __findKeyNear(prop, rangeTimes[r]);
             if (key) { removedStoredKeys.push(key); prop.removeKey(key); }
           }
           var left = null;
@@ -792,6 +803,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           ${keyBaseScript([["time_seconds", args.time_seconds]])}
 
           var time = __clipKeyTime(keyBase, ${args.time_seconds});
+          if (!time) return __refuse("The requested time does not map to a valid non-negative media tick.");
           var readableValue;
           var colorValue = __readColorValue(prop);
           if (colorValue) {

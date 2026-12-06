@@ -63,6 +63,7 @@ describe("export_sequence_review_frames", () => {
       },
       __ticksToSeconds: (ticks: string | number) => Number(ticks) / TICKS,
       __secondsToTicks: (seconds: number) => Math.round(seconds * TICKS),
+      __secondsToTickDigits: (seconds: number) => String(Math.round(seconds * TICKS)),
       __exportStillFrame: () => {
         calls += 1;
         return { ok: false, recoveryRequired: true, error: "unrestored", notes: ["AME"] };
@@ -86,6 +87,7 @@ describe("export_sequence_review_frames", () => {
       },
       __ticksToSeconds: (ticks: string | number) => Number(ticks) / TICKS,
       __secondsToTicks: (seconds: number) => Math.round(seconds * TICKS),
+      __secondsToTickDigits: (seconds: number) => String(Math.round(seconds * TICKS)),
       __exportStillFrame: () => ({ ok: false, error: "Frame export produced no file on disk", notes: ["QE wrote no file", "AME: no PNG still preset found on disk"] }),
       __error: (msg: string, data?: unknown) => JSON.stringify({ success: false, error: msg, data }),
       __result: (data: unknown) => JSON.stringify({ success: true, data }),
@@ -112,6 +114,7 @@ describe("export_sequence_review_frames", () => {
       },
       __ticksToSeconds: (ticks: string | number) => Number(ticks) / TICKS,
       __secondsToTicks: (seconds: number) => Math.round(seconds * TICKS),
+      __secondsToTickDigits: (seconds: number) => String(Math.round(seconds * TICKS)),
       __exportStillFrame: () => {
         calls += 1;
         return { ok: true, path: "/tmp/review/review_001.png", method: "qe" };

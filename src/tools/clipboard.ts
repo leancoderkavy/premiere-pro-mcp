@@ -168,7 +168,7 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
     }
     function makeTime(ticks) {
       var t = new Time();
-      t.ticks = String(ticks);
+      if (!__setTimeTicks(t, ticks)) throw new Error("keyframe time is not a valid non-negative tick value");
       return t;
     }
 
@@ -251,7 +251,7 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
           return skip(base);
         }
         var mapped = parseFloat(keys[k].ticks) - srcIn + tgtIn;
-        if (isNaN(mapped) || mapped < 0) {
+        if (isNaN(mapped) || mapped < 0 || !__tickDigits(mapped)) {
           base.reason = "A source keyframe maps before the target media start, so the curve cannot be reproduced.";
           return skip(base);
         }

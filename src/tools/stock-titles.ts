@@ -472,7 +472,7 @@ export function getStockTitleTools(bridgeOptions: BridgeOptions, catalog: () => 
           var seq = app.project.activeSequence;
           if (!seq) return __error("No active sequence");
           var mogrtPath = "${escapeForExtendScript(importPath)}";
-          var clip = seq.importMGT(mogrtPath, __secondsToTicks(${startSeconds}).toString(), ${trackIndex}, ${trackIndex});
+          var clip = seq.importMGT(mogrtPath, __secondsToTickDigits(${startSeconds}), ${trackIndex}, ${trackIndex});
           if (!clip) return __error("Premiere did not import the title template: " + mogrtPath);
 
           var textReadback = null;

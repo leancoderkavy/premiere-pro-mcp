@@ -450,7 +450,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { time_seconds?: number; track_type?: string }) => {
         const trackType = args.track_type === "video" || args.track_type === "audio" ? args.track_type : "both";
         const cutTime = args.time_seconds !== undefined
-          ? `var ticks = __secondsToTicks(${args.time_seconds}).toString();`
+          ? `var ticks = __secondsToTickDigits(${args.time_seconds});`
           : `var ticks = seq.getPlayerPosition().ticks;`;
         const preflightScript = buildToolScript(`
           var seq = app.project.activeSequence;
@@ -480,7 +480,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var qeSeq = qe.project.getActiveSequence();
           ${
             args.time_seconds !== undefined
-              ? `var ticks = __secondsToTicks(${args.time_seconds}).toString();`
+              ? `var ticks = __secondsToTickDigits(${args.time_seconds});`
               : `var ticks = seq.getPlayerPosition().ticks;`
           }
 
@@ -501,7 +501,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var eligible = 0;
           var failures = [];
           var __snapFrameTicks = parseFloat(seq.timebase);
-          if (isFinite(__snapFrameTicks) && __snapFrameTicks > 0) ticks = String(Math.round(parseFloat(ticks) / __snapFrameTicks) * __snapFrameTicks);
+          if (isFinite(__snapFrameTicks) && __snapFrameTicks > 0) ticks = __tickDigits(Math.round(parseFloat(ticks) / __snapFrameTicks) * __snapFrameTicks);
+          else ticks = __tickDigits(ticks);
+          if (!ticks) return __refuse("Razor time is not a valid non-negative tick value; nothing was changed.");
           var linkGroups = __captureLinkGroupsAt(seq, ticks);
 
           // QE razor() expects a timecode string in the sequence's display format.

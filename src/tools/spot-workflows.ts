@@ -281,7 +281,7 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
       var mogrtCountBefore = titleTrack.clips.numItems;
       var mogrtImportResult = null;
       try {
-        mogrtImportResult = seq.importMGT("${escapeForExtendScript(plan.mogrt.path)}", __secondsToTicks(${plan.mogrt.title_start_seconds}).toString(), ${plan.mogrt.title_track_index}, ${plan.audio_track_index});
+        mogrtImportResult = seq.importMGT("${escapeForExtendScript(plan.mogrt.path)}", __secondsToTickDigits(${plan.mogrt.title_start_seconds}), ${plan.mogrt.title_track_index}, ${plan.audio_track_index});
       } catch (mogrtError) {
         mogrtVerification = { applied: false, verified: false, error: String(mogrtError) };
       }
@@ -353,7 +353,8 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
       return null;
     }
     function trimPlacedClip(clip, targetEnd) {
-      var requestedEnd = new Time(); requestedEnd.ticks = __secondsToTicks(targetEnd).toString();
+      var requestedEnd = new Time();
+      if (!__setTimeTicks(requestedEnd, __secondsToTicks(targetEnd))) return false;
       clip.end = requestedEnd;
       return Math.abs(__ticksToSeconds(clip.end.ticks) - targetEnd) <= frameTolerance;
     }
@@ -361,7 +362,7 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
       var targetStart = placementIndex * ${plan.clip_duration_seconds};
       var targetEnd = targetStart + ${plan.clip_duration_seconds};
       var audioCountBefore = audioTrack.clips.numItems;
-      var ins = __insertClipHonoringSyncLock(seq, requestedItems[placementIndex], __secondsToTicks(targetStart).toString(), ${plan.video_track_index}, ${plan.audio_track_index}, "target_tracks");
+      var ins = __insertClipHonoringSyncLock(seq, requestedItems[placementIndex], __secondsToTickDigits(targetStart), ${plan.video_track_index}, ${plan.audio_track_index}, "target_tracks");
       if (!ins.ok) return __error(ins.error + (placed.length ? " Earlier placements remain on the timeline." : ""),
         ins.changed || placed.length ? { timelineChanged: true, outcome: "committed_unverified", verified: false, displacedTails: ins.displacedTails, placedOn: ins.placedOn, completedPlacements: placed } : null);
       var placedClip = findPlacedClip(videoTrack, requestedItemIds[placementIndex], targetStart);
@@ -421,8 +422,8 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
         var inTicks = audioTick(clip.inPoint.ticks);
         var durationTicks = audioTick(clip.end.ticks) - audioTick(clip.start.ticks);
         if (durationTicks <= 25401600000) throw new Error("Unreadable motion duration");
-        var startTime = new Time(); startTime.ticks = String(inTicks);
-        var endTime = new Time(); endTime.ticks = String(audioTick(inTicks + durationTicks - 25401600000));
+        var startTime = new Time(); if (!__setTimeTicks(startTime, inTicks)) throw new Error("Unreadable motion start clock");
+        var endTime = new Time(); if (!__setTimeTicks(endTime, audioTick(inTicks + durationTicks - 25401600000))) throw new Error("Unreadable motion end clock");
         var varying = scaleProperty.isTimeVarying();
         if (varying !== true && varying !== false && varying !== 0 && varying !== 1) throw new Error("Unknown keyframe mode");
         if (!varying) { motionWriteAttempted = true; scaleProperty.setTimeVarying(true); }

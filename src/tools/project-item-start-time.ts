@@ -8,7 +8,7 @@ export async function setProjectItemStartTime(args: { item_id: string; start_sec
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
           if (!item) return __refuse("Item not found");
           
-          var ticks = __secondsToTicks(${args.start_seconds}).toString();
+          var ticks = __secondsToTickDigits(${args.start_seconds});
           item.setStartTime(ticks);
           var observedStart = NaN;
           try { observedStart = Number(item.startTime().seconds); } catch (startReadError) {}
