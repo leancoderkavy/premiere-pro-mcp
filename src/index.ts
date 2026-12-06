@@ -2,7 +2,8 @@
 
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createServer, resolveToolSelection } from "./server.js";
-import { cleanupTempDir, getTempDir } from "./bridge/file-bridge.js";
+import { cleanupTempDirAtStartup, getTempDir } from "./bridge/file-bridge.js";
+import { writeStderrLineSync } from "./fatal-stderr.js";
 import { getTelemetry, telemetryErrorType } from "./telemetry.js";
 import { execFileSync, spawnSync } from "child_process";
 import { existsSync } from "fs";
@@ -350,16 +351,15 @@ async function main() {
   debugLog(`Temp directory: ${tempDir}`);
 
   // Clean up any stale files from previous sessions. A rejected bridge directory
-  // is a local configuration problem: name the rejection on stderr (the generic
-  // fatal handler would only print "Error") and still exit without using it.
-  try {
-    cleanupTempDir(bridgeOptions);
-  } catch (error) {
+  // is a local configuration problem, not a reason to drop the client: skip the
+  // cleanup, name the rejection once on stderr, and keep serving so
+  // verify_premiere_connection can report it. Every CEP command still refuses the
+  // directory before writing to it (#1034).
+  const bridgeDirectoryRefusal = cleanupTempDirAtStartup(bridgeOptions);
+  if (bridgeDirectoryRefusal) {
     console.error(
-      "[premiere-pro-mcp] Bridge directory check failed; refusing to start:",
-      error instanceof Error ? error.message : String(error),
+      `[premiere-pro-mcp] Bridge directory check failed; CEP commands are refused until it is fixed (run verify_premiere_connection for details): ${bridgeDirectoryRefusal}`,
     );
-    process.exit(1);
   }
 
   let uxpBridge: UxpWebSocketBridge | undefined;
@@ -395,7 +395,7 @@ async function main() {
   try {
     resolveToolSelection(bridgeOptions, { uxpBridge });
   } catch (error) {
-    console.error(`[premiere-pro-mcp] ${error instanceof Error ? error.message : String(error)}`);
+    writeStderrLineSync(`[premiere-pro-mcp] ${error instanceof Error ? error.message : String(error)}`);
     if (uxpBridge) await uxpBridge.stop();
     process.exit(1);
   }
@@ -440,7 +440,7 @@ main().catch((err) => {
     "PREMIERE_MCP_PROTOCOL_MODE must be either auto or legacy.",
     "PREMIERE_BRIDGE_MODE must be either auto or cep.",
   ].includes(err.message) ? err.message : telemetryErrorType(err);
-  console.error("[premiere-pro-mcp] Fatal error:", summary);
+  writeStderrLineSync(`[premiere-pro-mcp] Fatal error: ${summary}`);
   process.exit(1);
 });
 

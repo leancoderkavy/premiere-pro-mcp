@@ -83,6 +83,51 @@ it("reports each unsafe ancestor path, reason, and SID from the ACL script", () 
 });
 
 describe.each(pluginDirectories)("%s bridge directory security", (pluginDirectory) => {
+  const createdDirectory = "C:\\shared\\premiere-mcp-bridge";
+
+  it("removes the directory it just created when Windows hardening fails (#1034)", () => {
+    const rmdirSync = vi.fn();
+    const security = loadSecurity(pluginDirectory).createBridgeDirectorySecurity({
+      fs: {
+        mkdirSync: vi.fn(() => createdDirectory),
+        lstatSync: vi.fn(() => status()),
+        rmdirSync,
+      },
+      path: win32,
+      platform: "win32",
+      inspectWindowsAcl: vi.fn(() => {
+        throw new Error("Bridge directory ancestry is unsafe: C:\\shared (replacement_rights: S-1-5-11)");
+      }),
+    });
+
+    expect(() => security.ensurePrivateBridgeDirectory(createdDirectory))
+      .toThrow(/ancestry is unsafe/);
+    expect(rmdirSync).toHaveBeenCalledWith(createdDirectory);
+  });
+
+  it("keeps a pre-existing directory it refuses, and tolerates contents appearing", () => {
+    const rmdirSync = vi.fn(() => { throw Object.assign(new Error("not empty"), { code: "ENOTEMPTY" }); });
+    const refuse = vi.fn(() => { throw new Error("denied"); });
+    const existing = loadSecurity(pluginDirectory).createBridgeDirectorySecurity({
+      fs: { mkdirSync: vi.fn(() => undefined), lstatSync: vi.fn(() => status()), rmdirSync },
+      path: win32,
+      platform: "win32",
+      inspectWindowsAcl: refuse,
+    });
+    expect(() => existing.ensurePrivateBridgeDirectory(createdDirectory)).toThrow("denied");
+    expect(rmdirSync).not.toHaveBeenCalled();
+
+    const created = loadSecurity(pluginDirectory).createBridgeDirectorySecurity({
+      fs: { mkdirSync: vi.fn(() => createdDirectory), lstatSync: vi.fn(() => status()), rmdirSync },
+      path: win32,
+      platform: "win32",
+      inspectWindowsAcl: refuse,
+    });
+    // The original refusal survives a failed (non-empty) removal.
+    expect(() => created.ensurePrivateBridgeDirectory(createdDirectory)).toThrow("denied");
+    expect(rmdirSync).toHaveBeenCalledOnce();
+  });
+
   it("refuses Windows bridge directories when ACL inspection times out", () => {
     const inspectWindowsAcl = vi.fn(() => {
       throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
