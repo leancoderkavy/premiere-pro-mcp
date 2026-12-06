@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A stdio server whose bridge directory fails the private-directory check no longer exits before answering `initialize`. It skips the startup cleanup, prints the reason once on stderr, and keeps serving; `verify_premiere_connection` reports `BRIDGE_DIRECTORY_UNSAFE` with the reason and the fix. The check itself is unchanged: every CEP command still refuses the directory, and its error (`BRIDGE_DIRECTORY_UNSAFE: ...`) names the reason and the fix. Reasons show the home folder as `~` and shorten account SIDs, and a failed PowerShell ACL check reports PowerShell's own error line instead of the encoded script (#1034).
 - The server and the Premiere and After Effects CEP panels remove a bridge directory they just created when hardening it fails, provided it is still empty, so a later run does not refuse it as pre-existing (#1034).
 - Fatal stdio startup messages are written to stderr synchronously before the process exits, so the reason is not lost (#1034).
+- `manage_project_sessions_uxp` `create`, `save_as` and `branch_copies` can write a new `.prproj` file inside the approved UXP workspace folder. The parent folder must exist and pass the canonical check, the file name is validated, and a destination counts as new only when the host reports it absent. Refusals before any Premiere write, including a missing `confirm_external_write`, report `not_applied` and no longer require operation recovery (#1036).
 
 ## [1.32.0] - 2026-12-01
 

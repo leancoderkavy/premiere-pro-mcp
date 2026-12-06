@@ -73,6 +73,7 @@ export class UxpBridgeError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    readonly noHostDispatch = false,
   ) {
     super(message);
     this.name = "UxpBridgeError";
@@ -535,6 +536,7 @@ export class UxpWebSocketBridge extends EventEmitter {
       pending.reject(new UxpBridgeError(
         error?.code ?? "UXP_COMMAND_FAILED",
         error?.message ?? `UXP command '${pending.command}' failed`,
+        error?.noHostDispatch === true && error?.dispatchEvidence === "panel_pre_dispatch",
       ));
     }
     }, pending.context);

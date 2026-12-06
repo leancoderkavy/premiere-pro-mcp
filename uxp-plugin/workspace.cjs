@@ -71,6 +71,67 @@
     return candidateKey === rootKey ? !!allowRoot : candidateKey.indexOf(prefix) === 0;
   }
 
+  const MAX_NEW_ENTRY_NAME_LENGTH = 255;
+  const MAX_PARENT_ENUMERATION = 10000;
+
+  // Validates the final segment of a not-yet-existing write target by name.
+  // The rules are the union of Windows and POSIX restrictions so a name that
+  // is accepted here means the same file on every supported host.
+  function validateNewEntryName(name, options) {
+    const label = options && options.label || "path";
+    const requiredExtension = options && options.requiredExtension;
+    if (typeof name !== "string" || !name) {
+      throw workspaceError("UXP_INVALID_ARGUMENT", label + " must end in a file name");
+    }
+    if (name.length > MAX_NEW_ENTRY_NAME_LENGTH) {
+      throw workspaceError("UXP_INVALID_ARGUMENT", label + " file name must be at most " + MAX_NEW_ENTRY_NAME_LENGTH + " characters");
+    }
+    if (name === "." || name === "..") {
+      throw workspaceError("UXP_INVALID_ARGUMENT", label + " file name cannot be '.' or '..'");
+    }
+    if (/[\u0000-\u001f\u007f/\\:*?"<>|]/.test(name)) {
+      throw workspaceError("UXP_INVALID_ARGUMENT", label + " file name contains a reserved or control character");
+    }
+    if (/[. ]$/.test(name)) {
+      throw workspaceError("UXP_INVALID_ARGUMENT", label + " file name cannot end with a dot or space");
+    }
+    if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i.test(name)) {
+      throw workspaceError("UXP_INVALID_ARGUMENT", label + " file name is a reserved device name");
+    }
+    if (requiredExtension) {
+      const extension = String(requiredExtension).toLowerCase();
+      if (name.length <= extension.length || name.toLowerCase().slice(-extension.length) !== extension) {
+        throw workspaceError("UXP_INVALID_ARGUMENT", label + " must name a " + extension + " file");
+      }
+    }
+    return name;
+  }
+
+  function rawLastSegment(value) {
+    if (typeof value !== "string") return "";
+    const windowsInput = /^[A-Za-z]:[\\/]/.test(value) || /^\\\\/.test(value) || /^\/\/[^/]+\/[^/]+/.test(value);
+    const parts = value.split(windowsInput ? /[\\/]/ : /\//);
+    return parts[parts.length - 1];
+  }
+
+  function isNotFoundError(error) {
+    const code = error && error.code;
+    return code === "ENOENT" || code === "NotFoundError" || !!(error && error.name === "NotFoundError");
+  }
+
+  // An error carrying its own code or a specific DOMException-style name is a
+  // typed answer (permission, unsupported, busy...) and never proves absence.
+  function isTypedError(error) {
+    if (!error || typeof error !== "object") return true;
+    if (error.code !== undefined && error.code !== null && error.code !== "") return true;
+    return typeof error.name === "string" && error.name !== "" && error.name !== "Error";
+  }
+
+  function entryNameKey(name) {
+    const value = String(name);
+    return (typeof value.normalize === "function" ? value.normalize("NFC") : value).toLowerCase();
+  }
+
   function validateLoopbackBridgeUrl(value) {
     let url;
     try { url = new URL(value); } catch (_) {
@@ -311,6 +372,115 @@
       return canonicalCandidate.normalized;
     }
 
+    // Write-target mode for new project files (create, Save As, branch copies).
+    // Never used for reads. The parent must already exist inside the granted
+    // folder; the leaf is either an existing file that passes the full canonical
+    // check, or a validated name that the host positively reports as absent.
+    // Missing parent folders are never created.
+    async function assertWriteTargetAllowed(value, options) {
+      const label = options && options.label || "path";
+      const requiredExtension = options && options.requiredExtension;
+      const rootPath = nativePathFor(rootEntry);
+      if (!rootEntry || !rootPath) {
+        throw workspaceError("UXP_WORKSPACE_REQUIRED", "Choose an approved workspace folder in the MCP for Adobe Premiere Pro panel before using " + label);
+      }
+      if (typeof value !== "string" || !value.trim() || value.length > 4096 || value.indexOf("\0") !== -1) {
+        throw workspaceError("UXP_INVALID_ARGUMENT", label + " must be a non-empty absolute path of at most 4096 characters");
+      }
+      const leaf = validateNewEntryName(rawLastSegment(value), { label, requiredExtension });
+      const candidate = parseAbsolutePath(value, label);
+      const lexicallyContained = isContained(rootPath, candidate.normalized, false);
+      if (!lexicallyContained && !isUnicodeAliasCandidate(rootPath, candidate.normalized, false)) {
+        throw workspaceError("UXP_PATH_OUTSIDE_WORKSPACE", label + " must stay inside the approved workspace folder");
+      }
+      const alternateResolver = typeof resolveCanonicalPath === "function" ? resolveCanonicalPath
+        : !lexicallyContained || !canWalkGrantedFolder() ? createCanonicalPathResolver({ fs }) : undefined;
+      if (!lexicallyContained && typeof alternateResolver !== "function") {
+        throw workspaceError("UXP_CANONICAL_PATH_UNAVAILABLE", label + " uses a different Unicode spelling from the approved folder. An independent canonical resolver is required; use the selected folder's native spelling until that identity can be checked. Nothing was changed.");
+      }
+      if (typeof alternateResolver === "function") {
+        // Alternate resolvers cannot prove absence. They support write mode only
+        // for a target they fully resolve (an existing file); anything else is
+        // refused rather than partially validated.
+        let canonicalRootValue, canonicalCandidateValue;
+        try {
+          canonicalRootValue = await alternateResolver(rootPath, { label: "workspace root", kind: "directory" });
+          canonicalCandidateValue = await alternateResolver(candidate.normalized, { label, kind: "file" });
+        } catch (error) {
+          if (error && /^UXP_[A-Z0-9_]+$/.test(error.code || "") && error.code !== "UXP_CANONICAL_PATH_UNAVAILABLE") throw error;
+          throw workspaceError("UXP_CANONICAL_PATH_UNAVAILABLE", "This UXP host could not resolve " + label + " to a canonical filesystem path, and this resolver cannot verify a new write target. Nothing was changed.");
+        }
+        const canonicalRoot = parseAbsolutePath(canonicalRootValue, "workspace root");
+        const canonicalCandidate = parseAbsolutePath(canonicalCandidateValue, label);
+        if (!isContained(canonicalRoot.normalized, canonicalCandidate.normalized, false)) {
+          throw workspaceError("UXP_PATH_OUTSIDE_WORKSPACE", label + " resolves outside the approved workspace folder");
+        }
+        return { path: canonicalCandidate.normalized, exists: true };
+      }
+
+      const unavailable = function () {
+        return workspaceError("UXP_CANONICAL_PATH_UNAVAILABLE", "This UXP host could not resolve " + label + " to a canonical filesystem path. Nothing was changed.");
+      };
+      const canonicalRoot = parseAbsolutePath(await resolveThroughGrantedFolder(rootPath, { label: "workspace root", kind: "directory" }), "workspace root");
+      const segments = relativeSegments(rootPath, candidate.normalized, label);
+      if (!segments.length || segments[segments.length - 1] !== leaf) throw unavailable();
+      let parent = rootEntry;
+      for (let index = 0; index < segments.length - 1; index += 1) {
+        if (!parent || typeof parent.getEntry !== "function") throw unavailable();
+        try {
+          parent = await parent.getEntry(segments[index]);
+        } catch (error) {
+          if (isNotFoundError(error)) {
+            throw workspaceError("UXP_TARGET_NOT_FOUND", label + " parent folder does not exist; create it first. Nothing was changed.");
+          }
+          throw unavailable();
+        }
+      }
+      if (!parent || parent.isFolder !== true || parent.isFile === true || typeof parent.getEntry !== "function") {
+        throw workspaceError("UXP_INVALID_ARGUMENT", label + " parent must be an existing folder");
+      }
+      const parentNative = nativePathFor(parent);
+      if (!parentNative) throw unavailable();
+      const canonicalParent = parseAbsolutePath(parentNative, label + " parent");
+      if (!isContained(canonicalRoot.normalized, canonicalParent.normalized, true)) {
+        throw workspaceError("UXP_PATH_OUTSIDE_WORKSPACE", label + " resolves outside the approved workspace folder");
+      }
+
+      let existing = null, lookupError = null;
+      try {
+        existing = await parent.getEntry(leaf);
+      } catch (error) {
+        lookupError = error || new Error("lookup failed");
+      }
+      if (!lookupError) {
+        if (!existing) throw unavailable();
+        if (existing.isFolder === true) throw workspaceError("UXP_INVALID_ARGUMENT", label + " must be a file");
+        const native = nativePathFor(existing);
+        if (!native) throw unavailable();
+        const canonicalLeaf = parseAbsolutePath(native, label);
+        if (!isContained(canonicalRoot.normalized, canonicalLeaf.normalized, false)) {
+          throw workspaceError("UXP_PATH_OUTSIDE_WORKSPACE", label + " resolves outside the approved workspace folder");
+        }
+        return { path: canonicalLeaf.normalized, exists: true };
+      }
+      if (!isNotFoundError(lookupError)) {
+        // Permission, unsupported, or other typed failures fail closed. An
+        // untyped failure is accepted as absence only when a bounded listing of
+        // the parent positively shows no entry with that name (in any case or
+        // Unicode composition, which could alias the same file).
+        if (isTypedError(lookupError) || typeof parent.getEntries !== "function") throw unavailable();
+        let children;
+        try { children = await parent.getEntries(); } catch (_) { throw unavailable(); }
+        if (!children || typeof children.length !== "number" || children.length > MAX_PARENT_ENUMERATION) throw unavailable();
+        const key = entryNameKey(leaf);
+        for (let index = 0; index < children.length; index += 1) {
+          const child = children[index];
+          if (!child || typeof child.name !== "string" || entryNameKey(child.name) === key) throw unavailable();
+        }
+      }
+      return { path: parseAbsolutePath(canonicalParent.normalized + "/" + leaf, label).normalized, exists: false };
+    }
+
     // Whether a file exists inside the approved folder. A plugin with "request" file access
     // cannot open arbitrary file: URLs (getEntryWithUrl fails even for files that exist), so
     // walk from the granted folder Entry. Null means the answer is unavailable here.
@@ -336,8 +506,8 @@
       return !!(entry && !entry.isFolder);
     }
 
-    return { initialize, requestRoot, revoke, status, assertPathAllowed, fileExists };
+    return { initialize, requestRoot, revoke, status, assertPathAllowed, assertWriteTargetAllowed, fileExists };
   }
 
-  return { createWorkspaceBroker, createCanonicalPathResolver, parseAbsolutePath, isContained, validateLoopbackBridgeUrl, workspaceError };
+  return { createWorkspaceBroker, createCanonicalPathResolver, parseAbsolutePath, isContained, validateLoopbackBridgeUrl, validateNewEntryName, workspaceError };
 });
