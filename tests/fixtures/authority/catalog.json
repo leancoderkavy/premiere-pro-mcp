@@ -590,15 +590,6 @@
     ]
   },
   {
-    "tool": "call_extension_action",
-    "args": {},
-    "required": [
-      "edit",
-      "export",
-      "filesystem"
-    ]
-  },
-  {
     "tool": "can_execute",
     "args": {},
     "required": [
@@ -2508,13 +2499,6 @@
   },
   {
     "tool": "list_clip_effects",
-    "args": {},
-    "required": [
-      "inspect"
-    ]
-  },
-  {
-    "tool": "list_extension_actions",
     "args": {},
     "required": [
       "inspect"

@@ -10,11 +10,11 @@ source catalog may include unreleased actions.
 
 | Surface | Count | Availability |
 | --- | ---: | --- |
-| Registered core actions | 455 | CEP/local server catalog; host and authority checks still apply |
-| Default-profile core actions | 453 | Advertised with `inspect,edit,export,filesystem` |
+| Registered core actions | 453 | CEP/local server catalog; host and authority checks still apply |
+| Default-profile core actions | 451 | Advertised with `inspect,edit,export,filesystem` |
 | Restricted core actions | 2 | Require explicit `unsafe-script` authority |
 | Authenticated UXP additions | 98 | Advertised only while a compatible authenticated UXP panel is connected |
-| Default profile with UXP | 551 | 453 core plus 98 UXP tools |
+| Default profile with UXP | 549 | 451 core plus 98 UXP tools |
 
 ## How to read support
 
@@ -84,7 +84,6 @@ operation” when the tool has no enum-based mode.
 | `build_caption_artifact` | Default profile | `format`: `srt`, `vtt`; `style_preset`: `clean`, `bold_pop`, `karaoke`, `podcast`, `lecture` | Build a CapCut/Submagic-style SRT or VTT caption artifact from a caller-supplied word timeline: balanced word groups, sentence-aware breaks, min/max cue durations, optional karaoke word timestamps (VTT), emphasis and speaker markup. Local-only; returns the artifact inline or writes it inside an approved workspace and never changes Premiere. |
 | `build_edit_review_evidence` | Default profile | Single operation | Create new before/after contact sheets, optional bounded MP4 excerpts, and checksum receipts from two reviewed rendered videos. Supports visual review of cuts, transitions, titles and masks; still grids do not verify temporal behavior or authenticate host lineage. |
 | `build_project_handoff_manifest` | Default profile | Single operation | Inspect explicitly listed dependencies inside an approved consolidated workspace. Reports observed bytes, missing files, expected source identity and unresolved nests/image sequences/AE/template dependencies. A copied project alone cannot pass completeness. |
-| `call_extension_action` | Default profile | Single operation | Run one action of an installed CEP extension (see list_extension_actions), through the extension's own panel code, and return its result. Arguments are checked against the action's input schema first. A closed panel is opened and the request sent once more. Long actions keep the connector busy until they answer (up to the action's timeout). For a writing action the outcome is applied, no_op, not_applied or unknown; unknown means inspect Premiere before retrying. After panel_not_ready, retry with the same request_id: the product never runs one id twice. CEP connector only. |
 | `can_execute` | Default profile | Single operation | Validate an exact tool invocation, authority, live backend and bounded CEP targets without applying it. Returns named refusal/unknown reasons and evidence age; preflight is advisory and must be revalidated at dispatch. |
 | `cancel_workflow_job` | Default profile | Single operation | Request cancellation of an owned local process or undispatched local job. Native Premiere/AME cancellation is unsupported; no queue is cleared and no output file is deleted. |
 | `capture_frame` | Default profile | Single operation | Capture the current frame and return it as inline image data for the LLM to see. This supports still-image review only. The PNG keeps the sequence's transparency (hasAlpha); transparent areas may display as white or a checkerboard rather than the black a video render shows. |
@@ -276,7 +275,6 @@ operation” when the tool has no enum-based mode.
 | `list_available_effects` | Default profile | Single operation | List available video effects in Premiere Pro. Uses the full QE catalog when exposed; otherwise returns a verified, explicitly partial set of common effects resolved by exact name. |
 | `list_available_transitions` | Default profile | Single operation | EXPERIMENTAL (undocumented QE DOM): List video transitions. Returns a built-in hint set on PPro 2026 where the registry list is empty even though by-name lookup works; the hint set is not exhaustive. |
 | `list_clip_effects` | Default profile | Single operation | List effects/components exposed by the clip's standard DOM collection, with properties and current values. Some hosts omit QE-applied effects from this collection; absence here does not prove an effect is absent. get_effect_properties uses the same collection. Inspect Premiere's Effect Controls UI when complete QE effect presence must be confirmed. |
-| `list_extension_actions` | Default profile | Single operation | List the actions that installed CEP extensions offer to agents in Premiere Pro (each product's actions with their input schemas, its skills, and with ping: true whether its panel answers). A product opts in by shipping mcp/actions.ppro.json in its extension bundle (Chroma product-automation contract v1). Run an action with call_extension_action. CEP connector only. |
 | `list_extensions` | Default profile | Single operation | List the CEP extension panels installed in Premiere Pro (id, name, window type, and the isActive flag CEP reports). isActive does not show whether a panel is open: in Premiere 26.3 it stayed false for open panels. Use an id with open_extension. CEP connector only. |
 | `list_markers` | Default profile | Single operation | List markers on the active sequence, or on a source project item that exposes a marker collection, including marker GUID and color when readable. A timeline-clip node_id returns a clean error instead of a raw TypeError. |
 | `list_project_items` | Default profile | Single operation | List all items in the project panel (clips, bins, sequences) |

@@ -1,9 +1,9 @@
 {
   "version": "1.32.0",
-  "coreTools": 455,
-  "defaultProfileTools": 453,
+  "coreTools": 453,
+  "defaultProfileTools": 451,
   "uxpAdditionalTools": 98,
-  "defaultProfileWithUxpTools": 551,
+  "defaultProfileWithUxpTools": 549,
   "toolModules": 72,
   "resources": 4,
   "guidedWorkflows": 29,

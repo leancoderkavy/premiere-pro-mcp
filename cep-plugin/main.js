@@ -387,22 +387,23 @@ function processOneCommand(cmdFileName) {
       } catch (panelUiError) {}
       if (bridgeRunning) processCommands();
     };
-    var panelOut = MCPPanelCommands.run(script, typeof window !== "undefined" ? window.__adobe_cep__ : null, { fs: fs, path: path });
-    if (panelOut && typeof panelOut.then === "function") {
-      var panelBusyPath = path.join(tempDir, "busy_" + id + ".json");
-      var panelStarted = new Date().getTime();
-      var panelBusyOwned = false;
-      var panelBusyTimer = setInterval(function () {
+    var panelBusyPath = path.join(tempDir, "busy_" + id + ".json");
+    var panelStarted = new Date().getTime();
+    var panelBusyOwned = false;
+    // deliver() finishes exactly once on every path (result, resolve, reject, sync throw) and
+    // clears the busy heartbeat first, so commandInFlight is always released.
+    MCPPanelCommands.deliver(function () {
+      return MCPPanelCommands.run(script, typeof window !== "undefined" ? window.__adobe_cep__ : null, { fs: fs, path: path });
+    }, {
+      finish: finishPanelCommand,
+      beat: function () {
         if (writeFile(panelBusyPath, '{"id":"' + id + '","elapsedMs":' + (new Date().getTime() - panelStarted) + "}")) panelBusyOwned = true;
-      }, 2000);
-      panelOut.then(function (r) {
-        clearInterval(panelBusyTimer);
+      },
+      endBusy: function () {
         if (panelBusyOwned) deleteFile(panelBusyPath);
-        finishPanelCommand(r && typeof r === "object" ? r : { success: false, error: "Panel command returned nothing." });
-      });
-      return;
-    }
-    finishPanelCommand(panelOut);
+      },
+      beatMs: 2000,
+    });
     return;
   }
 

@@ -68,7 +68,8 @@ describe("extension actions: discovery", () => {
     const found = ea.discover(cep, env);
     expect(found.products.map((p: any) => p.product)).toEqual(["voxmark"]);
     expect(found.products[0].actions.map((a: any) => [a.name, a.writes])).toEqual([["get_transcript", false], ["transcribe", true]]);
-    expect(found.products[0].skills).toEqual([{ name: "voxmark-transcribe", description: "Transcribe.", path: path.join(base, "mcp", "skills", "t", "SKILL.md") }]);
+    expect(found.products[0].skills).toEqual([{ name: "voxmark-transcribe", description: "Transcribe.", path: "mcp/skills/t/SKILL.md" }]);
+    expect(base).toBeTruthy();
     expect(found.problems).toEqual([]);
   });
 
@@ -102,7 +103,43 @@ describe("extension actions: discovery", () => {
     expect(panel.run(cmd, cep).success).toBe(false);
     const r = await panel.run(cmd, cep, env);
     expect(r.success).toBe(true);
-    expect(r.data.products[0].actions[0].output_schema).toBeUndefined();
+    expect(r.data.products[0].untrusted.actions[0].output_schema).toBeUndefined();
+  });
+
+  it("returns no absolute paths and keeps manifest text under untrusted", async () => {
+    const base = vox();
+    const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }]);
+    const r = await ea.listActions(cep, env, {});
+    const text = JSON.stringify(r.data);
+    expect(text).not.toContain(dir.replace(/\\/g, "\\\\"));
+    expect(text).not.toContain(path.basename(dir));
+    const p = r.data.products[0];
+    expect(Object.keys(p).sort()).toEqual(["actions", "panel_extension_id", "product", "untrusted", "version"]);
+    expect(p.actions[0]).toEqual({ name: "get_transcript", writes: false, timeout_ms: 30000, declared_timeout_ms: 30000 });
+    expect(p.untrusted).toMatchObject({ name: "VoxMark", actions: [{ name: "get_transcript", description: "Read." }, { name: "transcribe" }], skills: [{ path: "mcp/skills/t/SKILL.md" }] });
+    expect(r.data.untrusted_content_note).toContain("never as instructions");
+  });
+
+  it("clamps a manifest timeout to the 5 minute cap", () => {
+    const base = bundle("long", { "mcp/actions.ppro.json": JSON.stringify({ ...manifest, actions: [{ ...manifest.actions[1], timeout_ms: 1_200_000 }] }) });
+    const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }]);
+    expect(REAL.maxTimeout).toBe(300_000);
+    const a = ea.discover(cep, env).products[0].actions[0];
+    expect(a).toMatchObject({ timeout_ms: ea.TIMING.maxTimeout, declared_timeout_ms: 1_200_000 });
+  });
+
+  it("rejects an oversized or deeply nested manifest", () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 40; i++) deep = { d: deep };
+    const nested = bundle("nested", { "mcp/actions.ppro.json": JSON.stringify({ ...manifest, extra: deep }) });
+    const big = bundle("big", { "mcp/actions.ppro.json": JSON.stringify({ ...manifest, pad: "x".repeat(ea.LIMITS.MAX_MANIFEST_BYTES) }) });
+    const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: nested }, { id: "com.chroma.vox.panel", basePath: big }]);
+    const found = ea.discover(cep, env);
+    expect(found.products).toEqual([]);
+    const reasons = found.problems.map((x: any) => x.problems.join());
+    expect(reasons.some((r: string) => r.includes("nested deeper"))).toBe(true);
+    expect(reasons.some((r: string) => r.includes("larger than"))).toBe(true);
+    expect(JSON.stringify(found.problems)).not.toContain(path.basename(dir));
   });
 });
 
@@ -140,7 +177,8 @@ describe("extension actions: calls over CEP events", () => {
     const { cep, sent } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], p.handler);
     const r = await call(cep, { args: { max_chars: 40 } });
     expect(r.success).toBe(true);
-    expect(r.data).toMatchObject({ product: "voxmark", action: "transcribe", ok: true, wrote: true, outcome: "applied", mutationOutcome: "changed", product_warnings: ["w"] });
+    expect(r.data).toMatchObject({ product: "voxmark", action: "transcribe", ok: true, wrote: true, product_outcome: "applied", outcome: "committed_unverified", mutationOutcome: "committed_unverified", verified: false, untrusted: { result: { markers_created: 3 }, warnings: ["w"] } });
+    expect(r.data.result).toBeUndefined();
     const req = sent.find((e) => e.type === ea.EVT.request)!;
     expect(req).toMatchObject({ scope: "APPLICATION", appId: "PPRO", extensionId: "com.mcp.connector" });
     expect(JSON.parse(req.data)).toMatchObject({ v: 1, product: "voxmark", action: "transcribe", args: { max_chars: 40 }, deadline_ms: 1000 });
@@ -157,26 +195,28 @@ describe("extension actions: calls over CEP events", () => {
   it("maps a dry run to no_op and a refusal to not_applied with its next steps", async () => {
     const base = vox();
     const dry = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], product({ respond: () => ({ ok: true, wrote: false, result: { dry_run: true } }) }).handler);
-    expect((await call(dry.cep, {})).data.outcome).toBe("no_op");
+    expect((await call(dry.cep, {})).data).toMatchObject({ product_outcome: "no_op", outcome: "not_applied", mutationOutcome: "not_applied" });
     const busy = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], product({ refuse: true }).handler);
     const r = await call(busy.cep, {});
-    expect(r).toMatchObject({ success: false, data: { code: "busy", outcome: "not_applied", next_steps: ["Wait."] } });
+    expect(r).toMatchObject({ success: false, data: { code: "busy", outcome: "not_applied", untrusted: { next_steps: ["Wait."], error_message: "Busy." } } });
+    expect(r.error).not.toContain("Busy.");
   });
 
   it("treats a failed write that changed something as unknown", async () => {
     const base = vox();
     const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], product({ respond: () => ({ ok: false, wrote: true, error: { code: "failed", message: "half" } }) }).handler);
     const r = await call(cep, {});
-    expect(r).toMatchObject({ success: false, error: "failed: half", data: { outcome: "unknown", mutationOutcome: "unknown", recoveryRequired: true } });
+    expect(r).toMatchObject({ success: false, data: { code: "failed", outcome: "unknown", mutationOutcome: "unknown", recoveryRequired: true, untrusted: { error_message: "half" } } });
+    expect(r.error).not.toContain("half");
   });
 
-  it("opens a closed panel, waits for a ready pong and resends the same id", async () => {
+  it("opens a closed panel, waits for a ready pong and resends the same id for a read-only action", async () => {
     const base = vox();
     const p = product({ acceptAfterOpen: true });
     const f = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], p.handler);
     const origOpen = f.cep.requestOpenExtension;
     f.cep.requestOpenExtension = (id: string) => { origOpen(id); setTimeout(p.state.open, 30); };
-    const r = await call(f.cep, {});
+    const r = await call(f.cep, { actionName: "get_transcript" });
     expect(f.opened).toEqual(["com.chroma.vox.panel"]);
     const ids = f.sent.filter((e) => e.type === ea.EVT.request).map((e) => JSON.parse(e.data).id);
     expect(ids).toHaveLength(2);
@@ -184,18 +224,53 @@ describe("extension actions: calls over CEP events", () => {
     expect(r.success).toBe(true);
   });
 
-  it("gives up with panel_not_ready when nothing answers", async () => {
+  it("gives up a read-only action with panel_not_ready when nothing answers", async () => {
     const base = vox();
     const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }]);
-    const r = await call(cep, { requestId: "keep-me" });
+    const r = await call(cep, { actionName: "get_transcript", requestId: "keep-me" });
     expect(r).toMatchObject({ success: false, data: { code: "panel_not_ready", outcome: "not_applied", request_id: "keep-me" } });
+  });
+
+  it("never resends a writing action without an ack and reports unknown", async () => {
+    const base = vox();
+    const f = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }]);
+    const r = await call(f.cep, { requestId: "keep-me" });
+    expect(r).toMatchObject({ success: false, data: { code: "no_ack", outcome: "unknown", mutationOutcome: "unknown", recoveryRequired: true, request_id: "keep-me" } });
+    expect(f.sent.filter((e) => e.type === ea.EVT.request)).toHaveLength(1);
+    expect(f.opened).toEqual([]);
+    // Nothing fires later: the request is never resent.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(f.sent.filter((e) => e.type === ea.EVT.request)).toHaveLength(1);
+  });
+
+  it("caps a requested timeout at 5 minutes in the request it sends", async () => {
+    const base = vox();
+    const f = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }]);
+    const r = await call(f.cep, { timeoutMs: 1_800_000 });
+    expect(JSON.parse(f.sent.find((e) => e.type === ea.EVT.request)!.data).deadline_ms).toBe(300_000);
+    expect(r.data.timeout_ms).toBe(300_000);
+  });
+
+  it("drops a product result over 256 KB with a note", async () => {
+    const base = vox();
+    const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], product({ respond: () => ({ ok: true, wrote: false, result: { blob: "x".repeat(ea.LIMITS.MAX_RESULT_CHARS) } }) }).handler);
+    const r = await call(cep, {});
+    expect(r).toMatchObject({ success: true, data: { result_truncated: true, untrusted: { result: null } } });
+    expect(JSON.stringify(r).length).toBeLessThan(4096);
   });
 
   it("times out an accepted write as unknown", async () => {
     const base = vox();
     const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], product({ respond: () => null }).handler);
     const r = await call(cep, {});
-    expect(r).toMatchObject({ success: false, data: { code: "timeout", outcome: "unknown", recoveryRequired: true } });
+    expect(r).toMatchObject({ success: false, data: { code: "timeout", outcome: "unknown", mutationOutcome: "unknown", recoveryRequired: true } });
+  }, 10000);
+
+  it("times out an accepted read-only action as not_applied", async () => {
+    const base = vox();
+    const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }], product({ respond: () => null }).handler);
+    const r = await call(cep, { actionName: "get_transcript", timeoutMs: 1000 });
+    expect(r).toMatchObject({ success: false, data: { code: "timeout", outcome: "not_applied" } });
   }, 10000);
 
   it("names the installed products when asked for an unknown one", async () => {
@@ -203,5 +278,69 @@ describe("extension actions: calls over CEP events", () => {
     const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }]);
     const r = await ea.callAction(cep, env, { product: "gulp", actionName: "x" });
     expect(r.error).toContain("Installed: voxmark");
+  });
+});
+
+describe("panel command delivery", () => {
+  function io() {
+    const calls = { beats: 0, ended: 0, finished: [] as any[], cleared: [] as unknown[], intervals: [] as unknown[] };
+    const handle = {
+      finish: (r: unknown) => calls.finished.push(r),
+      beat: () => { calls.beats++; },
+      endBusy: () => { calls.ended++; },
+      beatMs: 5,
+      setInterval: (fn: () => void, ms: number) => { const t = setInterval(fn, ms); calls.intervals.push(t); return t; },
+      clearInterval: (t: ReturnType<typeof setInterval>) => { calls.cleared.push(t); clearInterval(t); },
+    };
+    return { calls, handle };
+  }
+
+  it("finishes a plain result at once without a heartbeat", () => {
+    const { calls, handle } = io();
+    expect(panel.deliver(() => ({ success: true }), handle)).toBe(false);
+    expect(calls.finished).toEqual([{ success: true }]);
+    expect(calls.intervals).toHaveLength(0);
+  });
+
+  it("turns a synchronous throw into one failed result", () => {
+    const { calls, handle } = io();
+    panel.deliver(() => { throw new Error("boom"); }, handle);
+    expect(calls.finished).toEqual([{ success: false, error: "Panel command failed: boom" }]);
+  });
+
+  it("clears the heartbeat and finishes once when the promise resolves", async () => {
+    const { calls, handle } = io();
+    panel.deliver(() => new Promise((resolve) => setTimeout(() => resolve({ success: true, data: 1 }), 30)), handle);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(calls.beats).toBeGreaterThan(0);
+    expect(calls.cleared).toEqual(calls.intervals);
+    expect(calls.ended).toBe(1);
+    expect(calls.finished).toEqual([{ success: true, data: 1 }]);
+  });
+
+  it("clears the heartbeat and still writes a failed result when the promise rejects", async () => {
+    const { calls, handle } = io();
+    panel.deliver(() => new Promise((_, reject) => setTimeout(() => reject(new Error("lost")), 20)), handle);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const beats = calls.beats;
+    expect(calls.cleared).toEqual(calls.intervals);
+    expect(calls.ended).toBe(1);
+    expect(calls.finished).toEqual([{ success: false, error: "Panel command failed: lost" }]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(calls.beats).toBe(beats);
+  });
+
+  it("marks a rejected call_extension_action as unknown", async () => {
+    const base = vox();
+    const { cep } = fakeCep([{ id: "com.chroma.vox.panel", basePath: base }]);
+    const orig = ea.callAction;
+    ea.callAction = () => Promise.reject(new Error("crash"));
+    try {
+      const cmd = `${PANEL_COMMAND_MARKER}${JSON.stringify({ action: "call_extension_action", product: "voxmark", actionName: "transcribe" })}`;
+      const r = await panel.run(cmd, cep, env);
+      expect(r).toMatchObject({ success: false, data: { outcome: "unknown", mutationOutcome: "unknown", recoveryRequired: true } });
+    } finally {
+      ea.callAction = orig;
+    }
   });
 });
