@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.33.0] - 2026-12-06
 
 ### Added
 
@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Clip placement, overwrite, insert, trim, razor, ripple, playhead, keyframe and still-export writes past about 1:05:37 (1e15 ticks) pass decimal tick digits instead of ExtendScript's scientific notation. Absolute tick writes still refuse negative or invalid values before the first host edit; only ripple move deltas accept a signed value (#1032).
+- `npm audit` no longer reports minimatch: the lockfile moves to minimatch 11.0.10. Runtime dependencies get minor and patch updates, including `posthog-node` 6.2.1 and `ws` 8.23.1 (#1035).
 - A stdio server whose bridge directory fails the private-directory check no longer exits before answering `initialize`. It skips the startup cleanup, prints the reason once on stderr, and keeps serving; `verify_premiere_connection` reports `BRIDGE_DIRECTORY_UNSAFE` with the reason and the fix. The check itself is unchanged: every CEP command still refuses the directory, and its error (`BRIDGE_DIRECTORY_UNSAFE: ...`) names the reason and the fix. Reasons show the home folder as `~` and shorten account SIDs, and a failed PowerShell ACL check reports PowerShell's own error line instead of the encoded script (#1034).
 - The server and the Premiere and After Effects CEP panels remove a bridge directory they just created when hardening it fails, provided it is still empty, so a later run does not refuse it as pre-existing (#1034).
 - Fatal stdio startup messages are written to stderr synchronously before the process exits, so the reason is not lost (#1034).

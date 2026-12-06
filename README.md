@@ -131,13 +131,13 @@ The current source exposes 453 core tools for supported workflow steps spanning 
 
 <a id="latest-release"></a>
 
-### Latest release: 1.31.0
+### Latest release: 1.33.0
 
-The published v1.31.0 npm artifact contains **453 core tools**, 451 in its default profile,
+The published v1.33.0 npm artifact contains **453 core tools**, 451 in its default profile,
 and 549 with a compatible UXP connection. The development catalog above can include
 unreleased work. See the [versioned facts and package provenance](https://premiere-pro-mcp.com/facts/).
 
-GitHub releases use `v<SemVer>` for both title and tag, such as `v1.31.0`.
+GitHub releases use `v<SemVer>` for both title and tag, such as `v1.33.0`.
 See [release naming and version conventions](docs/release-conventions.md).
 
 ### Try a bounded workflow
@@ -156,7 +156,9 @@ if the connection is unavailable.
 
 ### Release highlights
 
-v1.31.0 adds caption planning, guarded native caption-plan import, editable caption graphics from reviewed MOGRT templates, and consent-gated transcription. Caption typography, playback and native host behavior still require verification in Premiere.
+v1.33.0 keeps placement, trim, playhead and still-export times exact past about 1:05:37, lets UXP project sessions create and save to a new `.prproj` path, keeps the stdio server running when its bridge folder is refused (the reason is reported by `verify_premiere_connection`), and adds experimental, off-by-default CEP extension actions. None of these changes has been verified in a live Premiere host.
+
+v1.32.0 fixed Claude Code request rejections, linked clip moves and exact marker ticks, and added an experimental, off-by-default agent chat in the CEP panel. v1.31.0 added caption planning, guarded native caption-plan import, editable caption graphics from reviewed MOGRT templates, and consent-gated transcription.
 
 
 - **1.28.0 guarded workflows:** preview and confirm an After Effects clip round trip, clone a range between sequences with capability-gated UXP actions, and optionally inspect a direct export's first decoded audio stream. Copying omits transitions and picture/sound links; audio signal does not establish audibility or synchronization.
@@ -209,7 +211,7 @@ v1.31.0 adds caption planning, guarded native caption-plan import, editable capt
   local Premiere processes. See the generated [supported action catalog](docs/supported-actions.md)
   for individual capability and verification contracts.
 
-See the [v1.31.0 release notes](https://github.com/leancoderkavy/premiere-pro-mcp/releases/tag/v1.31.0)
+See the [v1.33.0 release notes](https://github.com/leancoderkavy/premiere-pro-mcp/releases/tag/v1.33.0)
 for complete details. Live installation in Premiere Pro still requires host verification.
 
 ### Current MCP protocol support
@@ -267,7 +269,7 @@ their bins, media rules, and organization rules before a facility uses one.
 > ### Install the published package (verify the name)
 >
 > ```bash
-> npm i -g premiere-pro-mcp@1.31.0
+> npm i -g premiere-pro-mcp@1.33.0
 > ```
 >
 > This repository publishes only **`premiere-pro-mcp`**. A differently named package (`adobe-premiere-pro-mcp`) may also declare a `premiere-pro-mcp` executable. Before configuring a client, confirm:
@@ -275,7 +277,7 @@ their bins, media rules, and organization rules before a facility uses one.
 > | Check | Expected |
 > | --- | --- |
 > | Package name | `premiere-pro-mcp` (not `adobe-premiere-pro-mcp`) |
-> | Version | `1.31.0` |
+> | Version | `1.33.0` |
 > | Homepage / repo | https://premiere-pro-mcp.com/ · https://github.com/leancoderkavy/premiere-pro-mcp |
 >
 > ```bash
@@ -288,9 +290,9 @@ their bins, media rules, and organization rules before a facility uses one.
 
 ### Easiest supported path: Claude Desktop
 
-1. Download the current [Claude Desktop bundle (`.mcpb`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.31.0/premiere-pro-mcp-1.31.0.mcpb).
+1. Download the current [Claude Desktop bundle (`.mcpb`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.33.0/premiere-pro-mcp-1.33.0.mcpb).
 2. In Claude Desktop, open **Settings > Extensions > Advanced settings > Install Extension**, select the downloaded bundle, and restart Claude Desktop.
-3. On Premiere 25.6+, install the release's UXP `.ccx` connector and configure the same `PREMIERE_UXP_TOKEN` in the server and panel. See [UXP installation](uxp-plugin/DISTRIBUTION.md). Install the [signed CEP connector (`.zxp`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.31.0/MCPBridgeCEP.zxp) too when you need compatibility-only tools or an older Premiere host.
+3. On Premiere 25.6+, install the release's UXP `.ccx` connector and configure the same `PREMIERE_UXP_TOKEN` in the server and panel. See [UXP installation](uxp-plugin/DISTRIBUTION.md). Install the [signed CEP connector (`.zxp`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.33.0/MCPBridgeCEP.zxp) too when you need compatibility-only tools or an older Premiere host.
 4. Restart Premiere, open a project, then open **Window > UXP Plugins > MCP for Adobe Premiere Pro**. For CEP compatibility, use **Window > Extensions > MCP for Adobe Premiere Pro**.
 5. In Claude, enter: `Safely check my Premiere connection with verify_premiere_connection. Make no changes.`
 
@@ -598,11 +600,11 @@ From a clone of this repository:
 ```bash
 codex plugin marketplace add .
 codex plugin add premiere-pro@premiere-pro-mcp
-npx -y premiere-pro-mcp@1.31.0 --install-cep
+npx -y premiere-pro-mcp@1.33.0 --install-cep
 ```
 
 Restart Premiere Pro and start a new Codex session after installation. The plugin
-launches `premiere-pro-mcp@1.31.0` through `npx`; the separate CEP installation is
+launches `premiere-pro-mcp@1.33.0` through `npx`; the separate CEP installation is
 required because the MCP server communicates with the running Premiere host through
 the local bridge.
 
@@ -640,7 +642,7 @@ For Claude Code, add this repository as a marketplace and install the plugin:
 Then install the Premiere bridge and start a new Claude Code session:
 
 ```bash
-npx -y premiere-pro-mcp@1.31.0 --install-cep
+npx -y premiere-pro-mcp@1.33.0 --install-cep
 ```
 
 The Claude Code package lives in
