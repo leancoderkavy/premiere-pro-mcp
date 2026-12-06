@@ -145,6 +145,10 @@ function invoke(
     .catch((error: unknown) => ({
       success: false,
       error: error instanceof Error ? error.message : String(error),
+      // The panel proved it refused before any Premiere write.
+      ...((error as { noHostDispatch?: unknown } | null)?.noHostDispatch === true
+        ? { data: { backend: "uxp", mutationOutcome: "not_applied", recoveryRequired: false } }
+        : {}),
     }));
 }
 

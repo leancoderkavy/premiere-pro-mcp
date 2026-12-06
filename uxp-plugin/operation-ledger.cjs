@@ -63,7 +63,7 @@
           sessionId = value.sessionId;
           const incoming = new Map();
           for (const record of value.records) {
-            if (!record || typeof record.id !== "string" || !/^[A-Za-z0-9._:-]{1,512}$/.test(record.id) || incoming.has(record.id) || Object.keys(record).some((key) => !["id", "binding", "scope", "outcome"].includes(key)) || !/^sha256:[a-f0-9]{64}$/.test(record.binding) || !/^sha256:[a-f0-9]{64}$/.test(record.scope) || !["pending", "unknown", "consumed", "verified", "committed", "committed_unverified", "failed"].includes(record.outcome)) throw new Error("Invalid ledger record");
+            if (!record || typeof record.id !== "string" || !/^[A-Za-z0-9._:-]{1,512}$/.test(record.id) || incoming.has(record.id) || Object.keys(record).some((key) => !["id", "binding", "scope", "outcome"].includes(key)) || !/^sha256:[a-f0-9]{64}$/.test(record.binding) || !/^sha256:[a-f0-9]{64}$/.test(record.scope) || !["pending", "unknown", "consumed", "verified", "committed", "committed_unverified", "failed", "not_applied"].includes(record.outcome)) throw new Error("Invalid ledger record");
             // A persisted reservation has no trustworthy terminal response after reload.
             const previous = records.get(record.id);
             incoming.set(record.id, { ...record, outcome: record.outcome === "pending" ? !initial && previous && previous.outcome === "pending" && previous.binding === record.binding ? "pending" : "unknown" : record.outcome });
@@ -117,7 +117,7 @@
         records.set(id, record);
         try { persist(); } catch (error) { records.delete(id); throw error; }
       },
-      finish(id, outcome) { refresh(false); const record = records.get(id); if (record) { record.outcome = ["verified", "committed", "committed_unverified", "failed"].includes(outcome) ? outcome : "unknown"; persist(); } },
+      finish(id, outcome) { refresh(false); const record = records.get(id); if (record) { record.outcome = ["verified", "committed", "committed_unverified", "failed", "not_applied"].includes(outcome) ? outcome : "unknown"; persist(); } },
       unknown(id) { refresh(false); const record = records.get(id); if (record) { record.outcome = "unknown"; persist(); } },
       releasePreflight(id) { refresh(false); records.delete(id); persist(); },
       inspect,

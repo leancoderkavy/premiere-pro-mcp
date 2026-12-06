@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `manage_project_sessions_uxp` `create`, `save_as` and `branch_copies` can write a new `.prproj` file inside the approved UXP workspace folder. The parent folder must exist and pass the canonical check, the file name is validated, and a destination counts as new only when the host reports it absent. Refusals before any Premiere write, including a missing `confirm_external_write`, report `not_applied` and no longer require operation recovery (#1036).
+
 ## [1.32.0] - 2026-12-01
 
 ### Added

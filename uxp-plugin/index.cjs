@@ -360,7 +360,7 @@ async function dispatch(raw) {
       error: {
         code: errorCode,
         message: error.message || String(error),
-        ...(error.noHostDispatch === true && error.dispatchEvidence === "panel_pre_dispatch" ? { noHostDispatch: true, dispatchEvidence: "panel_pre_dispatch" } : {}),
+        ...(error.noHostDispatch === true && error.dispatchEvidence === "panel_pre_dispatch" ? { noHostDispatch: true, dispatchEvidence: "panel_pre_dispatch", mutationOutcome: "not_applied" } : {}),
         operation: Protocol.operationSemantics({ cancellationSupported: true })
       }
     }, cmd && cmd.requestId));

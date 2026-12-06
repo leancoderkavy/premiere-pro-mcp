@@ -486,10 +486,13 @@
     }
 
     async function createProjectSession(args) {
-      assertOnlyKeys(args, ["path", "confirmExternalWrite", "confirmOverwrite", "operationId"]);
-      requireConfirmation(args.confirmExternalWrite, "confirmExternalWrite", "Creating a project writes a new file");
-      const path = await allowedWorkspacePath(args.path, "path");
-      await rejectExistingProject(path, args.confirmOverwrite);
+      const path = await preflight(async function () {
+        assertOnlyKeys(args, ["path", "confirmExternalWrite", "confirmOverwrite", "operationId"]);
+        requireConfirmation(args.confirmExternalWrite, "confirmExternalWrite", "Creating a project writes a new file");
+        const target = await allowedWriteTarget(args.path, "path");
+        await rejectExistingProject(target.path, args.confirmOverwrite, target.exists);
+        return target.path;
+      });
       const project = await ppro.Project.createProject(path);
       assertProjectPath(project, path, "created project");
       return projectMutationReceipt("created", project, path);
@@ -515,12 +518,17 @@
     }
 
     async function saveProjectSessionAs(args) {
-      assertOnlyKeys(args, ["projectId", "expectedPath", "path", "confirmExternalWrite", "confirmOverwrite", "operationId"]);
-      requireConfirmation(args.confirmExternalWrite, "confirmExternalWrite", "Save As writes a new project file and retargets the project handle");
-      const project = await targetProject(args.projectId);
-      if (args.expectedPath != null) assertProjectPath(project, requiredPath(args.expectedPath, "expectedPath"), "target project");
-      const path = await allowedWorkspacePath(args.path, "path");
-      await rejectExistingProject(path, args.confirmOverwrite);
+      let project = null;
+      const path = await preflight(async function () {
+        assertOnlyKeys(args, ["projectId", "expectedPath", "path", "confirmExternalWrite", "confirmOverwrite", "operationId"]);
+        requireConfirmation(args.confirmExternalWrite, "confirmExternalWrite", "Save As writes a new project file and retargets the project handle");
+        project = await targetProject(args.projectId);
+        if (args.expectedPath != null) assertProjectPath(project, requiredPath(args.expectedPath, "expectedPath"), "target project");
+        const target = await allowedWriteTarget(args.path, "path");
+        await rejectExistingProject(target.path, args.confirmOverwrite, target.exists);
+        if (typeof project.saveAs !== "function") throw commandError("UXP_COMMAND_UNAVAILABLE", "This Premiere build cannot Save As this project");
+        return target.path;
+      });
       if (typeof project.saveAs !== "function" || !await project.saveAs(path)) {
         throw commandError("UXP_VERIFICATION_FAILED", "Premiere did not confirm Save As");
       }
@@ -529,23 +537,27 @@
     }
 
     async function createProjectBranchCopies(args) {
-      assertOnlyKeys(args, ["projectId", "expectedPath", "paths", "confirmExternalWrite", "confirmOverwrite", "operationId"]);
-      requireConfirmation(args.confirmExternalWrite, "confirmExternalWrite", "Branch copies write, close, and reopen project files");
-      if (!Array.isArray(args.paths) || !args.paths.length || args.paths.length > 16) {
-        throw commandError("UXP_INVALID_ARGUMENT", "paths must contain 1-16 project paths");
-      }
-      let project = await targetProject(args.projectId);
-      const sourcePath = await allowedWorkspacePath(args.expectedPath == null ? project.path : args.expectedPath, "expectedPath");
-      assertProjectPath(project, sourcePath, "source project");
+      let project = null, sourcePath = null;
       const paths = [];
-      for (let i = 0; i < args.paths.length; i += 1) {
-        const path = await allowedWorkspacePath(args.paths[i], "paths[" + i + "]");
-        if (samePath(path, sourcePath) || paths.some(function (item) { return samePath(item, path); })) {
-          throw commandError("UXP_INVALID_ARGUMENT", "Branch paths must be distinct from the source and each other");
+      await preflight(async function () {
+        assertOnlyKeys(args, ["projectId", "expectedPath", "paths", "confirmExternalWrite", "confirmOverwrite", "operationId"]);
+        requireConfirmation(args.confirmExternalWrite, "confirmExternalWrite", "Branch copies write, close, and reopen project files");
+        if (!Array.isArray(args.paths) || !args.paths.length || args.paths.length > 16) {
+          throw commandError("UXP_INVALID_ARGUMENT", "paths must contain 1-16 project paths");
         }
-        await rejectExistingProject(path, args.confirmOverwrite);
-        paths.push(path);
-      }
+        project = await targetProject(args.projectId);
+        sourcePath = await allowedWorkspacePath(args.expectedPath == null ? project.path : args.expectedPath, "expectedPath");
+        assertProjectPath(project, sourcePath, "source project");
+        for (let i = 0; i < args.paths.length; i += 1) {
+          const target = await allowedWriteTarget(args.paths[i], "paths[" + i + "]");
+          const path = target.path;
+          if (samePath(path, sourcePath) || paths.some(function (item) { return samePath(item, path); })) {
+            throw commandError("UXP_INVALID_ARGUMENT", "Branch paths must be distinct from the source and each other");
+          }
+          await rejectExistingProject(path, args.confirmOverwrite, target.exists);
+          paths.push(path);
+        }
+      });
       const branches = [];
       for (let i = 0; i < paths.length; i += 1) {
         const path = paths[i];
@@ -1734,6 +1746,38 @@
       return deps.workspace.assertPathAllowed(path, { label, kind: "file" });
     }
 
+    // New project files (create, Save As, branch copies) use the broker's
+    // explicit write-target mode. Reads keep using allowedWorkspacePath, which
+    // requires every segment to resolve.
+    async function allowedWriteTarget(value, label) {
+      const path = requiredPath(value, label);
+      if (!/\.prproj$/i.test(path)) throw commandError("UXP_INVALID_ARGUMENT", label + " must name a .prproj file");
+      if (!deps.workspace) throw commandError("UXP_WORKSPACE_REQUIRED", "An approved UXP workspace is required");
+      if (typeof deps.workspace.assertWriteTargetAllowed === "function") {
+        const target = await deps.workspace.assertWriteTargetAllowed(path, { label, requiredExtension: ".prproj" });
+        if (!target || typeof target.path !== "string" || typeof target.exists !== "boolean") {
+          throw commandError("UXP_CANONICAL_PATH_UNAVAILABLE", "The workspace broker did not return a verified write target");
+        }
+        return target;
+      }
+      // A broker without write-target mode can only validate existing paths.
+      return { path: await allowedWorkspacePath(path, label), exists: null };
+    }
+
+    // Marks a refusal raised before any Premiere write so the command registry
+    // releases its reservation (outcome not_applied, no recovery required).
+    async function preflight(run) {
+      try { return await run(); }
+      catch (error) {
+        if (error && typeof error === "object") {
+          error.noHostDispatch = true;
+          error.dispatchEvidence = "panel_pre_dispatch";
+          error.mutationOutcome = "not_applied";
+        }
+        throw error;
+      }
+    }
+
     // Premiere 26.5.1's Project.isProject(path) is true for any *.prproj path,
     // even a missing one (#642), so check the file itself when UXP storage can.
     async function destinationFileExists(path) {
@@ -1766,9 +1810,9 @@
         (error && error.name === "NotFoundError");
     }
 
-    async function rejectExistingProject(path, confirmation) {
+    async function rejectExistingProject(path, confirmation, knownExists) {
       if (confirmation === true) return;
-      const exists = await destinationFileExists(path);
+      const exists = typeof knownExists === "boolean" ? knownExists : await destinationFileExists(path);
       if (exists !== false) {
         throw commandError("UXP_CONFIRMATION_REQUIRED", exists === true
           ? "confirmOverwrite is required when the destination file already exists"
