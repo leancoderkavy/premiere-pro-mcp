@@ -463,12 +463,16 @@
         }
         return { path: canonicalLeaf.normalized, exists: true };
       }
-      if (!isNotFoundError(lookupError)) {
-        // Permission, unsupported, or other typed failures fail closed. An
-        // untyped failure is accepted as absence only when a bounded listing of
-        // the parent positively shows no entry with that name (in any case or
-        // Unicode composition, which could alias the same file).
-        if (isTypedError(lookupError) || typeof parent.getEntries !== "function") throw unavailable();
+      const notFound = isNotFoundError(lookupError);
+      // Permission, unsupported, or other typed failures fail closed. An
+      // untyped failure is accepted as absence only when a bounded listing of
+      // the parent positively shows no entry with that name (in any case or
+      // Unicode composition, which could alias the same file). A typed
+      // NotFoundError gets the same listing check whenever the host offers it,
+      // because a dangling link or an alias of an existing entry can also
+      // report NotFound.
+      if (!notFound && (isTypedError(lookupError) || typeof parent.getEntries !== "function")) throw unavailable();
+      if (typeof parent.getEntries === "function") {
         let children;
         try { children = await parent.getEntries(); } catch (_) { throw unavailable(); }
         if (!children || typeof children.length !== "number" || children.length > MAX_PARENT_ENUMERATION) throw unavailable();

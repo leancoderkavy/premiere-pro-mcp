@@ -540,7 +540,11 @@ export function redactBridgeDirectoryReason(reason: string, home: string = homed
   let text = reason.replace(/[\r\n]+/g, " ").replace(/-EncodedCommand\s+\S+/g, "-EncodedCommand <script>").trim();
   const trimmedHome = home.replace(/[\\/]+$/, "");
   if (trimmedHome.length > 3) {
-    const escaped = trimmedHome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // PREMIERE_TEMP_DIR may spell the home folder with either separator.
+    const escaped = trimmedHome
+      .split(/[\\/]+/)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("[\\\\/]+");
     text = text.replace(new RegExp(escaped, "gi"), "~");
   }
   text = text.replace(/S-1-5-21-\d+-\d+-\d+-(\d+)/gi, "S-1-5-21-*-$1");

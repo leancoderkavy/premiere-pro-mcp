@@ -290,7 +290,8 @@ export function getTextTools(bridgeOptions: BridgeOptions) {
           },
           start_seconds: {
             type: "number",
-            description: "Start time in seconds (default: 0)",
+            minimum: 0,
+            description: "Start time in seconds (default: 0; finite, at least 0)",
           },
         },
         required: ["library_name", "mogrt_name"],
@@ -303,6 +304,10 @@ export function getTextTools(bridgeOptions: BridgeOptions) {
       }) => {
         const trackIndex = args.track_index ?? 0;
         const startSeconds = args.start_seconds ?? 0;
+        if (!Number.isInteger(trackIndex) || trackIndex < 0) return { success: false, error: "track_index must be a non-negative integer.", data: { mutationOutcome: "not_applied" } };
+        if (typeof startSeconds !== "number" || !Number.isFinite(startSeconds) || startSeconds < 0) {
+          return { success: false, error: "start_seconds must be a finite non-negative number; nothing was imported.", data: { mutationOutcome: "not_applied" } };
+        }
 
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
@@ -311,6 +316,7 @@ export function getTextTools(bridgeOptions: BridgeOptions) {
           var libraryName = "${escapeForExtendScript(args.library_name)}";
           var mogrtName = "${escapeForExtendScript(args.mogrt_name)}";
           var startTicks = __secondsToTickDigits(${startSeconds});
+          if (startTicks === null) return __refuse("start_seconds must convert to non-negative ticks; no import was attempted.");
           
           if (typeof seq.importMGTFromLibrary !== "function") return __refuse("This Premiere build does not expose importMGTFromLibrary; no import was attempted.");
           var hostResult;

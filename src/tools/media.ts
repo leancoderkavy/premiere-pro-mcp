@@ -858,7 +858,8 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           },
           start_seconds: {
             type: "number",
-            description: "Start time in seconds",
+            minimum: 0,
+            description: "Start time in seconds (finite, at least 0)",
           },
         },
         required: ["item_id", "start_seconds"],

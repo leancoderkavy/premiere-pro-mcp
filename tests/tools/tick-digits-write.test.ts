@@ -138,7 +138,7 @@ describe("decimal tick writes past 1e15", () => {
     expect(playhead).not.toContain("seq.setPlayerPosition(String(Math.round(targetTicks)));");
 
     const still = await scriptFor(getExportTools(options).export_frame, { output_path: "/tmp/still.png", time_seconds: 4100 });
-    expect(still).toContain("var ticks = __secondsToTickDigits(4100);");
+    expect(still).toContain("var ticks = __requestedTickDigits(4100);");
     expect(still).not.toMatch(/__secondsToTicks\(4100\)\.toString\(\)/);
   });
 });

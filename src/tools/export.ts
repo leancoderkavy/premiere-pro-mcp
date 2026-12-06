@@ -1334,16 +1334,21 @@ ${sequenceRangeGuardScript(range)}
           },
           time_seconds: {
             type: "number",
-            description: "Time position in seconds to export. Uses current playhead if omitted.",
+            minimum: 0,
+            description: "Time position in seconds to export (finite, at least 0). Uses current playhead if omitted.",
           },
         },
         required: ["output_path"],
       },
       handler: async (args: { output_path: string; time_seconds?: number }) => {
+        // A given time that is invalid must never fall back to the playhead frame.
+        if (args.time_seconds !== undefined && (typeof args.time_seconds !== "number" || !Number.isFinite(args.time_seconds) || args.time_seconds < 0)) {
+          return { success: false, error: "time_seconds must be a finite non-negative number; omit it to use the playhead. Nothing was exported.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
         const script = buildToolScript(`
           var outputPath = "${escapeForExtendScript(args.output_path)}";
           var ticks = ${args.time_seconds !== undefined
-            ? `__secondsToTickDigits(${args.time_seconds})`
+            ? `__requestedTickDigits(${args.time_seconds})`
             : "null"};
 
           var res = __exportStillFrame(outputPath, ticks);
@@ -1433,7 +1438,7 @@ ${sequenceRangeGuardScript(range)}
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/review_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTickDigits(atSeconds));
+            var result = __exportStillFrame(requestedPath, __requestedTickDigits(atSeconds));
             if (result.recoveryRequired) {
               failures.push({ index: i, timeSeconds: atSeconds, requestedPath: requestedPath, error: result.error, notes: result.notes });
               return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: requested, complete: false });
@@ -1562,7 +1567,7 @@ ${sequenceRangeGuardScript(range)}
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/marker_review_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTickDigits(entry.timeSeconds));
+            var result = __exportStillFrame(requestedPath, __requestedTickDigits(entry.timeSeconds));
             if (result.recoveryRequired) {
               failures.push({ index: i, marker: entry, requestedPath: requestedPath, error: result.error, notes: result.notes });
               return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: requested, complete: false });
@@ -1635,7 +1640,7 @@ ${sequenceRangeGuardScript(range)}
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/clip_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTickDigits(atSeconds));
+            var result = __exportStillFrame(requestedPath, __requestedTickDigits(atSeconds));
             if (result.recoveryRequired) {
               failures.push({ index: i, clipName: clip.name, timeSeconds: atSeconds, error: result.error, notes: result.notes });
               return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: count, complete: false });
@@ -2256,11 +2261,16 @@ ${ameQueueBatchStartScript(startBatch)}
         properties: {
           time_seconds: {
             type: "number",
-            description: "Time position in seconds to capture. Uses current playhead if omitted.",
+            minimum: 0,
+            description: "Time position in seconds to capture (finite, at least 0). Uses current playhead if omitted.",
           },
         },
       },
       handler: async (args: { time_seconds?: number }) => {
+        // A given time that is invalid must never fall back to the playhead frame.
+        if (args.time_seconds !== undefined && (typeof args.time_seconds !== "number" || !Number.isFinite(args.time_seconds) || args.time_seconds < 0)) {
+          return { success: false, error: "time_seconds must be a finite non-negative number; omit it to use the playhead. Nothing was captured.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
         const captureId = randomUUID();
         const captureStartedAt = Date.now();
         const tempPath = join(tmpdir(), `mcp_frame_capture_${captureId}.png`);
@@ -2269,7 +2279,7 @@ ${ameQueueBatchStartScript(startBatch)}
         const script = buildToolScript(`
           var outputPath = "${escapedPath}";
           var ticks = ${args.time_seconds !== undefined
-            ? `__secondsToTickDigits(${args.time_seconds})`
+            ? `__requestedTickDigits(${args.time_seconds})`
             : "null"};
 
           var res = __exportStillFrame(outputPath, ticks);

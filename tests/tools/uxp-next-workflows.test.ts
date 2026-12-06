@@ -331,6 +331,26 @@ describe("next-wave UXP MCP tools", () => {
       .resolves.toEqual({ success: false, error: "host failed" });
   });
 
+  it("never reports recoveryRequired:false for a pre-dispatch recovery or ledger refusal", async () => {
+    const request = vi.fn()
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_RECOVERY_REQUIRED", "earlier mutation unknown", true))
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_OPERATION_LEDGER_FULL", "ledger full", true))
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_OPERATION_CONSUMED", "consumed", true));
+    const bridge = { request, getState: vi.fn() } as unknown as UxpWebSocketBridge;
+    const tool = getUxpNextWorkflowTools(bridge).manage_project_sessions_uxp;
+    const args = { action: "create", path: "C:/work/new.prproj", confirm_external_write: true };
+    await expect(tool.handler(args)).resolves.toEqual({
+      success: false, error: "earlier mutation unknown",
+      data: { backend: "uxp", mutationOutcome: "not_applied", recoveryRequired: true },
+    });
+    await expect(tool.handler(args)).resolves.toEqual({
+      success: false, error: "ledger full", data: { backend: "uxp", mutationOutcome: "not_applied" },
+    });
+    await expect(tool.handler(args)).resolves.toEqual({
+      success: false, error: "consumed", data: { backend: "uxp", mutationOutcome: "not_applied" },
+    });
+  });
+
   it("covers every project-session route and its optional argument mappings", async () => {
     const request = vi.fn().mockResolvedValue({ ok: true });
     const bridge = { request, getState: vi.fn() } as unknown as UxpWebSocketBridge;

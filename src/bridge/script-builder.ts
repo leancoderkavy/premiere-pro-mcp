@@ -2013,13 +2013,15 @@ function __exportStillFrame(outputPath, ticks) {
   var notes = [];
   var restorationFailure = null;
   var atTicks = ticks;
-  if (!atTicks) {
+  // Only an omitted time (null or undefined) means "the playhead". A time that was
+  // given but could not be converted (see __requestedTickDigits) is refused.
+  if (atTicks === null || atTicks === undefined) {
     try { atTicks = seq.getPlayerPosition().ticks; } catch (e) { atTicks = "0"; }
   }
 
-  if (!isFinite(Number(atTicks)) || Number(atTicks) < 0) return { ok: false, error: "Still-frame export requires finite non-negative ticks", notes: notes };
+  if (atTicks === "" || !isFinite(Number(atTicks)) || Number(atTicks) < 0) return { ok: false, notApplied: true, error: "Still-frame export requires a finite non-negative time; nothing was exported", notes: notes };
   atTicks = __tickDigits(atTicks);
-  if (!atTicks) return { ok: false, error: "Still-frame export requires finite non-negative ticks", notes: notes };
+  if (!atTicks) return { ok: false, notApplied: true, error: "Still-frame export requires a finite non-negative time; nothing was exported", notes: notes };
 
   var dot = outputPath.lastIndexOf(".");
   var slash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf("\\\\"));
@@ -2358,6 +2360,13 @@ function __signedTickDigits(value) {
 }
 function __secondsToTickDigits(seconds) {
   return __tickDigits(__secondsToTicks(seconds));
+}
+// For a time the caller supplied: never null, so it cannot be mistaken for an
+// omitted time. Invalid or negative seconds become "invalid", which every
+// absolute-time consumer refuses.
+function __requestedTickDigits(seconds) {
+  var digits = __secondsToTickDigits(seconds);
+  return digits === null ? "invalid" : digits;
 }
 // Absolute Time write: refuses negative or invalid ticks without touching time.
 function __setTimeTicks(time, ticks) {

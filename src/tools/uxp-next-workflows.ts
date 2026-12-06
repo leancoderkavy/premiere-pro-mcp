@@ -131,6 +131,27 @@ type SourceClipArgs = {
   operation_id?: string;
 };
 
+// Ledger-state refusals happen before dispatch, but they prove nothing about an
+// earlier operation, so they must never be reported as recoveryRequired:false.
+const LEDGER_STATE_REFUSAL_CODES = new Set([
+  "UXP_OPERATION_LEDGER_FULL",
+  "UXP_OPERATION_LEDGER_UNAVAILABLE",
+  "UXP_OPERATION_CONSUMED",
+  "UXP_OPERATION_CONFLICT",
+]);
+
+function preDispatchRefusalData(error: unknown) {
+  if ((error as { noHostDispatch?: unknown } | null)?.noHostDispatch !== true) return {};
+  const code = (error as { code?: unknown }).code;
+  if (code === "UXP_RECOVERY_REQUIRED") {
+    return { data: { backend: "uxp", mutationOutcome: "not_applied", recoveryRequired: true } };
+  }
+  if (typeof code === "string" && LEDGER_STATE_REFUSAL_CODES.has(code)) {
+    return { data: { backend: "uxp", mutationOutcome: "not_applied" } };
+  }
+  return { data: { backend: "uxp", mutationOutcome: "not_applied", recoveryRequired: false } };
+}
+
 function invoke(
   bridge: UxpWebSocketBridge,
   command: string,
@@ -145,10 +166,8 @@ function invoke(
     .catch((error: unknown) => ({
       success: false,
       error: error instanceof Error ? error.message : String(error),
-      // The panel proved it refused before any Premiere write.
-      ...((error as { noHostDispatch?: unknown } | null)?.noHostDispatch === true
-        ? { data: { backend: "uxp", mutationOutcome: "not_applied", recoveryRequired: false } }
-        : {}),
+      // The panel proved this request refused before any Premiere write.
+      ...preDispatchRefusalData(error),
     }));
 }
 
