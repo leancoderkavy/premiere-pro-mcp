@@ -41,11 +41,11 @@ export const MOGRT_DURATION_HELPER = `
       var writeErrors = [];
       try {
         var newEnd = new Time();
-        newEnd.ticks = String(targetEndTicks);
+        if (!__setTimeTicks(newEnd, targetEndTicks)) throw new Error("target end ticks are not valid");
         clip.end = newEnd;
       } catch (timeWriteError) {
         writeErrors.push(String(timeWriteError));
-        try { clip.end = String(targetEndTicks); } catch (tickWriteError) { writeErrors.push(String(tickWriteError)); }
+        try { clip.end = __tickDigits(targetEndTicks); } catch (tickWriteError) { writeErrors.push(String(tickWriteError)); }
       }
       var afterEnd = NaN;
       try { afterEnd = parseFloat(clip.end.ticks); } catch (readError) {}
@@ -157,7 +157,7 @@ export function getTextTools(bridgeOptions: BridgeOptions) {
           if (!seq) return __error("No active sequence");
 
           var mogrtPath = "${escapeForExtendScript(args.mogrt_path)}";
-          var startTicks = __secondsToTicks(${startSeconds}).toString();
+          var startTicks = __secondsToTickDigits(${startSeconds});
 
           var success = seq.importMGT(
             mogrtPath,
@@ -308,7 +308,7 @@ export function getTextTools(bridgeOptions: BridgeOptions) {
           
           var libraryName = "${escapeForExtendScript(args.library_name)}";
           var mogrtName = "${escapeForExtendScript(args.mogrt_name)}";
-          var startTicks = __secondsToTicks(${startSeconds}).toString();
+          var startTicks = __secondsToTickDigits(${startSeconds});
           
           if (typeof seq.importMGTFromLibrary !== "function") return __refuse("This Premiere build does not expose importMGTFromLibrary; no import was attempted.");
           var hostResult;

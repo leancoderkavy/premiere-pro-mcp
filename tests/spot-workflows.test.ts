@@ -101,7 +101,7 @@ describe("spot workflow plans", () => {
     expect(script).toContain("function findPlacedClip(track, itemId, expectedStart)");
     expect(script).toContain("function trimPlacedClip(clip, targetEnd)");
     expect(script).toContain("__insertClipHonoringSyncLock(");
-    expect(script).toContain("__secondsToTicks(targetStart).toString()");
+    expect(script).toContain("__secondsToTickDigits(targetStart)");
     expect(script).toContain('"target_tracks"');
     expect(script).not.toContain('"sync_locked"');
     expect(script).not.toMatch(/seq\.insertClip\(/);

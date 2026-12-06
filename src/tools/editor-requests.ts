@@ -583,7 +583,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           if (target === null || isNaN(target)) return __error((detail || "Premiere did not provide a target position for " + action) + "; the playhead was not moved.");
           if (target < 0) target = 0;
           if (isFinite(endTicks) && endTicks > 0 && target > endTicks) target = endTicks;
-          seq.setPlayerPosition(String(Math.round(target)));
+          seq.setPlayerPosition(__tickDigits(target));
           var observed = parseFloat(seq.getPlayerPosition().ticks);
           if (Math.abs(observed - target) > frameTicks) {
             return __error("Premiere reports the playhead at " + __ticksToSeconds(observed) + "s instead of " + __ticksToSeconds(target) + "s after " + action + ".");

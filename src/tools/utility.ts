@@ -815,7 +815,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
 
           ${
             args.time_seconds !== undefined
-              ? `var timeTicks = __secondsToTicks(${args.time_seconds}).toString();`
+              ? `var timeTicks = __secondsToTickDigits(${args.time_seconds});`
               : `var timeTicks = seq.getPlayerPosition().ticks;`
           }
 

@@ -644,10 +644,10 @@ export function buildGraphicsPlaceScript(trackIndex: number, mogrtPath: string, 
           if (isFinite(currentEnd) && Math.abs(currentEnd - targetEnd) > frameTicksNow / 2) {
             try {
               var exactEnd = new Time();
-              exactEnd.ticks = String(targetEnd);
+              if (!__setTimeTicks(exactEnd, targetEnd)) throw new Error("exact end ticks are not valid");
               clip.end = exactEnd;
             } catch (exactError) {
-              try { clip.end = String(targetEnd); } catch (exactError2) {}
+              try { clip.end = __tickDigits(targetEnd); } catch (exactError2) {}
             }
             var settledEnd = NaN;
             try { settledEnd = parseFloat(clip.end.ticks); } catch (settleReadError) {}

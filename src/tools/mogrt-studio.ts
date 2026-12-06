@@ -255,7 +255,7 @@ function buildPremiereHandoffScript(plan: PremiereHandoffPlan): string {
     if (titleTrack.clips.numItems !== 0) return __refuse("The requested verification video track is not empty; no MOGRT was imported");
     var before = titleTrack.clips.numItems;
     try {
-      var imported = seq.importMGT("${escapeForExtendScript(plan.mogrtPath)}", __secondsToTicks(${plan.startSeconds}).toString(), ${plan.videoTrackIndex}, ${plan.audioTrackIndex});
+      var imported = seq.importMGT("${escapeForExtendScript(plan.mogrtPath)}", __secondsToTickDigits(${plan.startSeconds}), ${plan.videoTrackIndex}, ${plan.audioTrackIndex});
     } catch (importError) {
       return __error("Premiere could not import the MOGRT: " + String(importError));
     }

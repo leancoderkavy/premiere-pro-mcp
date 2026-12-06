@@ -90,7 +90,7 @@ const KEYFRAME_SCAN_HELPERS = `
 const HOLD_LAST_VALUE_HELPERS = `
           function __holdTime(ticks) {
             var holdTimeValue = new Time();
-            holdTimeValue.ticks = String(Math.round(ticks));
+            __setTimeTicks(holdTimeValue, ticks);
             return holdTimeValue;
           }
           function __holdValueKind(property, value) {
@@ -335,7 +335,7 @@ export function getTimelineTools(
           if (!seq) return __refuse("No active sequence");
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
           if (!item) return __refuse("Project item not found: ${escapeForExtendScript(args.item_id)}");
-          var startTicks = __secondsToTicks(${startSeconds}).toString();
+          var startTicks = __secondsToTickDigits(${startSeconds});
           var outcome = __insertClipHonoringSyncLock(seq, item, startTicks, ${trackIndex}, ${audioTrackIndex}, "${scope}");
           if (!outcome.ok && outcome.refusedBeforeChange) return __refuse(outcome.error);
           if (!outcome.ok) return __error(outcome.error, outcome.changed ? { timelineChanged: true, outcome: "committed_unverified", verified: false, displacedTails: outcome.displacedTails, placedOn: outcome.placedOn } : null);
@@ -734,14 +734,14 @@ export function getTimelineTools(
             ${args.new_in_seconds !== undefined ? `
             var trimInTicks = parseFloat(originalInPointTicks) + __trimDeltaTicks;
             var trimStart = new Time();
-            trimStart.ticks = String(Math.round(parseFloat(originalStartTicks) + (trimInTicks - parseFloat(originalInPointTicks))));
+            if (!__setTimeTicks(trimStart, parseFloat(originalStartTicks) + (trimInTicks - parseFloat(originalInPointTicks)))) return __editFail("Trim start time is not a valid tick value.");
             clip.start = trimStart;
-            clip.inPoint = String(Math.round(trimInTicks));` : `
+            clip.inPoint = __tickDigits(trimInTicks);` : `
             var trimOutTicks = parseFloat(originalOutPointTicks) + __trimDeltaTicks;
             var trimEnd = new Time();
-            trimEnd.ticks = String(Math.round(parseFloat(originalEndTicks) + (trimOutTicks - parseFloat(originalOutPointTicks))));
+            if (!__setTimeTicks(trimEnd, parseFloat(originalEndTicks) + (trimOutTicks - parseFloat(originalOutPointTicks)))) return __editFail("Trim end time is not a valid tick value.");
             clip.end = trimEnd;
-            clip.outPoint = String(Math.round(trimOutTicks));`}
+            clip.outPoint = __tickDigits(trimOutTicks);`}
 
             // Re-find the TrackItem after the write. Premiere can replace stale
             // DOM references during an edit, especially for audio clips.
@@ -1068,11 +1068,11 @@ export function getTimelineTools(
             var writeErrors = [];
             try {
               var newEnd = new Time();
-              newEnd.ticks = String(targetEndTicks);
+              if (!__setTimeTicks(newEnd, targetEndTicks)) throw new Error("target end ticks are not valid");
               clip.end = newEnd;
             } catch (timeWriteError) {
               writeErrors.push(timeWriteError.toString());
-              try { clip.end = String(targetEndTicks); } catch (tickWriteError) { writeErrors.push(tickWriteError.toString()); }
+              try { clip.end = __tickDigits(targetEndTicks); } catch (tickWriteError) { writeErrors.push(tickWriteError.toString()); }
             }
             // Keep the source out point consistent with the new visible end. Premiere
             // 25.2 leaves outPoint stale after an end write, which later made
@@ -1081,7 +1081,7 @@ export function getTimelineTools(
             if (!isStillImage) {
               try {
                 var inTicksNow = parseFloat(clip.inPoint.ticks);
-                if (isFinite(inTicksNow)) clip.outPoint = String(Math.round(inTicksNow + (targetEndTicks - startTicks)));
+                if (isFinite(inTicksNow)) clip.outPoint = __tickDigits(inTicksNow + (targetEndTicks - startTicks));
               } catch (outPointWriteError) { writeErrors.push("outPoint: " + outPointWriteError.toString()); }
             }
 
@@ -1437,14 +1437,14 @@ export function getTimelineTools(
             // missing media kind from -1 to 0 overwrites V0 or A0 (occupied or not).
             // Single-kind copies use Track.overwriteClip so the other type is untouched.
             if (videoTarget >= 0 && audioTarget >= 0) {
-              seq.overwriteClip(item, String(startTicks), videoTarget, audioTarget);
+              seq.overwriteClip(item, __tickDigits(startTicks), videoTarget, audioTarget);
             } else {
               var destTrack = videoTarget >= 0 ? seq.videoTracks[videoTarget] : seq.audioTracks[audioTarget];
               if (!destTrack || typeof destTrack.overwriteClip !== "function") {
                 throw new Error("Track.overwriteClip is unavailable on this Premiere build");
               }
               var at = new Time();
-              at.ticks = String(startTicks);
+              if (!__setTimeTicks(at, startTicks)) throw new Error("Duplicate start time is not a valid tick value");
               destTrack.overwriteClip(item, at);
             }
           } catch (overwriteError) {
@@ -1485,7 +1485,7 @@ export function getTimelineTools(
             if (Math.abs(parseFloat(placed.start.ticks) - startTicks) >= frameTicks / 2) return;
             if (Math.abs(parseFloat(placed.end.ticks) - endTicks) < frameTicks / 2) return;
             var endTime = new Time();
-            endTime.ticks = String(endTicks);
+            if (!__setTimeTicks(endTime, endTicks)) return;
             try { placed.end = endTime; endCorrected = true; } catch (endError) {}
           }
           correctEnd(newVideo);
@@ -1504,9 +1504,9 @@ export function getTimelineTools(
             if (Math.abs(parseFloat(placed.end.ticks) - endTicks) >= frameTicks / 2) return;
             try {
               var slipIn = new Time();
-              slipIn.ticks = String(Math.round(inTicks));
+              if (!__setTimeTicks(slipIn, inTicks)) return;
               var slipOut = new Time();
-              slipOut.ticks = String(Math.round(inTicks + (endTicks - startTicks)));
+              if (!__setTimeTicks(slipOut, inTicks + (endTicks - startTicks))) return;
               placed.inPoint = slipIn;
               placed.outPoint = slipOut;
               inCorrected = true;
@@ -1895,8 +1895,9 @@ export function getTimelineTools(
             var endGap = oldEnd - parseFloat(replacement.end.ticks);
             if (Math.abs(endGap) > __TICK_MATCH_TOL && Math.abs(endGap) <= markTolerance + __sequenceFrameTicks(seq)) {
               var endTime = new Time();
-              endTime.ticks = String(oldEnd);
-              try { replacement.end = endTime; endCorrected = true; } catch (eEnd) {}
+              if (__setTimeTicks(endTime, oldEnd)) {
+                try { replacement.end = endTime; endCorrected = true; } catch (eEnd) {}
+              }
             }
           }
           var problems = [];
