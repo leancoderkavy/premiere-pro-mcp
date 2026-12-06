@@ -94,7 +94,7 @@ vi.mock("../src/tools/source-monitor.js", () => ({ getSourceMonitorTools: () => 
 vi.mock("../src/tools/track-targeting.js", () => ({ getTrackTargetingTools: () => ({}) }));
 vi.mock("../src/tools/utility.js", () => ({ getUtilityTools: () => ({}) }));
 vi.mock("../src/tools/health.js", () => ({ getHealthTools: () => ({}) }));
-vi.mock("../src/tools/workspace.js", () => ({ getWorkspaceTools: () => ({}) }));
+vi.mock("../src/tools/workspace.js", () => ({ getWorkspaceTools: () => ({}), getExtensionActionTools: () => ({}), extensionActionsEnabled: () => false }));
 vi.mock("../src/tools/captions.js", () => ({ getCaptionTools: () => ({}) }));
 vi.mock("../src/tools/playback.js", () => ({ getPlaybackTools: () => ({}) }));
 vi.mock("../src/tools/project-manager.js", () => ({ getProjectManagerTools: () => ({}) }));

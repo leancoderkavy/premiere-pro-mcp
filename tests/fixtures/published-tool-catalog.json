@@ -1,8 +1,8 @@
 {
   "package": "premiere-pro-mcp",
-  "version": "1.31.0",
-  "integrity": "sha512-jlEwA+v5kRpxykfE0VYTqSITnXJjD4AnzUmG2y8WTTxZTdcg8NX+GQIPkn7+HPR1qMJve2253x9lYYic55/nmA==",
-  "gitHead": "cc8e3fdfd880429063d56b9ebb7177335ccc847b",
+  "version": "1.32.0",
+  "integrity": "sha512-6kmObGEDrMOUq45wTefb2zwMFQPk3jYVwYpUNyWQQ6hrUI39o7t+WroGh8or+ndgQ0uYU8TcwsCKehEnLlTINA==",
+  "gitHead": "aca1d347fb152bd18f3f4139a2d44b36c31e6c87",
   "source": "npm registry tarball: package/docs/supported-actions.md",
   "tools": [
     "acknowledge_operation_recovery",

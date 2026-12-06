@@ -5,6 +5,8 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
   withBridgeWorkflow: (_options: unknown, work: () => unknown) => work(),
   sendCommand: vi.fn().mockResolvedValue({ success: true, data: { covered: true } }),
   sendRawCommand: vi.fn().mockResolvedValue({ success: true, data: { covered: true } }),
+  getStartupBridgeDirectoryRefusal: () => null,
+  BridgeDirectoryRefusedError: class BridgeDirectoryRefusedError extends Error {},
 }));
 
 import { sendCommand, sendRawCommand } from "../../src/bridge/file-bridge.js";

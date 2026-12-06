@@ -9,6 +9,8 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
   sendPanelCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
   getTempDir: vi.fn().mockReturnValue("/tmp/test"),
   cleanupTempDir: vi.fn(),
+  getStartupBridgeDirectoryRefusal: vi.fn().mockReturnValue(null),
+  BridgeDirectoryRefusedError: class BridgeDirectoryRefusedError extends Error {},
 }));
 
 import { sendCommand, sendRawCommand, sendPanelCommand } from "../../src/bridge/file-bridge.js";
