@@ -43,7 +43,7 @@ describe("issue #457 — roll_edit must move source in/out with the visible cut"
 
     expect(script).toContain("result.clip.outPoint = expectedOut;");
     expect(script).toContain("outgoing.inPoint = expectedIncomingIn;");
-    expect(script).toContain("var expectedOut = String(Math.round(parseFloat(beforeOut) + offsetTicks));");
+    expect(script).toContain("var expectedOut = __tickDigits(parseFloat(beforeOut) + offsetTicks);");
   });
 
   it("fails when the source in/out metadata does not follow the visible cut", async () => {

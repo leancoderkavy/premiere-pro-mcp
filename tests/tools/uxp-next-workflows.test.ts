@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { UxpWebSocketBridge } from "../../src/bridge/uxp-websocket-bridge.js";
+import { UxpBridgeError, type UxpWebSocketBridge } from "../../src/bridge/uxp-websocket-bridge.js";
 import { getUxpNextWorkflowTools } from "../../src/tools/uxp-next-workflows.js";
 
 describe("next-wave UXP MCP tools", () => {
@@ -315,6 +315,40 @@ describe("next-wave UXP MCP tools", () => {
     );
     await expect(tools.wait_for_host_readiness_uxp.handler({ action: "unsupported" }))
       .resolves.toEqual({ success: false, error: "Unsupported readiness action: unsupported" });
+  });
+
+  it("reports a proven panel preflight refusal as not_applied and other failures without an outcome claim", async () => {
+    const request = vi.fn()
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_CONFIRMATION_REQUIRED", "confirmExternalWrite must be true", true))
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_COMMAND_FAILED", "host failed"));
+    const bridge = { request, getState: vi.fn() } as unknown as UxpWebSocketBridge;
+    const tool = getUxpNextWorkflowTools(bridge).manage_project_sessions_uxp;
+    await expect(tool.handler({ action: "create", path: "C:/work/new.prproj" })).resolves.toEqual({
+      success: false, error: "confirmExternalWrite must be true",
+      data: { backend: "uxp", mutationOutcome: "not_applied", recoveryRequired: false },
+    });
+    await expect(tool.handler({ action: "create", path: "C:/work/new.prproj", confirm_external_write: true }))
+      .resolves.toEqual({ success: false, error: "host failed" });
+  });
+
+  it("never reports recoveryRequired:false for a pre-dispatch recovery or ledger refusal", async () => {
+    const request = vi.fn()
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_RECOVERY_REQUIRED", "earlier mutation unknown", true))
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_OPERATION_LEDGER_FULL", "ledger full", true))
+      .mockRejectedValueOnce(new UxpBridgeError("UXP_OPERATION_CONSUMED", "consumed", true));
+    const bridge = { request, getState: vi.fn() } as unknown as UxpWebSocketBridge;
+    const tool = getUxpNextWorkflowTools(bridge).manage_project_sessions_uxp;
+    const args = { action: "create", path: "C:/work/new.prproj", confirm_external_write: true };
+    await expect(tool.handler(args)).resolves.toEqual({
+      success: false, error: "earlier mutation unknown",
+      data: { backend: "uxp", mutationOutcome: "not_applied", recoveryRequired: true },
+    });
+    await expect(tool.handler(args)).resolves.toEqual({
+      success: false, error: "ledger full", data: { backend: "uxp", mutationOutcome: "not_applied" },
+    });
+    await expect(tool.handler(args)).resolves.toEqual({
+      success: false, error: "consumed", data: { backend: "uxp", mutationOutcome: "not_applied" },
+    });
   });
 
   it("covers every project-session route and its optional argument mappings", async () => {

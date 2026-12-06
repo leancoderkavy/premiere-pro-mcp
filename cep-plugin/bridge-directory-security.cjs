@@ -167,7 +167,28 @@
       var resolved = path.resolve(directory.trim());
       var createdPath = fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
       var newlyCreated = typeof createdPath === "string";
+      try {
+        return validatePrivateDirectory(resolved, newlyCreated);
+      } catch (error) {
+        // A directory this call created but could not harden must not survive:
+        // later runs would treat it as pre-existing and refuse it forever (#1034).
+        if (newlyCreated) removeEmptyDirectory(resolved);
+        throw error;
+      }
+    }
 
+    // Only a real, empty directory is removed; rmdir itself refuses a non-empty one.
+    function removeEmptyDirectory(resolved) {
+      try {
+        if (typeof fs.rmdirSync !== "function") return;
+        var created = fs.lstatSync(resolved);
+        if (created.isDirectory() && !created.isSymbolicLink()) fs.rmdirSync(resolved);
+      } catch (cleanupError) {
+        // Contents appeared or the path changed: the next check refuses it.
+      }
+    }
+
+    function validatePrivateDirectory(resolved, newlyCreated) {
       var entry = fs.lstatSync(resolved);
       validateDirectoryStatus(resolved, entry);
 

@@ -103,6 +103,20 @@ describe("start time", () => {
     await expect(getTrackTargetingTools(bridgeOptions).set_clip_start_time.handler({ item_id: "used", start_seconds: 10 })).resolves.toMatchObject({ success: true, data: { verified: true } });
   });
 
+  it("refuses negative, non-finite or unconvertible start_seconds before Premiere's setStartTime", async () => {
+    project();
+    for (const tool of [getMediaTools(bridgeOptions).set_start_time, getTrackTargetingTools(bridgeOptions).set_clip_start_time]) {
+      for (const start_seconds of [-5, Number.NaN]) {
+        await expect(tool.handler({ item_id: "used", start_seconds })).resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+      }
+      expect((tool.parameters.properties as Record<string, unknown>).start_seconds).toMatchObject({ minimum: 0 });
+    }
+    expect(mockedSendCommand).not.toHaveBeenCalled();
+    // Finite and non-negative, but too large to convert to ticks: the host script refuses.
+    const result = await getMediaTools(bridgeOptions).set_start_time.handler({ item_id: "used", start_seconds: 1e308 }) as Result;
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("non-negative ticks") });
+  });
+
   it("reports failure when Premiere ignores the write", async () => {
     project({ startTimeWritable: false });
     await expect(getMediaTools(bridgeOptions).set_start_time.handler({ item_id: "used", start_seconds: 3600 })).resolves.toMatchObject({ success: false });

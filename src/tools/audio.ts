@@ -587,7 +587,7 @@ export function getAudioTools(bridgeOptions: BridgeOptions) {
             for (var k = 0; k < keys.length; k++) {
               if (keys[k].offset > durationTicks) throw new Error("Key exceeds clip duration");
               keys[k].time = new Time();
-              keys[k].time.ticks = String(audioTick(inTicks + keys[k].offset));
+              if (!__setTimeTicks(keys[k].time, audioTick(inTicks + keys[k].offset))) throw new Error("Unreadable audio keyframe clock");
             }
           } catch (preflightError) { return __refuse("Audio keyframe storage or clock could not be read; nothing was changed. " + String(preflightError)); }
           try {

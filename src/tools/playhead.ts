@@ -56,7 +56,9 @@ export function getPlayheadTools(bridgeOptions: BridgeOptions) {
           if (!isFinite(frameTicks)) return __refuse("The active sequence frame grid could not be read; the playhead was not moved.");
           var snappedTicks = __snapSequenceTicks(seq, requestedTicks);
           var targetTicks = Math.min(snappedTicks, __snapSequenceTicks(seq, endTicks));
-          seq.setPlayerPosition(String(Math.round(targetTicks)));
+          var targetDigits = __tickDigits(targetTicks);
+          if (!targetDigits) return __refuse("The target position is not a valid non-negative tick value; the playhead was not moved.");
+          seq.setPlayerPosition(targetDigits);
           var observed = null;
           try { observed = parseFloat(seq.getPlayerPosition().ticks); } catch (readError) {}
           if (observed === null || !isFinite(observed)) return __result({ outcome: "committed_unverified", requestedSeconds: ${args.time_seconds}, positionSeconds: null, warning: "The playhead was moved but its position could not be read back." });

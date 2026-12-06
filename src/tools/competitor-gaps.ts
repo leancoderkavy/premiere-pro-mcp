@@ -351,7 +351,7 @@ export function getCompetitorGapTools(
             }
 
             try {
-              var outcome = __insertClipHonoringSyncLock(seq, placement.item, __secondsToTicks(placement.startSeconds).toString(), placement.trackIndex, placement.audioTrackIndex, "sync_locked");
+              var outcome = __insertClipHonoringSyncLock(seq, placement.item, __secondsToTickDigits(placement.startSeconds), placement.trackIndex, placement.audioTrackIndex, "sync_locked");
               if (!outcome.ok) {
                 var partialFailure = readFinalPlacements();
                 return __error("Batch insertion " + i + " failed after " + results.length + " completed placement(s): " + outcome.error,
@@ -366,7 +366,7 @@ export function getCompetitorGapTools(
             var matched = null;
             var matchedType = null;
             var insertedComponents = [];
-            var requestedTicks = parseFloat(__secondsToTicks(placement.startSeconds).toString());
+            var requestedTicks = __secondsToTicks(placement.startSeconds);
             var matchFrameTicks = parseFloat(seq.timebase);
             if (!matchFrameTicks || isNaN(matchFrameTicks)) matchFrameTicks = TICKS_PER_SECOND / 24;
             var addedCount = 0;
@@ -681,7 +681,7 @@ export function getCompetitorGapTools(
             level.setTimeVarying(true);
             for (i = 0; i < keys.length; i++) {
               var key = keys[i];
-              key.time = new Time(); key.time.ticks = String(inTicks + key.offset);
+              key.time = new Time(); if (!__setTimeTicks(key.time, inTicks + key.offset)) throw new Error("Unreadable audio keyframe clock");
               var amplitude = levelAmplitudes[String(key.db)];
               try { level.addKey(key.time); } catch (addKeyError) {}
               try { level.setValueAtKey(key.time, amplitude, 1); }

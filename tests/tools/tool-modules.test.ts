@@ -9,6 +9,8 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
   sendPanelCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
   getTempDir: vi.fn().mockReturnValue("/tmp/test"),
   cleanupTempDir: vi.fn(),
+  getStartupBridgeDirectoryRefusal: vi.fn().mockReturnValue(null),
+  BridgeDirectoryRefusedError: class BridgeDirectoryRefusedError extends Error {},
 }));
 
 import { sendCommand, sendRawCommand, sendPanelCommand } from "../../src/bridge/file-bridge.js";
@@ -571,6 +573,12 @@ describe("Tool Handler Behavior", () => {
       const refused = await (tools.open_extension.handler as any)({ extension_id: "  " });
       expect(refused.success).toBe(false);
       expect(mockedSendPanelCommand.mock.calls.length).toBe(calls);
+    });
+
+    it("the workspace module does not carry the opt-in extension-action tools", () => {
+      const tools = getWorkspaceTools(bridgeOptions) as Record<string, unknown>;
+      expect(tools.list_extension_actions).toBeUndefined();
+      expect(tools.call_extension_action).toBeUndefined();
     });
   });
 

@@ -783,8 +783,9 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
           overwrite: { type: "boolean", description: "Explicitly allow replacing an existing output file (default: false)." },
           time_seconds: {
             type: "number",
+            minimum: 0,
             description:
-              "Time in the sequence to freeze (in seconds). Uses playhead if omitted.",
+              "Time in the sequence to freeze (in seconds, finite, at least 0). Uses playhead if omitted.",
           },
           output_path: {
             type: "string",
@@ -805,6 +806,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
         overwrite?: boolean;
         duration_seconds?: number;
       }) => {
+        // A given time that is invalid must never fall back to the playhead frame.
+        if (args.time_seconds !== undefined && (typeof args.time_seconds !== "number" || !Number.isFinite(args.time_seconds) || args.time_seconds < 0)) {
+          return { success: false, error: "time_seconds must be a finite non-negative number; omit it to use the playhead. Nothing was exported or imported.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
         const durationSeconds = args.duration_seconds ?? 2;
         if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 3600) {
           return { success: false, error: "duration_seconds must be a finite number above 0 and at most 3600." };
@@ -815,7 +820,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
 
           ${
             args.time_seconds !== undefined
-              ? `var timeTicks = __secondsToTicks(${args.time_seconds}).toString();`
+              ? `var timeTicks = __requestedTickDigits(${args.time_seconds});`
               : `var timeTicks = seq.getPlayerPosition().ticks;`
           }
 
@@ -824,6 +829,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
           if (outputPath.lastIndexOf(".") <= outputSlash) outputPath += ".png";
           if (new File(outputPath).exists && ${args.overwrite !== true}) return __refuse("Output already exists; choose a new output_path or explicitly set overwrite true. No frame was exported or imported.");
           var res = __exportStillFrame(outputPath, timeTicks);
+          if (!res.ok && res.notApplied) return __error(res.error, { mutationOutcome: "not_applied", timelineChanged: false });
           if (!res.ok) return __error(res.error + " [" + res.notes.join("; ") + "]");
 
           // Import back and find the new project item by node ID.

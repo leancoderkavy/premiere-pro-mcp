@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.mcp.aftereffects.bridge" ExtensionBundleVersion="1.32.0" ExtensionBundleName="MCP for Adobe After Effects">
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.mcp.aftereffects.bridge" ExtensionBundleVersion="1.33.0" ExtensionBundleName="MCP for Adobe After Effects">
   <ExtensionList>
-    <Extension Id="com.mcp.aftereffects.bridge.panel" Version="1.32.0"/>
-    <Extension Id="com.mcp.aftereffects.bridge.headless" Version="1.32.0"/>
+    <Extension Id="com.mcp.aftereffects.bridge.panel" Version="1.33.0"/>
+    <Extension Id="com.mcp.aftereffects.bridge.headless" Version="1.33.0"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>

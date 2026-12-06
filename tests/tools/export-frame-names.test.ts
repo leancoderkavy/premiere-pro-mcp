@@ -12,7 +12,7 @@ const TICKS = 254016000000;
  * exporter that mimics Premiere 25.2: it cuts the output name at the first
  * dot, so "shot-12.5s" is written as "shot-12.png".
  */
-function run(requestedPath: string, options: { missingFolder?: boolean } = {}) {
+function run(requestedPath: string, options: { missingFolder?: boolean; ticksExpression?: string } = {}) {
   const files = new Map<string, number>();
   const qeCalls: string[] = [];
   class File {
@@ -52,9 +52,40 @@ function run(requestedPath: string, options: { missingFolder?: boolean } = {}) {
     this.getFormatted = () => "00:00:12:12";
   };
   const context = { app: { enableQE: () => {}, project: { activeSequence: seq } }, qe: { project: { getActiveSequence: () => qeSeq } }, File, Time };
-  const result = runInNewContext(`${getHelpersSource()}\n__exportStillFrame(${JSON.stringify(requestedPath)}, "${Math.round(12.5 * TICKS)}")`, context);
+  const result = runInNewContext(`${getHelpersSource()}\n__exportStillFrame(${JSON.stringify(requestedPath)}, ${options.ticksExpression ?? `"${Math.round(12.5 * TICKS)}"`})`, context);
   return { result, files: [...files.keys()], qeCalls };
 }
+
+describe("still export time validation", () => {
+  it("refuses a given time that cannot be converted instead of exporting the playhead frame", () => {
+    for (const expression of ["__requestedTickDigits(-5)", "__requestedTickDigits(NaN)"]) {
+      const { result, files, qeCalls } = run("/Users/me/frames/neg.png", { ticksExpression: expression });
+      expect(result).toMatchObject({ ok: false, notApplied: true, error: expect.stringContaining("finite non-negative time") });
+      expect(qeCalls).toEqual([]);
+      expect(files).toEqual([]);
+    }
+  });
+
+  it("still uses the playhead only when the time was omitted", () => {
+    const { result, qeCalls } = run("/Users/me/frames/playhead.png", { ticksExpression: "null" });
+    expect(result).toMatchObject({ ok: true, method: "qe" });
+    expect(qeCalls).toHaveLength(1);
+  });
+
+  it("rejects negative or non-finite time_seconds before any host command", async () => {
+    vi.mocked(sendCommand).mockClear();
+    const tools = getExportTools({});
+    for (const time_seconds of [-5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(tools.export_frame.handler({ output_path: "/work/frame.png", time_seconds }))
+        .resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+      await expect(tools.capture_frame.handler({ time_seconds }))
+        .resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    }
+    expect(sendCommand).not.toHaveBeenCalled();
+    expect(tools.export_frame.parameters.properties.time_seconds).toMatchObject({ minimum: 0 });
+    expect(tools.capture_frame.parameters.properties.time_seconds).toMatchObject({ minimum: 0 });
+  });
+});
 
 describe("export_frame file names", () => {
   it("writes exactly the requested name when it contains dots, via the QE fast path", () => {
