@@ -1,5 +1,12 @@
 import { buildToolScript } from "../bridge/script-builder.js";
-import { getTempDir, sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
+import {
+  BRIDGE_DIRECTORY_REPAIR,
+  BridgeDirectoryRefusedError,
+  getStartupBridgeDirectoryRefusal,
+  getTempDir,
+  sendCommand,
+  BridgeOptions,
+} from "../bridge/file-bridge.js";
 import { resolveCapabilities, type CapabilityConfig } from "../security/capabilities.js";
 import { isToolPermitted } from "../security/index.js";
 import { buildPlatformCapabilityReport } from "../platform-capabilities.js";
@@ -320,7 +327,15 @@ export function getHealthTools(
               projectOpen: data.projectOpen === true,
               sequenceOpen: data.sequenceOpen === true,
             });
-          } catch {
+          } catch (error) {
+            // A refused bridge directory is a local fix, not an unreachable
+            // Premiere: name the reason so the client can show it.
+            if (error instanceof BridgeDirectoryRefusedError) {
+              return buildFirstRunReport("cep", {
+                reachable: false,
+                bridgeDirectoryRefusal: { reason: error.reason, repair: BRIDGE_DIRECTORY_REPAIR },
+              });
+            }
             return buildFirstRunReport("cep", { reachable: false });
           }
         }
@@ -333,10 +348,14 @@ export function getHealthTools(
         }
         // A completed diagnostic remains a successful tool call even if it
         // identifies a problem. The structured report tells the user what to fix.
+        const startupRefusal = getStartupBridgeDirectoryRefusal();
         return {
           success: true,
           data: {
             ...report,
+            // The startup check refused the bridge directory and skipped stale-file
+            // cleanup. A later passing command check means it has since been fixed.
+            ...(startupRefusal ? { startupBridgeDirectoryCheck: { state: "refused", reason: startupRefusal } } : {}),
             bridgeSelection: {
               ...bridgeSelectionStatus(mode, options.uxpBridge),
               requested: args.backend ?? "auto",

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   shutdown: vi.fn(async () => {}),
   cleanup: vi.fn(),
+  stderrLine: vi.fn(),
   connect: vi.fn(async () => {}),
   serveStdio: vi.fn(),
   stdioServerTransport: vi.fn(),
@@ -48,8 +49,10 @@ vi.mock("../src/server.js", () => ({
   createServer: vi.fn(() => ({ connect: mocks.connect, close: mocks.closeMcp })),
   resolveToolSelection: mocks.resolveToolSelection,
 }));
+vi.mock("../src/fatal-stderr.js", () => ({ writeStderrLineSync: mocks.stderrLine }));
 vi.mock("../src/bridge/file-bridge.js", () => ({
   cleanupTempDir: mocks.cleanup,
+  cleanupTempDirAtStartup: mocks.cleanup,
   getTempDir: vi.fn(() => "C:\\temp\\premiere"),
 }));
 vi.mock("../src/telemetry.js", async (original) => {
@@ -302,7 +305,10 @@ describe("stdio CLI entry point", () => {
     exit.mockImplementation((() => undefined) as never);
     await promise;
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
-    expect(error).toHaveBeenCalledWith(expect.stringContaining("not_a_tool"));
+    // Written synchronously so the reason survives the immediate exit.
+    expect(mocks.stderrLine).toHaveBeenCalledWith(expect.stringContaining("not_a_tool"));
+    expect(mocks.stderrLine.mock.invocationCallOrder[0]).toBeLessThan(exit.mock.invocationCallOrder[0]);
+    expect(error).not.toHaveBeenCalledWith(expect.stringContaining("not_a_tool"));
   });
 
   it("starts the stdio server with configured bridge options", async () => {
@@ -349,10 +355,10 @@ describe("stdio CLI entry point", () => {
 
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
     expect(mocks.serveStdio).not.toHaveBeenCalled();
-    expect(error).toHaveBeenCalledWith(
-      "[premiere-pro-mcp] Fatal error:",
-      "PREMIERE_MCP_PROTOCOL_MODE must be either auto or legacy.",
+    expect(mocks.stderrLine).toHaveBeenCalledWith(
+      "[premiere-pro-mcp] Fatal error: PREMIERE_MCP_PROTOCOL_MODE must be either auto or legacy.",
     );
+    expect(error).not.toHaveBeenCalled();
   });
 
   it("preserves the fixed bridge-mode validation message without logging its configured value", async () => {
@@ -364,11 +370,10 @@ describe("stdio CLI entry point", () => {
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
     expect(mocks.serveStdio).not.toHaveBeenCalled();
     expect(mocks.uxpStart).not.toHaveBeenCalled();
-    expect(error).toHaveBeenCalledWith(
-      "[premiere-pro-mcp] Fatal error:",
-      "PREMIERE_BRIDGE_MODE must be either auto or cep.",
+    expect(mocks.stderrLine).toHaveBeenCalledWith(
+      "[premiere-pro-mcp] Fatal error: PREMIERE_BRIDGE_MODE must be either auto or cep.",
     );
-    expect(JSON.stringify(error.mock.calls)).not.toContain("unsupported-private-value");
+    expect(JSON.stringify([error.mock.calls, mocks.stderrLine.mock.calls])).not.toContain("unsupported-private-value");
   });
 
   it("treats an unsubstituted Claude Desktop protocol-mode placeholder as auto", async () => {
@@ -453,25 +458,26 @@ describe("stdio CLI entry point", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     await import("../src/index.js");
-    await vi.waitFor(() => expect(error).toHaveBeenCalledWith(
-      "[premiere-pro-mcp] Fatal error:",
-      "Error",
+    await vi.waitFor(() => expect(mocks.stderrLine).toHaveBeenCalledWith(
+      "[premiere-pro-mcp] Fatal error: Error",
     ));
     expect(exit).toHaveBeenCalledWith(1);
+    expect(error).not.toHaveBeenCalledWith("[premiere-pro-mcp] Fatal error:", "Error");
   });
 
-  it("names a rejected bridge directory on stderr and refuses to start (#1010)", async () => {
+  it("names a rejected bridge directory on stderr and still serves (#1010, #1034)", async () => {
     process.argv = [process.execPath, "index.js"];
     const reason = "Bridge path has a replaceable ancestor C:\\ (replacement_rights: S-1-5-11).";
-    mocks.cleanup.mockImplementationOnce(() => { throw new Error(reason); });
+    mocks.cleanup.mockReturnValueOnce(reason);
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     await import("../src/index.js");
-    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
-    expect(error).toHaveBeenCalledWith(
-      "[premiere-pro-mcp] Bridge directory check failed; refusing to start:",
-      reason,
-    );
+    await vi.waitFor(() => expect(mocks.serveStdio).toHaveBeenCalledOnce());
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(
+      "[premiere-pro-mcp] Bridge directory check failed; CEP commands are refused until it is fixed (run verify_premiere_connection for details): ",
+    ));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(reason));
+    expect(exit).not.toHaveBeenCalled();
   });
 
   it("runs and diagnoses the Windows CEP installer", async () => {

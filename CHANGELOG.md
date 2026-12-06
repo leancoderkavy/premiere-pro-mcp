@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Experimental, off by default: `list_extension_actions` and `call_extension_action` run actions that other installed CEP extensions declare for agents (an `mcp/actions.ppro.json` file in their bundle, the Chroma product-automation contract v1), through those extensions' own panels over APPLICATION-scope CEP events. They are registered only when the operator of a local stdio server sets `PREMIERE_MCP_EXTENSION_ACTIONS=1`, never on the HTTP transport, and their handlers refuse while the gate is off; default tool counts are unchanged. They run third-party extension code, which may change the project, read or write files, or send media to a service the extension uses. A writing action is sent once and never resent; no acknowledgement, a timeout or a lost reply reports `unknown` with recovery required, and a product-reported change is `committed_unverified`. Action timeouts are capped at 5 minutes, other Premiere tools wait while an action runs, extension-supplied text is returned under `untrusted`, results over 256 KB are dropped with a note, manifests are capped at 256 KiB and 32 levels of JSON nesting, and install paths are redacted. Covered by unit tests with a simulated CEP runtime; not verified against a live Premiere host.
 
+### Fixed
+
+- A stdio server whose bridge directory fails the private-directory check no longer exits before answering `initialize`. It skips the startup cleanup, prints the reason once on stderr, and keeps serving; `verify_premiere_connection` reports `BRIDGE_DIRECTORY_UNSAFE` with the reason and the fix. The check itself is unchanged: every CEP command still refuses the directory, and its error (`BRIDGE_DIRECTORY_UNSAFE: ...`) names the reason and the fix. Reasons show the home folder as `~` and shorten account SIDs, and a failed PowerShell ACL check reports PowerShell's own error line instead of the encoded script (#1034).
+- The server and the Premiere and After Effects CEP panels remove a bridge directory they just created when hardening it fails, provided it is still empty, so a later run does not refuse it as pre-existing (#1034).
+- Fatal stdio startup messages are written to stderr synchronously before the process exits, so the reason is not lost (#1034).
+
 ## [1.32.0] - 2026-12-01
 
 ### Added

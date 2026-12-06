@@ -106,6 +106,11 @@ export interface FirstRunHostState {
   reachable: boolean;
   projectOpen?: boolean;
   sequenceOpen?: boolean;
+  /**
+   * The server refused its own bridge directory before sending anything. The
+   * reason is already redacted (home folder shown as "~", account SIDs shortened).
+   */
+  bridgeDirectoryRefusal?: { reason: string; repair: string };
 }
 
 const PRIVACY_EXCLUSIONS = [
@@ -309,7 +314,11 @@ export function createDoctorRepairPlan(report: LocalDoctorReport): DoctorRepairP
   };
 }
 
-/** Build a first-run report from a sanitized host response. No names or paths enter this contract. */
+/**
+ * Build a first-run report from a sanitized host response. No project or media
+ * names or paths enter this contract; a bridge-directory refusal carries only its
+ * redacted reason, which get_capabilities already exposes as the bridge directory.
+ */
 export function buildFirstRunReport(
   backend: "cep" | "uxp",
   host: FirstRunHostState,
@@ -335,7 +344,15 @@ export function buildFirstRunReport(
       overall: "needs_attention",
       components: [
         mcpProcess,
-        {
+        host.bridgeDirectoryRefusal ? {
+          id: "premiere_connector",
+          code: "BRIDGE_DIRECTORY_UNSAFE",
+          label: "Premiere Connector",
+          boundary: "configured",
+          state: "needs_attention",
+          message: `The MCP server refused its local bridge directory, so no command was sent to Premiere Pro. Reason: ${host.bridgeDirectoryRefusal.reason}`,
+          repair: host.bridgeDirectoryRefusal.repair,
+        } : {
           id: "premiere_connector",
           code: "PREMIERE_CONNECTOR_UNREACHABLE",
           label: "Premiere Connector",
@@ -363,8 +380,12 @@ export function buildFirstRunReport(
           message: "Premiere did not respond, so sequence status is unknown.",
         },
       ],
-      nextStep: "Reconnect the Premiere Connector, then run this safe check again.",
-      repair: backend === "uxp"
+      nextStep: host.bridgeDirectoryRefusal
+        ? "Fix the bridge directory, then run this safe check again."
+        : "Reconnect the Premiere Connector, then run this safe check again.",
+      repair: host.bridgeDirectoryRefusal
+        ? host.bridgeDirectoryRefusal.repair
+        : backend === "uxp"
         ? "If the UXP panel still does not respond, confirm Window > UXP Plugins > MCP for Adobe Premiere Pro says Connected. Two Claude Desktop sessions share one UXP port: wait for the other session to finish its command, then run this check again so it can hand the panel over."
         : "If the Connector still does not respond, run get_capabilities to compare the selected bridge directory with the CEP panel, then run premiere-pro-mcp --diagnose-cep and follow its repair guidance.",
     };
