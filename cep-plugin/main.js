@@ -90,16 +90,34 @@ function refreshConnectionCenter() {
 
 // ---- File I/O via Node.js (CEP has access to Node) ----
 // --enable-nodejs puts `require` in the global scope on most hosts, but on some it
-// lands on cep_node instead. Try both, and fail loudly rather than letting fs come
-// back undefined and surface later as "Cannot read properties of undefined".
+// lands on cep_node instead. An in-panel reload (location.reload, including turning
+// agent chat off) can drop the window globals while leaving cep_node. Resolve Node
+// through both, and fail loudly rather than letting fs or Buffer come back undefined
+// and surface later as "Cannot read properties of undefined".
+function nodeCep() {
+  return typeof cep_node !== "undefined" ? cep_node : typeof window !== "undefined" ? window.cep_node : null;
+}
 function nodeRequire(moduleName) {
   if (typeof require !== "undefined") return require(moduleName);
 
-  var cepNode = typeof cep_node !== "undefined" ? cep_node : typeof window !== "undefined" ? window.cep_node : null;
+  var cepNode = nodeCep();
   if (cepNode && typeof cepNode.require === "function") return cepNode.require(moduleName);
 
   throw new Error(
     'Node.js is not available in this CEP panel, so "' + moduleName + '" could not be loaded. ' +
+      "Check that CSXS/manifest.xml has <Parameter>--enable-nodejs</Parameter>, then fully quit and reopen Premiere Pro."
+  );
+}
+function nodeBuffer() {
+  if (typeof Buffer !== "undefined") return Buffer;
+  try {
+    var loaded = nodeRequire("buffer");
+    if (loaded && loaded.Buffer) return loaded.Buffer;
+  } catch (bufferError) {}
+  var cepNode = nodeCep();
+  if (cepNode && cepNode.Buffer) return cepNode.Buffer;
+  throw new Error(
+    "Node.js Buffer is not available in this CEP panel. " +
       "Check that CSXS/manifest.xml has <Parameter>--enable-nodejs</Parameter>, then fully quit and reopen Premiere Pro."
   );
 }
@@ -116,7 +134,7 @@ var bridgeDirectorySecurity = MCPBridgeDirectorySecurity.createBridgeDirectorySe
   platform: os.platform(),
   process: nodeProcess,
   childProcess: childProcess,
-  Buffer: Buffer,
+  Buffer: nodeBuffer(),
 });
 function defaultBridgeDirectory() {
   try {

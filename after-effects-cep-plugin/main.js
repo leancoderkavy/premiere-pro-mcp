@@ -14,7 +14,7 @@
     platform: os.platform(),
     process: nodeProcess,
     childProcess: childProcess,
-    Buffer: Buffer,
+    Buffer: nodeBuffer(),
   });
   var pollTimer = null;
   var heartbeatTimer = null;
@@ -22,11 +22,24 @@
   var tempDir = defaultBridgeDirectory();
   var engineId = Math.random().toString(36).slice(2, 8);
 
+  function nodeCep() {
+    return typeof cep_node !== "undefined" ? cep_node : typeof window !== "undefined" ? window.cep_node : null;
+  }
   function nodeRequire(moduleName) {
     if (typeof require !== "undefined") return require(moduleName);
-    var node = typeof cep_node !== "undefined" ? cep_node : window.cep_node;
+    var node = nodeCep();
     if (node && typeof node.require === "function") return node.require(moduleName);
     throw new Error("Node.js is unavailable. Confirm --enable-nodejs in the CEP manifest, then fully restart After Effects.");
+  }
+  function nodeBuffer() {
+    if (typeof Buffer !== "undefined") return Buffer;
+    try {
+      var loaded = nodeRequire("buffer");
+      if (loaded && loaded.Buffer) return loaded.Buffer;
+    } catch (bufferError) {}
+    var node = nodeCep();
+    if (node && node.Buffer) return node.Buffer;
+    throw new Error("Node.js Buffer is unavailable. Confirm --enable-nodejs in the CEP manifest, then fully restart After Effects.");
   }
 
   function defaultBridgeDirectory() {
