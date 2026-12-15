@@ -1,3 +1,4 @@
+import { projectItemLookup, sourceRangeMediaEndError } from "./source-range-bounds.js";
 import { sourceRangeProperties, sourceRangeError, withSourceRangeCall } from "../bridge/source-range.js";
 import { prepareAdjacentMediaBounds } from "./adjacent-media-bounds.js";
 import {
@@ -1076,6 +1077,7 @@ export function getAdvancedTools(
         audio_track_index?: number | "auto_empty";
       }) => {
         const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:projectItemLookup(args.item_id),range:args}], probeMediaEndTicks);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const startSeconds = args.start_seconds ?? 0;
         const trackIndex = args.track_index ?? 0;
         const autoEmptyAudio = args.audio_track_index === "auto_empty";

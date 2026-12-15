@@ -1,3 +1,4 @@
+import { projectItemLookup, sourceRangeMediaEndError } from "./source-range-bounds.js";
 import { sourceRangeProperties, sourceRangeError, type SourceRangeArgs } from "../bridge/source-range.js";
 import { pointUnitsError } from "./point-units.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
@@ -231,6 +232,8 @@ export function getCompetitorGapTools(
           starts.add(startKey);
           clips.push({ item_id: item.item_id, track_index: trackIndex, start_seconds: startSeconds, audio_track_index: audioTrackIndex, ...(item.source_in_seconds===undefined?{}:{source_in_seconds:item.source_in_seconds,source_out_seconds:item.source_out_seconds}) });
         }
+        const mediaEndError = await sourceRangeMediaEndError(bridgeOptions, args.clips.map((clip, index) => ({ expression: projectItemLookup(clip.item_id), range: clip, label: `clips[${index}]: ` })));
+        if (mediaEndError) return { success: false, error: mediaEndError, data: { outcome: "not_applied", mutationAttempted: false } };
 
         // Ascending positions reduce shifting on the same track, but inserts on
         // other sync-locked tracks can still split or move earlier placements.

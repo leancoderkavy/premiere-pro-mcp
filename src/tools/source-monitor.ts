@@ -1,3 +1,4 @@
+import { sourceRangeMediaEndError } from "./source-range-bounds.js";
 import { sourceRangeProperties, sourceRangeError, withSourceRangeCall } from "../bridge/source-range.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
@@ -214,6 +215,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
         scope?: "sync_locked" | "target_tracks";
       }) => {
         const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:"app.sourceMonitor.getProjectItem()",range:args}]);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const vTrack = args.video_track_index ?? 0;
         const aTrack = args.audio_track_index ?? 0;
         const scope = args.scope === "target_tracks" ? "target_tracks" : "sync_locked";
@@ -258,6 +260,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
       handler: async (args: {
         source_in_seconds?: number; source_out_seconds?: number; video_track_index?: number; audio_track_index?: number }) => {
         const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:"app.sourceMonitor.getProjectItem()",range:args}]);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const vTrack = args.video_track_index ?? 0;
         const aTrack = args.audio_track_index ?? 0;
         if (!Number.isSafeInteger(vTrack) || vTrack < 0 || !Number.isSafeInteger(aTrack) || aTrack < 0) {

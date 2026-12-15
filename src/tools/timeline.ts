@@ -1,3 +1,4 @@
+import { projectItemLookup, sourceRangeMediaEndError } from "./source-range-bounds.js";
 import { sourceRangeProperties, sourceRangeError, withSourceRangeCall } from "../bridge/source-range.js";
 import { pointUnitsError } from "./point-units.js";
 import { prepareAdjacentMediaBounds } from "./adjacent-media-bounds.js";
@@ -324,6 +325,7 @@ export function getTimelineTools(
         scope?: "sync_locked" | "target_tracks";
       }) => {
         const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:projectItemLookup(args.item_id),range:args}], probeMediaEndTicks);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const trackIndex = args.track_index ?? 0;
         const startSeconds = args.start_seconds ?? 0;
         const audioTrackIndex = args.audio_track_index ?? 0;

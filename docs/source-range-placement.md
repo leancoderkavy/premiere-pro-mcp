@@ -2,6 +2,8 @@
 
 Supply source_in_seconds and source_out_seconds together on overwrite_clip, add_to_timeline, insert_from_source or overwrite_from_source. The optional exclusive range applies only to that placement. For add_to_timeline_batch, supply the pair inside each clips entry. Omission retains existing placement behavior. Auto-empty audio selection uses the requested range duration.
 
+Before any mark changes, each tool reads the item's media path and probes the file with ffprobe. A source Out more than one millisecond past the media end is refused as not_applied: Premiere would otherwise accept the marks and place a clip whose tail has no media, and readback reports the requested range back unchanged. Sequences, synthetic items and media ffprobe cannot read skip this bound and keep the host checks only.
+
 The tool reads reliable restoration marks for every receiving media stream before changing marks. Private metadata protects soft subclips whose DOM initially reports the whole file. Temporary marks are read back, the existing placement algorithm runs, and resulting source In/Out, timeline start and duration must agree within half a sequence frame. Every mark is restored in finally, including after a thrown or rejected placement. The receipt reports sourceRange, marksRestored, per-stream restored marks and actual placed ranges. Restoration failure is committed_unverified and requires inspection; a host return value alone cannot make it verified.
 
 Batch insertion preflights all explicit restoration evidence before its first placement and retains each sourceRange receipt under placements. Final batch checks also verify the source range, in addition to the existing strict timeline postconditions.
