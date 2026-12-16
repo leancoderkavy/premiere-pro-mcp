@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -8,6 +9,7 @@ vi.mock("../../src/bridge/file-bridge.js", async original => ({ ...await origina
 vi.mock("../../src/tools/media-evidence.js", () => ({ probeMediaDurationSeconds: vi.fn().mockResolvedValue(10) }));
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), execFile: vi.fn((_file, _args, _options, callback) => callback(null, "", "")) }));
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { execFile } from "node:child_process";
 import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { inspectHostRecovery } from "../../src/bridge/host-lease.js";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
@@ -136,4 +138,64 @@ it('cannot acknowledge unavailable host state even with a direct null revision',
   const revision = inspectHostRecovery(root).recoveryRevision!;
   expect(await getOperationRecoveryTools(undefined, { tempDir: root }).acknowledge_operation_recovery.handler({ backend: "cep", expected_recovery_revision: revision, expected_host_state_revision: null as never, reviewed: true })).toMatchObject({ success: false, error: expect.stringContaining("acknowledgement is refused") });
   expect(inspectHostRecovery(root).recoveryRevision).toBe(revision);
+});
+
+function seedRecords(count: number, status: "returned" | "not_applied" | "unknown", ageStartMs: number) {
+  const ids: string[] = [];
+  for (let index = 0; index < count; index++) {
+    const id = randomUUID(), path = join(root, `export-operation-${id}.json`);
+    writeFileSync(path, JSON.stringify({ version: 1, id, outputPath: join(root, `old-${index}.mov`), resolvedOutputPath: null, sequenceId: null, outputBefore: null, status, fileComplete: null }), { mode: 0o600 });
+    const when = new Date(ageStartMs + index * 1000);
+    utimesSync(path, when, when);
+    ids.push(id);
+  }
+  return ids;
+}
+it('prunes old finished export records so the ledger never blocks exports', async () => {
+  const host = fakeHost();
+  seedRecords(300, "returned", Date.now() - 3_600_000);
+  const unknown = seedRecords(3, "unknown", Date.now() - 7_200_000);
+  const result = await callExport({ output_path: host.output, preset_path: host.preset });
+  expect(result.success).toBe(true);
+  const left = records();
+  expect(left.filter(record => record.status === "unknown").map(record => record.id).sort()).toEqual([...unknown].sort());
+  expect(left.filter(record => record.status === "returned").length).toBeLessThanOrEqual(51);
+});
+it('refuses new exports only when unknown outcomes pile up', async () => {
+  const host = fakeHost();
+  seedRecords(256, "unknown", Date.now() - 3_600_000);
+  const result = await callExport({ output_path: host.output, preset_path: host.preset });
+  expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+  expect(result.error).toContain("unknown outcomes");
+  expect(host.renders).toEqual([]);
+});
+it('lists export recovery even when one record is unreadable', async () => {
+  fakeHost();
+  const [good] = seedRecords(1, "unknown", Date.now() - 1000);
+  writeFileSync(join(root, "export-operation-00000000-0000-0000-0000-000000000000.json"), "{not json", { mode: 0o600 });
+  const tools = getOperationRecoveryTools(undefined, { tempDir: root });
+  const reply: any = await (tools.inspect_operation_recovery.handler as any)({ backend: "cep" });
+  const exports = reply.data?.exports ?? reply.exports;
+  expect(exports.unreadable).toBe(1);
+  expect(exports.records.map((record: any) => record.id)).toContain(good);
+});
+async function lostExportWithArtifact() {
+  const output = join(root, "cut-off.mp4");
+  vi.mocked(sendCommand).mockResolvedValue({ success: false, data: { mutationOutcome: "unknown" }, error: "lost reply" });
+  await recoverableExport("script", { tempDir: root }, output);
+  writeFileSync(output, "render stopped before its index was written");
+  vi.mocked(probeMediaDurationSeconds).mockResolvedValue(null);
+  return { output, id: records()[0].id };
+}
+it('marks a settled file that cannot be decoded as incomplete', async () => {
+  const { output, id } = await lostExportWithArtifact();
+  vi.mocked(execFile).mockImplementationOnce(((_file: string, _args: string[], _options: unknown, callback: (error: Error | null) => void) => callback(Object.assign(new Error("moov atom not found"), { code: 1 }))) as any);
+  const result = await getExportTools({ tempDir: root }).verify_delivery_file.handler({ output_path: output, export_recovery_id: id, expected_duration_seconds: 90, expected_frame_rate: 25 });
+  expect(result).toMatchObject({ success: true, data: { exportRecovery: { fileComplete: false, artifactEvidence: { actualDurationSeconds: null, decode: "failed" } } } });
+});
+it('keeps completeness unknown when ffmpeg is not installed', async () => {
+  const { output, id } = await lostExportWithArtifact();
+  vi.mocked(execFile).mockImplementationOnce(((_file: string, _args: string[], _options: unknown, callback: (error: Error | null) => void) => callback(Object.assign(new Error("spawn ffmpeg ENOENT"), { code: "ENOENT" }))) as any);
+  const result = await getExportTools({ tempDir: root }).verify_delivery_file.handler({ output_path: output, export_recovery_id: id, expected_duration_seconds: 90, expected_frame_rate: 25 });
+  expect(result).toMatchObject({ success: true, data: { exportRecovery: { fileComplete: null, artifactEvidence: { decode: "unavailable" } } } });
 });

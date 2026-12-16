@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve, extname } from "node:path";
 import { type BridgeOptions, type CommandResult, ensurePrivateBridgeDirectory, getTempDir, sendCommand, withBridgeWorkflow } from "../bridge/file-bridge.js";
 import { markHostRecovery } from "../bridge/host-lease.js";
@@ -41,11 +41,49 @@ export function saveExportRecovery(options: BridgeOptions, record: ExportRecover
   writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
   renameSync(temporary, path);
 }
-export function listExportRecovery(options: BridgeOptions) {
+const RECORD_NAME = /^export-operation-([a-f0-9-]{36})\.json$/;
+/** Records that ended with a known outcome; older ones are pruned so the ledger never fills up. */
+const RESOLVED_RECORDS_KEPT = 50;
+/** Unknown outcomes are never pruned; this many unreconciled exports block new ones. */
+const UNRESOLVED_RECORD_LIMIT = 256;
+function ledgerEntries(root: string): Array<{ name: string; id: string; mtimeMs: number }> {
+  const entries: Array<{ name: string; id: string; mtimeMs: number }> = [];
+  for (const name of readdirSync(root)) {
+    const match = RECORD_NAME.exec(name);
+    if (!match) continue;
+    try { entries.push({ name, id: match[1], mtimeMs: lstatSync(join(root, name)).mtimeMs }); } catch { /* removed concurrently */ }
+  }
+  return entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+function tryReadExportRecovery(options: BridgeOptions, id: string): ExportRecoveryRecord | null {
+  try { return readExportRecovery(options, id); } catch { return null; }
+}
+/**
+ * Drop the oldest records whose outcome is known (returned or not_applied), keeping the newest few
+ * as evidence. Unknown and dispatch_pending records stay until reconciled. Returns how many
+ * unresolved records remain.
+ */
+function pruneExportRecovery(options: BridgeOptions): number {
   const root = directory(options);
-  const names = readdirSync(root).filter(name => /^export-operation-[a-f0-9-]{36}\.json$/.test(name)).sort((a, b) => lstatSync(join(root, b)).mtimeMs - lstatSync(join(root, a)).mtimeMs);
-  const records = names.slice(0, 20).map(name => exportRecoveryView(readExportRecovery(options, name.slice(17, -5))));
-  return { records, truncated: names.length > 20, boundary: "Local intent and artifact evidence only; dispatch_pending after restart is unknown, never safe to replay." };
+  let resolvedSeen = 0, unresolved = 0;
+  for (const entry of ledgerEntries(root)) {
+    const record = tryReadExportRecovery(options, entry.id);
+    const resolved = record !== null && (record.status === "returned" || record.status === "not_applied");
+    if (!resolved) { unresolved++; continue; }
+    resolvedSeen++;
+    if (resolvedSeen > RESOLVED_RECORDS_KEPT) { try { unlinkSync(join(root, entry.name)); } catch { /* already gone */ } }
+  }
+  return unresolved;
+}
+export function listExportRecovery(options: BridgeOptions) {
+  const entries = ledgerEntries(directory(options));
+  const records: Array<ReturnType<typeof exportRecoveryView>> = [];
+  let unreadable = 0;
+  for (const entry of entries.slice(0, 20)) {
+    const record = tryReadExportRecovery(options, entry.id);
+    if (record) records.push(exportRecoveryView(record)); else unreadable++;
+  }
+  return { records, unreadable, truncated: entries.length > 20, boundary: "Local intent and artifact evidence only; dispatch_pending after restart is unknown, never safe to replay." };
 }
 export function exportRecoveryView(record: ExportRecoveryRecord) {
   return { ...record, executionOutcome: record.status === "returned" ? "returned" : record.status === "not_applied" ? "not_applied" : "unknown", hostReconciled: false, replayAuthorized: false, boundary: "Artifact evidence does not establish native readiness, render lineage, frame order or host recovery." };
@@ -67,7 +105,7 @@ export async function waitForExportFile(path: string, options = { timeoutMs: 500
 }
 export async function recoverableExport(script: string, options: BridgeOptions, requestedPath: string, sequenceId?: string): Promise<CommandResult> {
   return withBridgeWorkflow(options, async () => {
-    if (readdirSync(directory(options)).filter(name => /^export-operation-.*\.json$/.test(name)).length >= 256) return { success: false, data: { mutationOutcome: "not_applied" }, error: "Export recovery ledger is full; review and archive old records before exporting" };
+    if (pruneExportRecovery(options) >= UNRESOLVED_RECORD_LIMIT) return { success: false, data: { mutationOutcome: "not_applied" }, error: `${UNRESOLVED_RECORD_LIMIT} exports have unknown outcomes; inspect them with inspect_operation_recovery and reconcile with verify_delivery_file before exporting again` };
     let outputBefore: ExportRecoveryRecord["outputBefore"] = null;
     try { const before = lstatSync(resolve(requestedPath)); if (!before.isFile() || before.isSymbolicLink()) throw new Error("Output is not a regular file"); outputBefore = { size: before.size, modifiedAt: before.mtime.toISOString() }; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { success: false, error: String(error), data: { mutationOutcome: "not_applied" } }; }

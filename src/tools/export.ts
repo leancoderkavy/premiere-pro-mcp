@@ -951,15 +951,18 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
           const actual = stable.settled ? await probeMediaDurationSeconds(verification.path) : null;
           const durationKnown = typeof expected === "number" && Number.isFinite(expected) && expected > 0 && typeof frame === "number" && Number.isFinite(frame) && frame > 0 && frame <= 1;
           const durationMatches = durationKnown && actual !== null ? Math.abs(actual - expected) <= frame! + 0.001 : null;
-          let decode: "passed" | "unavailable_or_failed" | "not_requested" = "not_requested";
-          if (stable.settled && durationMatches === true) {
+          // Decode when the duration matched, and also when no duration could be read: a settled
+          // file ffmpeg cannot decode (for example a render cut off before its index was written)
+          // is evidence of an incomplete artifact. A missing ffmpeg stays "unavailable".
+          let decode: "passed" | "failed" | "unavailable" | "not_requested" = "not_requested";
+          if (stable.settled && (durationMatches === true || actual === null)) {
             try { await execFileAsync("ffmpeg", ["-nostdin", "-v", "error", "-protocol_whitelist", "file,crypto,data", "-xerror", "-i", verification.path, "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"], { timeout: VIDEO_QC_TIMEOUT_MS, maxBuffer: MAX_FAILURE_DIAGNOSTIC_LENGTH }); decode = "passed"; }
-            catch { decode = "unavailable_or_failed"; }
+            catch (decodeError) { decode = (decodeError as NodeJS.ErrnoException).code === "ENOENT" || (decodeError as { killed?: boolean }).killed === true ? "unavailable" : "failed"; }
           }
           const after = await verifyDeliveryFile(args.output_path, { algorithm: verification.checksum.algorithm });
           const changedSinceDispatch = !recovery.outputBefore || recovery.outputBefore.size !== after.sizeBytes || recovery.outputBefore.modifiedAt !== after.modifiedAt;
           const unchanged = after.sizeBytes === verification.sizeBytes && after.modifiedAt === verification.modifiedAt && after.checksum.value === verification.checksum.value;
-          recovery.fileComplete = !verification.valid || durationMatches === false ? false : stable.settled && unchanged && changedSinceDispatch && (verification.matchesExpectedChecksum === true || (durationMatches === true && decode === "passed")) ? true : null;
+          recovery.fileComplete = !verification.valid || durationMatches === false || (stable.settled && unchanged && decode === "failed") ? false : stable.settled && unchanged && changedSinceDispatch && (verification.matchesExpectedChecksum === true || (durationMatches === true && decode === "passed")) ? true : null;
           recovery.artifactEvidence = { observedAt: new Date().toISOString(), checksum: verification.checksum, stable, unchanged, changedSinceDispatch, expectedDurationSeconds: expected ?? null, actualDurationSeconds: actual, durationMatches, decode, scope: "Known checksum or expected duration plus successful full decode; does not establish intended content, frame order or host recovery." };
           saveExportRecovery(bridgeOptions, recovery);
           return { success: true, data: { ...verification, exportRecovery: exportRecoveryView(recovery) } };
