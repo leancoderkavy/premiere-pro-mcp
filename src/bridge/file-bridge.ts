@@ -24,11 +24,41 @@ export function getDarwinUserTempDirectory(): string | null {
   }
 }
 
+/**
+ * MSIX / packaged-app temp roots look like
+ * `%LOCALAPPDATA%\\Packages\\<family>\\LocalCache\\...`. Writes under AppData from
+ * that process land in LocalCache; an unpackaged CEP panel still uses the real
+ * AppData folder. Issue #1037.
+ */
+export function isWindowsPackagedAppCachePath(candidate: string): boolean {
+  return /(?:^|[\\/])Packages[\\/][^\\/]+[\\/]LocalCache(?:[\\/]|$)/i.test(candidate);
+}
+
+/** True when `candidate` is under `%USERPROFILE%\\AppData\\{Local,LocalLow,Roaming}`. */
+export function isWindowsUserAppDataPath(candidate: string, homeDirectory: string): boolean {
+  const home = homeDirectory.replace(/[\\/]+$/, "");
+  if (home.length < 3) return false;
+  const escaped = home
+    .split(/[\\/]+/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[\\\\/]+");
+  return new RegExp(`^${escaped}[\\\\/]+AppData[\\\\/]+(?:Local|LocalLow|Roaming)(?:[\\\\/]|$)`, "i").test(candidate);
+}
+
+export const WINDOWS_PROFILE_BRIDGE_DIR_NAME = "premiere-mcp-bridge";
+
+export const WINDOWS_PACKAGED_APP_BRIDGE_REPAIR =
+  "This AI client is a packaged Windows app (Microsoft Store / MSIX) and virtualizes AppData, " +
+  "so the MCP server and Premiere's CEP panel can see two different folders at the same path. " +
+  "Set PREMIERE_TEMP_DIR and the Premiere MCP Bridge directory to the same folder outside AppData, " +
+  `for example %USERPROFILE%\\${WINDOWS_PROFILE_BRIDGE_DIR_NAME}. Then Stop/Start the connector and restart the AI client.`;
+
 export function getDefaultBridgeTempDir(
   platform: NodeJS.Platform = process.platform,
   fallbackTempDirectory = tmpdir(),
   readDarwinUserTempDirectory: () => string | null = getDarwinUserTempDirectory,
   environment: NodeJS.ProcessEnv = process.env,
+  homeDirectory = homedir(),
 ): string {
   const hasConfiguredNodeTempDirectory = Boolean(
     environment.TMPDIR || environment.TMP || environment.TEMP,
@@ -37,7 +67,10 @@ export function getDefaultBridgeTempDir(
     platform === "darwin" && !hasConfiguredNodeTempDirectory
       ? readDarwinUserTempDirectory() ?? fallbackTempDirectory
       : fallbackTempDirectory;
-  return join(temporaryRoot, "premiere-mcp-bridge");
+  if (platform === "win32" && isWindowsPackagedAppCachePath(temporaryRoot)) {
+    return join(homeDirectory, WINDOWS_PROFILE_BRIDGE_DIR_NAME);
+  }
+  return join(temporaryRoot, WINDOWS_PROFILE_BRIDGE_DIR_NAME);
 }
 
 const DEFAULT_TEMP_DIR = getDefaultBridgeTempDir();
@@ -402,7 +435,22 @@ export function ensurePrivateBridgeDirectory(
   platform: NodeJS.Platform = process.platform,
   myUid: number | undefined = typeof process.getuid === "function" ? process.getuid() : undefined,
   inspectWindowsAcl: WindowsBridgeDirectoryAclInspector = inspectWindowsBridgeDirectoryAcl,
+  processTempDirectory: string = tmpdir(),
+  homeDirectory: string = homedir(),
 ): void {
+  if (
+    platform === "win32"
+    && isWindowsPackagedAppCachePath(processTempDirectory)
+    && (isWindowsPackagedAppCachePath(dir) || isWindowsUserAppDataPath(dir, homeDirectory))
+  ) {
+    throw new BridgeDirectoryRefusedError(
+      redactBridgeDirectoryReason(
+        `Bridge temp dir ${dir} sits under AppData, which this packaged AI client virtualizes.`,
+        homeDirectory,
+      ),
+      WINDOWS_PACKAGED_APP_BRIDGE_REPAIR,
+    );
+  }
   const createdPath = mkdirSync(dir, { recursive: true, mode: 0o700 });
   const newlyCreated = createdPath !== undefined;
   try {
@@ -559,8 +607,8 @@ export const BRIDGE_DIRECTORY_REPAIR =
 /** A command was refused before dispatch because the bridge directory failed its private-directory check. */
 export class BridgeDirectoryRefusedError extends Error {
   readonly code = BRIDGE_DIRECTORY_REFUSED_CODE;
-  constructor(readonly reason: string) {
-    super(`${BRIDGE_DIRECTORY_REFUSED_CODE}: The local bridge directory was refused, so no command was sent. Reason: ${reason} Fix: ${BRIDGE_DIRECTORY_REPAIR}`);
+  constructor(readonly reason: string, readonly repair: string = BRIDGE_DIRECTORY_REPAIR) {
+    super(`${BRIDGE_DIRECTORY_REFUSED_CODE}: The local bridge directory was refused, so no command was sent. Reason: ${reason} Fix: ${repair}`);
     this.name = "BridgeDirectoryRefusedError";
   }
 }
@@ -1065,6 +1113,17 @@ async function pollForResponse(
         const cmdFile = join(dirname(resFile), basename(resFile).replace(/^res_/, "cmd_").replace(/\.json$/, ".jsx"));
         const queuedState = cancelQueuedBehindLivePanel(cmdFile, busyFile, hardCapMs);
         const panelHostName = hostLabel === "Premiere Pro" ? "Premiere" : hostLabel;
+        if (queuedState === "unclaimed") {
+          finish({
+            success: false,
+            error:
+              `${panelHostName} did not pick up this command. The CEP panel heartbeat is running and no other command is in flight, so ${panelHostName} is not busy. ` +
+              `This command was not run. If the MCP client is a packaged Windows app (Microsoft Store / MSIX), AppData is virtualized: ` +
+              `set PREMIERE_TEMP_DIR and the panel Bridge directory to the same folder outside AppData, for example %USERPROFILE%\\${WINDOWS_PROFILE_BRIDGE_DIR_NAME}.`,
+            ...(mutating ? { data: { mutationOutcome: "not_applied", timelineChanged: false } } : {}),
+          });
+          return;
+        }
         finishTimedOut({
           success: false,
           ...(mutationOnTimeout && sawBusy ? { data: { mutationOutcome: "unknown", timelineChanged: null } } : {}),
@@ -1108,7 +1167,7 @@ function cancelQueuedBehindLivePanel(
   cmdFile: string,
   ownBusyFile: string,
   hardCapMs: number,
-): "cancelled" | "claim_race" | "none" {
+): "cancelled" | "unclaimed" | "claim_race" | "none" {
   // The panel atomically renames a command to `.claimed` immediately before
   // execution. A mere existence check races that rename, so claim the opposite
   // rename ourselves: success proves the panel did not pick up this command.
@@ -1126,11 +1185,17 @@ function cancelQueuedBehindLivePanel(
     const heartbeat = getBridgeLiveness({ tempDir: directory }, now);
     const panelHeartbeatIsRecent = heartbeat.state === "running" || heartbeat.state === "waiting";
     if (!anotherCommandIsWithinHardCap && !panelHeartbeatIsRecent) return "none";
+    // Cancel either way so a late panel poll cannot run a command the client
+    // already treated as timed out. A live heartbeat without another busy
+    // marker means the panel JS is idle — Premiere is not blocked — so the
+    // command never reached the poller (wrong real folder, including MSIX
+    // AppData virtualization).
+    const outcome = anotherCommandIsWithinHardCap ? "cancelled" : "unclaimed";
     const cancelledFile = `${cmdFile}.cancelled`;
     try {
       renameSync(cmdFile, cancelledFile);
       safeUnlink(cancelledFile);
-      return "cancelled";
+      return outcome;
     } catch {
       // CEP claimed the command first. It may still run, so timeout is unknown.
       return "claim_race";
