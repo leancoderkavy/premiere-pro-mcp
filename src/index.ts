@@ -176,7 +176,7 @@ Usage:
   premiere-pro-mcp --version       Show version
 
 Environment variables:
-  PREMIERE_TEMP_DIR     Shared temp directory (default: OS temp + /premiere-mcp-bridge)
+  PREMIERE_TEMP_DIR     Shared temp directory (default: OS temp + /premiere-mcp-bridge; Windows packaged/MSIX clients: %USERPROFILE%\\premiere-mcp-bridge)
   PREMIERE_TIMEOUT_MS   Command timeout in ms (default: 30000)
   PREMIERE_MCP_CAPABILITIES  Comma-separated authority profile
   PREMIERE_MCP_TOOL_PACKS    Comma-separated discovery packs: full, essential, inspection, delivery, captions
