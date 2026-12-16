@@ -14,7 +14,7 @@ function __pauseCapture() {
  var cc=__pauseCount(tr.clips.numItems,1000);for(var c=0;c<cc;c++) {var clip=tr.clips[c],id=String(clip.nodeId||""),source=clip.projectItem;if(!id||id.length>512||ids["id:"+id]||!source||!source.nodeId)throw new Error("Readable unique clip/source identities required");ids["id:"+id]=true;
  var normal=false,staticProperties=true,links=[],disabled=null;try{if(clip.disabled===true||clip.disabled===false)disabled=clip.disabled;}catch(disabledError){}
  try{var speed=clip.getSpeed(),reverse=clip.isSpeedReversed();normal=(speed===1||speed===100)&&(reverse===false||reverse===0);}catch(speedError){}
- try{var linked=clip.getLinkedItems(),ln=__pauseCount(linked.numItems===undefined?linked.length:linked.numItems,100);for(var l=0;l<ln;l++){var lid=String(linked[l].nodeId||"");if(!lid)throw new Error("Unreadable link");if(lid!==id)links.push(lid);}links.sort();}catch(linkError){throw new Error("Linked membership is unreadable");}
+ try{var linked=clip.getLinkedItems(),ln=linked===null?0:__pauseCount(linked.numItems===undefined?linked.length:linked.numItems,100);for(var l=0;l<ln;l++){var lid=String(linked[l].nodeId||"");if(!lid)throw new Error("Unreadable link");if(lid!==id)links.push(lid);}links.sort();}catch(linkError){throw new Error("Linked membership is unreadable");}
  try{var comps=clip.components;for(var co=0;co<__pauseCount(comps.numItems,64);co++){var props=comps[co].properties;for(var p=0;p<__pauseCount(props.numItems,128);p++)if(props[p].isTimeVarying()!==false)staticProperties=false;}}catch(propError){staticProperties=false;}
  clips.push({id:id,sourceId:String(source.nodeId),start:__pauseTicks(clip.start),end:__pauseTicks(clip.end),inPoint:__pauseTicks(clip.inPoint),outPoint:__pauseTicks(clip.outPoint),links:links,disabled:disabled,normal:normal,staticProperties:staticProperties});}
  result.tracks.push({type:kind?"audio":"video",index:t,locked:locked,transitions:transitions,clips:clips});}}
@@ -38,6 +38,17 @@ try{
  for(i=0;i<plan.changes.length;i++){ch=plan.changes[i];pair=parts(ch);if(!pair.left||!pair.right)throw new Error("Split pieces disappeared");attempted=true;
   if(__pauseTicks(pair.right.inPoint)!==ch.right.inPoint)pair.right.inPoint=ch.right.inPoint;
   if(__pauseTicks(pair.right.end)!==ch.right.end)pair.right.end=ch.right.end;
+ }
+ // Live 26.5.2: per-track razors leave the right pieces unlinked, so relink each original group.
+ var linkedDone={};
+ for(i=0;i<plan.changes.length;i++){ch=plan.changes[i];if(linkedDone["id:"+ch.id]||!ch.before.links.length)continue;
+  var members=[],memberIds=[];for(var m=0;m<plan.changes.length;m++){var mate=plan.changes[m],inGroup=mate.id===ch.id;for(var g=0;g<ch.before.links.length;g++)if(ch.before.links[g]===mate.id)inGroup=true;if(!inGroup)continue;linkedDone["id:"+mate.id]=true;pair=parts(mate);if(!pair.right)throw new Error("Split pieces disappeared");members.push(pair.right);memberIds.push(String(pair.right.nodeId));}
+  var intact=true;for(m=0;m<members.length;m++)if(__linkedClipIds(members[m]).length!==memberIds.length-1)intact=false;
+  if(intact)continue;
+  var sets=[seq.videoTracks,seq.audioTracks];for(var s=0;s<2;s++)for(var st=0;st<sets[s].numTracks;st++)for(var sc=0;sc<sets[s][st].clips.numItems;sc++)sets[s][st].clips[sc].setSelected(false,true);
+  for(m=0;m<members.length;m++)members[m].setSelected(true,true);
+  seq.linkSelection();
+  for(m=0;m<members.length;m++)members[m].setSelected(false,true);
  }
  var actual=__pauseCapture();if(actual.projectId!==expected.projectId||actual.projectPath!==expected.projectPath||actual.sequenceId!==expected.sequenceId||actual.frameTicks!==expected.frameTicks||actual.tracks.length!==expected.tracks.length)throw new Error("Pause target changed");
  for(var t=0;t<expected.tracks.length;t++){var old=expected.tracks[t],now=actual.tracks[t],change=null;for(i=0;i<plan.changes.length;i++)if(plan.changes[i].type===old.type&&plan.changes[i].index===old.index)change=plan.changes[i];
