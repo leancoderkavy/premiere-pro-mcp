@@ -29,6 +29,7 @@ function load({ ancestry, isRenderEngine = "false", psFails = false }: { ancestr
     path, os: { platform: () => "darwin", tmpdir: () => "/tmp" },
     process: { pid: pids[0], env: {} },
     child_process: childProcess,
+    buffer: { Buffer },
   };
   class CSInterface { evalScript(script: string, callback: (result: string) => void) { evalScripts.push(script); callback(isRenderEngine); } }
   const context = {

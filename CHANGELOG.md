@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- The Premiere and After Effects CEP panels keep working after the panel page reloads itself, for example when the agent chat is turned off. A reload leaves only `cep_node`, without the `Buffer` global, so the panel stopped at startup: the saved bridge directory came back empty and every Start reported `Cannot read properties of undefined (reading 'ensurePrivateBridgeDirectory')` until the panel was closed and reopened. The panels now load `Buffer` through their Node loader (#1041).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

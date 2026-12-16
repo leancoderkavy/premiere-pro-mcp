@@ -507,6 +507,7 @@ function panelHarness(
   pluginDirectory: typeof pluginDirectories[number],
   symbolicLink: boolean,
   mode = 0o700,
+  reloaded = false,
 ) {
   const elements = new Map<string, any>();
   const element = (id: string) => {
@@ -547,9 +548,11 @@ function panelHarness(
     path: require("node:path"),
     os: { platform: () => "linux", tmpdir: () => "/tmp" },
     process: { env: {}, getuid: () => 1000 },
-    https: {},
+    // The update check runs once the connector starts; it never answers here.
+    https: { get: vi.fn(() => ({ on: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn(), end: vi.fn() })) },
     child_process: {},
     crypto: {},
+    buffer: require("node:buffer"),
   };
   const context: Record<string, any> = {
     console,
@@ -569,6 +572,13 @@ function panelHarness(
     MCPBridgeUpdater: { CURRENT_VERSION: "test", normalizeVersion: vi.fn() },
   };
   context.window.cep_node = null;
+  if (reloaded) {
+    // An in-panel reload leaves only cep_node: no Buffer, require or module globals (#1041).
+    delete context.Buffer;
+    delete context.require;
+    context.cep_node = { require: (name: string) => modules[name] };
+    context.window.cep_node = context.cep_node;
+  }
   const securitySource = readFileSync(
     join(root, pluginDirectory, "bridge-directory-security.cjs"),
     "utf8",
@@ -598,6 +608,36 @@ describe("CEP panel startup validation", () => {
     expect(harness.setInterval).not.toHaveBeenCalled();
     expect(harness.writeFileSync).not.toHaveBeenCalled();
     expect(harness.elements.get("status").textContent).toMatch(/needs attention/i);
+  });
+
+  it("Premiere: still checks the bridge directory after an in-panel reload removes the Node globals (#1041)", () => {
+    const harness = panelHarness("cep-plugin", true, 0o700, true);
+
+    for (const timer of harness.timers) timer();
+
+    const status = String(harness.elements.get("statusText").textContent);
+    expect(status).toMatch(/needs attention/i);
+    expect(status).not.toMatch(/Cannot read properties|is not defined/);
+    expect(harness.setInterval).not.toHaveBeenCalled();
+  });
+
+  it("Premiere: starts on a private directory after an in-panel reload (#1041)", () => {
+    const harness = panelHarness("cep-plugin", false, 0o700, true);
+
+    for (const timer of harness.timers) timer();
+
+    expect(harness.setInterval).toHaveBeenCalled();
+  });
+
+  it("After Effects: still checks the bridge directory after an in-panel reload removes the Node globals (#1041)", () => {
+    const harness = panelHarness("after-effects-cep-plugin", true, 0o700, true);
+
+    harness.elements.get("toggle").onclick();
+
+    const status = String(harness.elements.get("status").textContent);
+    expect(status).toMatch(/needs attention/i);
+    expect(status).not.toMatch(/Cannot read properties|is not defined/);
+    expect(harness.setInterval).not.toHaveBeenCalled();
   });
 
   it("does not start Premiere polling for a preexisting writable POSIX directory", () => {

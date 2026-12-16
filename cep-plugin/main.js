@@ -116,7 +116,9 @@ var bridgeDirectorySecurity = MCPBridgeDirectorySecurity.createBridgeDirectorySe
   platform: os.platform(),
   process: nodeProcess,
   childProcess: childProcess,
-  Buffer: Buffer,
+  // Not the Buffer global: after an in-panel reload (window.location.reload) CEP leaves
+  // only cep_node, and a bare Buffer throws before the connector can start (#1041).
+  Buffer: nodeRequire("buffer").Buffer,
 });
 function defaultBridgeDirectory() {
   try {
