@@ -146,7 +146,7 @@ describe("independent media duration", () => {
 
     const result = await runWithUndoTracking(true, () => getTrackTargetingTools(opts).clear_item_in_out.handler({ item_id: "a" })) as any;
 
-    expect(result).toMatchObject({ success: true, data: { verified: true, marksChanged: true, timelineChanged: false, inSeconds: 0, outSeconds: 4.629625, undoSteps: 1 } });
+    expect(result).toMatchObject({ success: true, data: { verified: true, marksChanged: true, timelineChanged: false, inSeconds: 0, outSeconds: 4.629625, undoSteps: null, undoIndexDelta: 1 } });
   });
   it("does not accept a materially wrong clear-out value within a fractional source's duration check", async () => {
     let inside = 2, outside = 3;

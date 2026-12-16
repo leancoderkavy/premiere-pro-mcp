@@ -243,9 +243,7 @@ function buildApplyScript(plan: EditPlan, binding: EditPlanHostBinding): string 
     }` : "";
   const mutations: string[] = [];
   // A failure part-way through leaves earlier operations applied; report them.
-  // undoSteps (EXPERIMENTAL, QE undoStackIndex) is data only: it counts
-  // QE-recorded actions and misses DOM-only operations such as removals, so it
-  // is never offered as a way to reverse the plan.
+  // Index movement can indicate a write even when undo depth is uncertain.
   const failure = `
     var planUndoStart = __readUndoIndex();
     function __planFail(index, message, extraData) {
@@ -259,11 +257,12 @@ function buildApplyScript(plan: EditPlan, binding: EditPlanHostBinding): string 
       var summary = results.length
         ? " The timeline changed: the " + results.length + " operation(s) before it were applied and were not rolled back."
         : (changed ? (/timeline changed/.test(message) ? "" : " The timeline may have changed during the failed operation and was not rolled back.") : (unknown ? " The mutation outcome is unknown; inspect the timeline before retrying." : (/Nothing was changed/.test(message) ? "" : " Nothing was changed.")));
-      var data = { appliedOperations: results, timelineChanged: changed, undoSteps: steps, undoStackIndex: now,
-        undoStepsNote: "undoSteps counts only actions Premiere recorded in its undo history (QE edits such as inserts). DOM-only operations, such as clip removals, add no entry, so undoing this many steps does not necessarily reverse the plan." };
+      var data = { appliedOperations: results, timelineChanged: changed };
       if (extraData) {
         for (var field in extraData) if (extraData.hasOwnProperty(field)) data[field] = extraData[field];
       }
+      __undoEvidence(data, planUndoStart, now);
+      data.undoStepsNote += " DOM-only operations may leave no undo entry.";
       data.timelineChanged = changed ? true : (unknown ? null : false);
       if (changed && data.mutationOutcome === "not_applied") {
         data.mutationOutcome = "changed";

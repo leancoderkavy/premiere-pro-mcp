@@ -88,7 +88,7 @@ describe("#641 host acceptance is not independent verification", () => {
     const stack = { index: 7 };
     host({ activeSequence: { importMGTFromLibrary: () => { stack.index++; if (failure === "throw") throw new Error("after insertion"); return false; } } }, stack);
     const result = await runWithUndoTracking(true, () => getTextTools(bridge).import_mogrt_from_library.handler({ library_name: "Brand", mogrt_name: "Title" }));
-    expect(result).toMatchObject({ success: false, data: { outcome: "failed", mutationOutcome: "unknown", mutationAttempted: true, undoSteps: 1, undoStackIndex: 8, timelineChanged: true } });
+    expect(result).toMatchObject({ success: false, data: { outcome: "failed", mutationOutcome: "unknown", mutationAttempted: true, undoSteps: null, undoIndexDelta: 1, undoStackIndex: 8, timelineChanged: true } });
   });
   it("preserves Premiere's native library error without retrying", async () => {
     const importer = vi.fn(() => { throw new Error("Adobe native failure"); });

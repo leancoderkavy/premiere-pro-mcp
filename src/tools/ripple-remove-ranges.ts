@@ -266,7 +266,7 @@ export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFi
         if ("${phase}" === "razor" && razorCalls >= ${Math.max(1, Math.floor(maxRazors))}) {
           __rippleOperation.batchFingerprint = __rippleBatchFingerprint();
           var undoDuringRazors = __readUndoIndex();
-          return __result({ complete:false, razorCalls:razorCalls, undoSteps:undoBefore !== null && undoDuringRazors !== null && undoDuringRazors > undoBefore ? undoDuringRazors - undoBefore : 0 });
+          return __result(__undoEvidence({ complete:false, razorCalls:razorCalls }, undoBefore, undoDuringRazors));
         }
       }
       __rippleOperation.razorCutIndex = qi + 1;
@@ -275,7 +275,7 @@ export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFi
     if ("${phase}" === "razor") {
       __rippleOperation.batchFingerprint = __rippleBatchFingerprint();
       var undoAfterRazors = __readUndoIndex();
-      return __result({ complete:true, razorCalls:razorCalls, undoSteps:undoBefore !== null && undoAfterRazors !== null && undoAfterRazors > undoBefore ? undoAfterRazors - undoBefore : 0 });
+      return __result(__undoEvidence({ complete:true, razorCalls:razorCalls }, undoBefore, undoAfterRazors));
     }
     // Re-read live clips after splits, then classify against snapped intervals.
     var live = [];
@@ -334,7 +334,7 @@ export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFi
     if(linkFailures.length) return __error("Ripple ranges were applied and verified, but some moved audio/video pieces could not be relinked: "+linkFailures.join("; ")+". Select each pair and link it in Premiere.",{outcome:"committed_unverified",mutationOutcome:"committed_unverified",timelineChanged:true,mutationAttempted:true,verified:false,clipsRemoved:remove.length,clipsShifted:move.length,relinkedGroups:relinked});
     summary.dryRun=false; summary.verified=true; summary.clipsRemoved=remove.length; summary.clipsShifted=move.length;
     var undoAfter = __readUndoIndex();
-    if (undoBefore !== null && undoAfter !== null && undoAfter > undoBefore) { summary.undoSteps = undoAfter - undoBefore; summary.undoStackIndex = undoAfter; }
+    __undoEvidence(summary, undoBefore, undoAfter);
     if ("${phase}" === "finish") delete __rippleStore["${escapeForExtendScript(operationId)}"];
     return __result(summary);
   `);
@@ -368,7 +368,15 @@ export function getRippleRemoveRangesTools(bridgeOptions: BridgeOptions, depende
           const commandOptions = { ...bridgeOptions, timeoutMs, mutationOnTimeout: true };
           const operationId = randomBytes(16).toString("hex");
           let fingerprint = expectedFingerprint;
-          let undoSteps = 0;
+          let observed = 0;
+          const evidence = () => ({
+            undoSteps: null, multipleUndo: null, observedUndoIndexAdvance: observed,
+            undoStepsNote: "Index movement across batches can include discarded redo history. Never use it as an undo count.",
+          });
+          const observe = (data?: { undoIndexDelta?: number; undoSteps?: number }) => {
+            const delta = data?.undoIndexDelta ?? data?.undoSteps;
+            if (typeof delta === "number" && Number.isSafeInteger(delta) && delta > 0) observed += delta;
+          };
           // Do not keep an unbounded number of QE razors in one evalScript.
           // Stack-overrun is native and bypasses ExtendScript catch blocks.
           for (let batches = 0; batches < 1000; batches++) {
@@ -376,19 +384,19 @@ export function getRippleRemoveRangesTools(bridgeOptions: BridgeOptions, depende
               rippleRemoveRangesScript(args, true, fingerprint, "razor", operationId, resolveQeBatchSize(args.batch_size)),
               commandOptions,
             );
-            const batchData = batch.data as { complete?: boolean; undoSteps?: number } | undefined;
-            undoSteps += batchData?.undoSteps ?? 0;
+            const batchData = batch.data as { complete?: boolean; undoSteps?: number; undoIndexDelta?: number } | undefined;
+            observe(batchData);
             if (!batch.success) {
-              if (undoSteps > 0) batch.data = { ...(batchData ?? {}), undoSteps, timelineChanged: true };
+              batch.data = { ...batchData, ...evidence(), ...(observed > 0 ? { timelineChanged: true } : {}) };
               return batch;
             }
             if (batchData?.complete === true) break;
-            if (batches === 999) return { success: false, error: "Ripple range removal exceeded its bounded razor batch limit; inspect the timeline before retrying.", data: { outcome: "committed_unverified", undoSteps, timelineChanged: undoSteps > 0 } };
+            if (batches === 999) return { success: false, error: "Ripple range removal exceeded its bounded razor batch limit; inspect the timeline before retrying.", data: { outcome: "committed_unverified", ...evidence(), timelineChanged: observed > 0 } };
           }
           const result = await sendCommand(rippleRemoveRangesScript(args, true, "", "finish", operationId), commandOptions);
-          const resultData = result.data as { undoSteps?: number; [key: string]: unknown } | undefined;
-          const totalUndoSteps = undoSteps + (resultData?.undoSteps ?? 0);
-          if (totalUndoSteps > 0) result.data = { ...(resultData ?? {}), undoSteps: totalUndoSteps, timelineChanged: result.success ? resultData?.timelineChanged : true };
+          const resultData = result.data as { undoIndexDelta?: number; undoSteps?: number; [key: string]: unknown } | undefined;
+          observe(resultData);
+          result.data = { ...resultData, ...evidence(), ...(!result.success && observed > 0 ? { timelineChanged: true } : {}) };
           return result;
         } else requireCapability(capabilities, "edit", "ripple_remove_timeline_ranges");
         const result = await sendCommand(rippleRemoveRangesScript(args, false), bridgeOptions);

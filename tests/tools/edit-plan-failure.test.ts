@@ -68,13 +68,13 @@ const apply = async (plan: RemovalPlan, preflight?: { success: true; data: objec
 };
 
 describe("apply_edit_plan failure reporting", () => {
-  it("returns undoSteps as data only, noting that DOM removals are not covered", async () => {
+  it("withholds an inferred undo count, noting that DOM removals are not covered", async () => {
     const list = host({ failing: "v1" });
     const result = await apply({ operations: [{ type: "remove_clip", node_id: "v0" }, { type: "remove_clip", node_id: "v1" }] });
     expect(result).toMatchObject({
       success: false,
       error: expect.stringContaining("The timeline changed: the 1 operation(s) before it were applied"),
-      data: { timelineChanged: true, undoSteps: 0, undoStepsNote: expect.stringContaining("DOM-only operations") },
+      data: { timelineChanged: true, undoSteps: null, undoIndexDelta: 0, undoStepsNote: expect.stringContaining("DOM-only operations") },
     });
     expect(result.error).not.toMatch(/undo count/);
     expect(list.map((clip) => clip.nodeId)).toEqual(["v1"]);
@@ -85,7 +85,7 @@ describe("apply_edit_plan failure reporting", () => {
   it("does not say nothing changed when the failed operation recorded undo entries", async () => {
     host({ failing: "v0", recordsUndo: true });
     const result = await apply({ operations: [{ type: "remove_clip", node_id: "v0" }] });
-    expect(result).toMatchObject({ success: false, data: { timelineChanged: true, undoSteps: 1 } });
+    expect(result).toMatchObject({ success: false, data: { timelineChanged: true, undoSteps: null, undoIndexDelta: 1 } });
     expect(result.error).toContain("may have changed");
     expect(result.error).not.toContain("Nothing was changed");
   });
@@ -137,7 +137,7 @@ describe("apply_edit_plan ripple preflight and timeout", () => {
     expect(result).toMatchObject({
       success: false,
       error: expect.stringContaining("Operation 1 failed: Clip not found: v0"),
-      data: { mutationOutcome: "changed", mutationAttempted: true, timelineChanged: true, undoSteps: 0, appliedOperations: [{ index: 0, applied: true }] },
+      data: { mutationOutcome: "changed", mutationAttempted: true, timelineChanged: true, undoSteps: null, undoIndexDelta: 0, appliedOperations: [{ index: 0, applied: true }] },
     });
     expect(result.data).not.toHaveProperty("refusedBeforeChange");
     expect(result.error).not.toContain("Nothing was changed");
