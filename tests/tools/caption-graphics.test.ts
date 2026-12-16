@@ -106,6 +106,9 @@ describe("option validation", () => {
     [{ ...ok, name_prefix: " x" }, "name_prefix"],
     [{ ...ok, name_prefix: 4 }, "name_prefix"],
     [{ ...ok, word_mode: "words" }, "word_mode"],
+    [{ ...ok, min_word_frames: 0 }, "min_word_frames"],
+    [{ ...ok, min_word_frames: 31 }, "min_word_frames"],
+    [{ ...ok, min_word_frames: 2.5 }, "min_word_frames"],
     [{ ...ok, placement: "left" }, "placement"],
     [{ ...ok, fit: "squash" }, "fit"],
     [{ ...ok, safe_area: "tv" }, "safe_area"],
@@ -182,7 +185,7 @@ describe("clip specs", () => {
 
   it("single mode makes one clip per word from the highlight time to the next word", () => {
     const plan = planOf(THREE);
-    const built = buildGraphicsClips(plan, frame, opts({ word_mode: "single" }), 60);
+    const built = buildGraphicsClips(plan, frame, opts({ word_mode: "single", min_word_frames: 1 }), 60);
     const words = plan.captions.reduce((n, c) => n + c.words.length, 0);
     expect(built.clips).toHaveLength(words);
     const first = built.clips.filter((c) => c.caption_n === 1);
@@ -192,6 +195,49 @@ describe("clip specs", () => {
     expect(first[0].end).toBe(first[1].start);
     expect(first[first.length - 1].end).toBe(plan.captions[0].end);
     expect(built.clips[0].name).toBe("Caption 001");
+  });
+
+  it("single mode gives a word under min_word_frames the next word's clip, and the last word the previous one", () => {
+    const plan = planOf(THREE);
+    const perWord = buildGraphicsClips(plan, frame, opts({ word_mode: "single", min_word_frames: 1 }), 60);
+    expect(perWord.clips.some((c) => Math.round((c.end - c.start) * 25) < 8)).toBe(true);
+    const built = buildGraphicsClips(plan, frame, opts({ word_mode: "single" }), 60);
+    expect(built.clips.length).toBeLessThan(perWord.clips.length);
+    for (const c of built.clips) expect(Math.round((c.end - c.start) * 25)).toBeGreaterThanOrEqual(8);
+    expect(built.word_merges.length).toBeGreaterThan(0);
+    for (const m of built.word_merges) {
+      const clip = built.clips.find((c) => c.caption_n === m.n && c.lines[0] === m.words.join(" "));
+      expect(clip).toBeDefined();
+      expect(m.frames).toBe(Math.round((clip!.end - clip!.start) * 25));
+    }
+    // Every word is still shown, in order, and each caption still covers its own time.
+    for (const caption of plan.captions) {
+      const mine = built.clips.filter((c) => c.caption_n === caption.n);
+      expect(mine.map((c) => c.lines[0]).join(" ")).toBe(caption.words.map((w) => w.text).join(" "));
+      expect(mine[0].start).toBe(caption.start);
+      expect(mine[mine.length - 1].end).toBe(caption.end);
+    }
+    expect(built.warnings.join(" ")).toContain("min_word_frames");
+  });
+
+  it("accumulate mode skips a clip under min_word_frames and lets the next one start earlier", () => {
+    const plan = planOf(THREE);
+    const built = buildGraphicsClips(plan, frame, opts({ word_mode: "accumulate" }), 30);
+    for (const c of built.clips) expect(Math.round((c.end - c.start) * 25)).toBeGreaterThanOrEqual(8);
+    const first = built.clips.filter((c) => c.caption_n === 1);
+    expect(first[0].start).toBe(plan.captions[0].start);
+    expect(first[first.length - 1].lines).toEqual(plan.captions[0].lines);
+    expect(built.word_merges.length).toBeGreaterThan(0);
+  });
+
+  it("word_mode off is unaffected by min_word_frames, and a caption shorter than it is reported", () => {
+    const plan = planOf(THREE);
+    expect(buildGraphicsClips(plan, frame, opts({ min_word_frames: 30 }), 60).clips).toHaveLength(plan.captions.length);
+    const short = planOf(srt(["Hi"]));
+    short.captions[0] = { ...short.captions[0], end: short.captions[0].start + 0.12 };
+    const built = buildGraphicsClips(short, frame, opts({ word_mode: "single" }), 60);
+    expect(built.clips).toHaveLength(1);
+    expect(built.warnings.join(" ")).toContain("may show no readable text");
   });
 
   it("accumulate mode grows the text word by word and ends on the full caption", () => {
@@ -213,11 +259,12 @@ describe("clip specs", () => {
   });
 
   it("counts skipped words in single mode when frames collide", () => {
+    // min_word_frames 1 keeps one clip per word so the collision is visible.
     const plan = planOf(THREE);
     const c = plan.captions[0];
     // Two words starting on the same frame: the second can hold no frame.
     plan.captions[0] = { ...c, highlight: c.highlight!.map((h, i) => (i === 2 ? c.highlight![1] : h)) };
-    const built = buildGraphicsClips(plan, frame, opts({ word_mode: "single" }), 60);
+    const built = buildGraphicsClips(plan, frame, opts({ word_mode: "single", min_word_frames: 1 }), 60);
     expect(built.warnings.join(" ")).toContain("too short to hold a frame");
   });
 
@@ -833,16 +880,29 @@ describe("add_caption_graphics against a fake Premiere", () => {
     const plan = resolveCaptionPlan({ transcript_text: THREE }, { frame_rate: 25 }).plan;
     const words = plan.captions.reduce((n, c) => n + c.words.length, 0);
     const single = install();
-    const s = await run({ transcript_text: THREE, word_mode: "single", fit: "none" });
+    const s = await run({ transcript_text: THREE, word_mode: "single", fit: "none", min_word_frames: 1 });
     expect(s.success).toBe(true);
     expect(s.data.clip_count).toBe(words);
     expect((single.host.tracks[1].clips[0] as any)._clip.texts["Line 1"]).toBe("Hello");
     const acc = install();
-    const a = await run({ transcript_text: THREE, word_mode: "accumulate", fit: "none" });
+    const a = await run({ transcript_text: THREE, word_mode: "accumulate", fit: "none", min_word_frames: 1 });
     expect(a.success).toBe(true);
     expect(a.data.clip_count).toBe(words);
     const texts = (acc.host.tracks[1].clips as any[]).slice(0, 3).map((c) => c._clip.texts["Line 1"]);
     expect(texts).toEqual(["Hello", "Hello there", "Hello there my"]);
+  });
+
+  it("reports word merges and min_word_frames in the result", async () => {
+    install();
+    const r = await run({ transcript_text: THREE, word_mode: "single", fit: "none" });
+    expect(r.success).toBe(true);
+    expect(r.data.min_word_frames).toBe(8);
+    expect(r.data.word_merge_count).toBeGreaterThan(0);
+    expect(r.data.word_merges[0]).toEqual(expect.objectContaining({ n: expect.any(Number), words: expect.any(Array), frames: expect.any(Number) }));
+    install();
+    const off = await run({ transcript_text: THREE, fit: "none" });
+    expect(off.data.min_word_frames).toBeNull();
+    expect(off.data.word_merge_count).toBe(0);
   });
 
   it("passes edit points to the plan as cut times when cut_source is edit_points", async () => {
