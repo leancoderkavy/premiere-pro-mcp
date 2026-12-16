@@ -23,19 +23,23 @@ function directory(options: BridgeOptions): string {
   ensurePrivateBridgeDirectory(root);
   return root;
 }
-function recordPath(options: BridgeOptions, id: string): string {
+function recordPath(root: string, id: string): string {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid export recovery ID");
-  return join(directory(options), `export-operation-${id}.json`);
+  return join(root, `export-operation-${id}.json`);
 }
 export function readExportRecovery(options: BridgeOptions, id: string): ExportRecoveryRecord {
-  const path = recordPath(options, id), stat = lstatSync(path);
+  return readRecord(directory(options), id);
+}
+/** Read one record from an already validated ledger directory. */
+function readRecord(root: string, id: string): ExportRecoveryRecord {
+  const path = recordPath(root, id), stat = lstatSync(path);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384 || (process.platform !== "win32" && ((stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())))) throw new Error("Unsafe export recovery record");
   const record = JSON.parse(readFileSync(path, "utf8"));
   if (record.version !== 1 || record.id !== id || typeof record.outputPath !== "string" || !["dispatch_pending", "not_applied", "unknown", "returned"].includes(record.status)) throw new Error("Invalid export recovery record");
   return record;
 }
 export function saveExportRecovery(options: BridgeOptions, record: ExportRecoveryRecord): void {
-  const path = recordPath(options, record.id), temporary = `${path}.${randomUUID()}.tmp`;
+  const path = recordPath(directory(options), record.id), temporary = `${path}.${randomUUID()}.tmp`;
   const text = JSON.stringify(record);
   if (Buffer.byteLength(text) > 16384) throw new Error("Export recovery evidence exceeds its bound");
   writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
@@ -55,8 +59,12 @@ function ledgerEntries(root: string): Array<{ name: string; id: string; mtimeMs:
   }
   return entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
-function tryReadExportRecovery(options: BridgeOptions, id: string): ExportRecoveryRecord | null {
-  try { return readExportRecovery(options, id); } catch { return null; }
+/**
+ * Takes the validated root, not the options: the ownership check spawns PowerShell
+ * on Windows (about 0.35 s), so a ledger scan must run it once, not once per record.
+ */
+function tryReadRecord(root: string, id: string): ExportRecoveryRecord | null {
+  try { return readRecord(root, id); } catch { return null; }
 }
 /**
  * Drop the oldest records whose outcome is known (returned or not_applied), keeping the newest few
@@ -67,7 +75,7 @@ function pruneExportRecovery(options: BridgeOptions): number {
   const root = directory(options);
   let resolvedSeen = 0, unresolved = 0;
   for (const entry of ledgerEntries(root)) {
-    const record = tryReadExportRecovery(options, entry.id);
+    const record = tryReadRecord(root, entry.id);
     const resolved = record !== null && (record.status === "returned" || record.status === "not_applied");
     if (!resolved) { unresolved++; continue; }
     resolvedSeen++;
@@ -76,11 +84,12 @@ function pruneExportRecovery(options: BridgeOptions): number {
   return unresolved;
 }
 export function listExportRecovery(options: BridgeOptions) {
-  const entries = ledgerEntries(directory(options));
+  const root = directory(options);
+  const entries = ledgerEntries(root);
   const records: Array<ReturnType<typeof exportRecoveryView>> = [];
   let unreadable = 0;
   for (const entry of entries.slice(0, 20)) {
-    const record = tryReadExportRecovery(options, entry.id);
+    const record = tryReadRecord(root, entry.id);
     if (record) records.push(exportRecoveryView(record)); else unreadable++;
   }
   return { records, unreadable, truncated: entries.length > 20, boundary: "Local intent and artifact evidence only; dispatch_pending after restart is unknown, never safe to replay." };

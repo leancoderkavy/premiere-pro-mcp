@@ -4,17 +4,20 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import * as acorn from "acorn";
-vi.mock("../../src/bridge/file-bridge.js", async original => ({ ...await original<typeof import("../../src/bridge/file-bridge.js")>(), sendCommand: vi.fn() }));
+vi.mock("../../src/bridge/file-bridge.js", async original => {
+  const actual = await original<typeof import("../../src/bridge/file-bridge.js")>();
+  return { ...actual, sendCommand: vi.fn(), ensurePrivateBridgeDirectory: vi.fn(actual.ensurePrivateBridgeDirectory) };
+});
 vi.mock("../../src/tools/media-evidence.js", () => ({ probeMediaDurationSeconds: vi.fn().mockResolvedValue(10) }));
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), execFile: vi.fn((_file, _args, _options, callback) => callback(null, "", "")) }));
-import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { ensurePrivateBridgeDirectory, sendCommand } from "../../src/bridge/file-bridge.js";
 import { execFile } from "node:child_process";
 import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { inspectHostRecovery } from "../../src/bridge/host-lease.js";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
 import { getOperationRecoveryTools } from "../../src/tools/operation-recovery.js";
 import { getExportTools } from "../../src/tools/export.js";
-import { readExportRecovery, recoverableExport, waitForExportFile } from "../../src/tools/export-recovery.js";
+import { listExportRecovery, readExportRecovery, recoverableExport, waitForExportFile } from "../../src/tools/export-recovery.js";
 import { probeMediaDurationSeconds } from "../../src/tools/media-evidence.js";
 import { cleanupTempDirs, makePrivateBridgeTempDir } from "../helpers/temp-dir.js";
 let root: string;
@@ -22,6 +25,8 @@ beforeEach(() => { vi.clearAllMocks(); root = makePrivateBridgeTempDir("export-r
 afterEach(() => { vi.useRealTimers(); cleanupTempDirs(); });
 function callExport(args: Parameters<ReturnType<typeof getExportTools>["export_sequence"]["handler"]>[0]) { return runWithUndoTracking(true, () => getExportTools({ tempDir: root }).export_sequence.handler(args)); }
 function records() { return readdirSync(root).filter(name => /^export-operation-.*\.json$/.test(name)).map(name => JSON.parse(readFileSync(join(root, name), "utf8"))); }
+// A double quote exercises script escaping but is not a legal Windows file name.
+const OUTPUT_NAME = process.platform === "win32" ? "output '日本.mov" : 'output "日本.mov';
 function fakeHost(options: { rejectActivation?: boolean; crash?: boolean } = {}) {
   const preset = join(root, "preset.epr");
   writeFileSync(preset, '<PremiereData><ExporterFileType>1299148630</ExporterFileType></PremiereData>');
@@ -35,7 +40,7 @@ function fakeHost(options: { rejectActivation?: boolean; crash?: boolean } = {})
     acorn.parse(script, { ecmaVersion: 3 });
     return JSON.parse(String(runInNewContext(getHelpersSource() + '\n' + script, { app: { project, encoder: { ENCODE_ENTIRE: 0 } }, File })));
   });
-  return { project, second, renders, preset, output: join(root, 'output "日本.mov') };
+  return { project, second, renders, preset, output: join(root, OUTPUT_NAME) };
 }
 it('refuses a mismatched exact sequence before activation or encoding', async () => {
   const host = fakeHost();
@@ -59,7 +64,8 @@ it('persists the pending record before dispatch and preserves unknown file compl
   const result = await recoverableExport("script", { tempDir: root }, join(root, "out.mov"));
   expect(result).toMatchObject({ success: false, data: { mutationOutcome: "unknown", exportRecovery: { status: "unknown", fileComplete: null, replayAuthorized: false } } });
   expect(readExportRecovery({ tempDir: root }, records()[0].id).fileComplete).toBeNull();
-  expect(lstatSync(join(root, `export-operation-${records()[0].id}.json`)).mode & 0o077).toBe(0);
+  // Windows reports synthetic mode bits; the directory ACL protects the record there.
+  if (process.platform !== "win32") expect(lstatSync(join(root, `export-operation-${records()[0].id}.json`)).mode & 0o077).toBe(0);
 });
 it('reconciles expected duration plus full decode without contacting or acknowledging the host', async () => {
   const output = join(root, "lost.mov");
@@ -167,6 +173,20 @@ it('refuses new exports only when unknown outcomes pile up', async () => {
   expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
   expect(result.error).toContain("unknown outcomes");
   expect(host.renders).toEqual([]);
+});
+it('checks directory ownership a fixed number of times however many records exist', async () => {
+  vi.mocked(sendCommand).mockResolvedValue({ success: false, data: { mutationOutcome: "not_applied" }, error: "refused" });
+  const checksForOneExport = async () => {
+    vi.mocked(ensurePrivateBridgeDirectory).mockClear();
+    await recoverableExport("script", { tempDir: root }, join(root, "out.mov"));
+    return vi.mocked(ensurePrivateBridgeDirectory).mock.calls.length;
+  };
+  const emptyLedger = await checksForOneExport();
+  seedRecords(40, "unknown", Date.now() - 3_600_000);
+  expect(await checksForOneExport()).toBe(emptyLedger);
+  vi.mocked(ensurePrivateBridgeDirectory).mockClear();
+  expect(listExportRecovery({ tempDir: root }).records).toHaveLength(20);
+  expect(ensurePrivateBridgeDirectory).toHaveBeenCalledTimes(1);
 });
 it('lists export recovery even when one record is unreadable', async () => {
   fakeHost();
