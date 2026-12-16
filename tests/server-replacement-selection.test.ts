@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 const state=vi.hoisted(()=>({run:(_script:string):any=>({success:false})}));
 vi.mock('../src/bridge/file-bridge.js',async original=>({...await original<typeof import('../src/bridge/file-bridge.js')>(),sendCommand:vi.fn(async(s:string)=>state.run(s))}));
-vi.mock('../src/audio-replacement/analysis.js',async original=>({...await original<typeof import('../src/audio-replacement/analysis.js')>(),fileEvidence:vi.fn(async(path:string)=>({path,size:100,mtimeMs:1,ino:2})),probeAudio:vi.fn(async()=>({duration:20,sampleRate:48000}))}));
+vi.mock('../src/audio-replacement/analysis.js',async original=>({...await original<typeof import('../src/audio-replacement/analysis.js')>(),fileEvidence:vi.fn(async(path:string)=>({path,size:100,mtimeMs:1,ino:2})),assertAudioOnly:vi.fn(async()=>undefined),probeAudio:vi.fn(async()=>({duration:20,sampleRate:48000}))}));
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { createServer } from '../src/server.js';
 import { cleanupTempDirs, makePrivateBridgeTempDir } from './helpers/temp-dir.js';

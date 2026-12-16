@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { correlateAudio, placementRange, RATE } from '../../src/audio-replacement/analysis.js';
+import { coarseOffset, correlateAudio, findSync, placementRange, RATE } from '../../src/audio-replacement/analysis.js';
 const T=254016000000n;
 function signal(seconds=4){let seed=981;const out=new Float32Array(seconds*RATE);for(let i=0;i<out.length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const noise=seed/4294967296-.5;const block=Math.floor(i/1600);const amplitude=.1+(((Math.imul(block+21,1597334677)>>>0)%997)/997)*.8;out[i]=noise*amplitude;}return out;}
 it('finds a positive subrange offset and reports bounded confidence',()=>{const target=signal(),part=target.slice(RATE/2,RATE*3);const r=correlateAudio(target,part);expect(r.offsetSeconds).toBeCloseTo(.5,4);expect(r.confidence).toBeGreaterThan(.99);expect(r.resolutionSeconds).toBe(1/RATE);});
@@ -10,3 +10,15 @@ it.each([T*1001n/30000n,T*1001n/24000n,T/25n])('snaps fractional offset and plac
 it('trims replacement source head for a negative offset and rejects disjoint ranges',()=>{const r=placementRange('0',String(T*5n),String(T/25n),10,-2);expect(r.sourceInTicks).toBe(String(T*2n));expect(r.startTicks).toBe('0');expect(r.endTicks).toBe(String(T*5n));expect(()=>placementRange('0',String(T),String(T/25n),1,4)).toThrow('overlap');});
 
 it('snaps absolute placement on a frame grid when the original sound begins subframe',()=>{const frame=T/25n,r=placementRange(String(frame/4n),String(frame*100n+frame/4n),String(frame),10,0);expect(BigInt(r.startTicks)%frame).toBe(0n);expect(BigInt(r.endTicks)%frame).toBe(0n);expect(BigInt(r.startTicks)).toBeGreaterThanOrEqual(frame/4n);expect(BigInt(r.endTicks)).toBeLessThanOrEqual(frame*100n+frame/4n);});
+
+/** Like signal(), but its loudness pattern does not repeat over minutes, as the fixture above does. */
+function recording(seconds:number){let seed=12345;const random=()=>{seed=(seed+0x6d2b79f5)|0;let t=Math.imul(seed^(seed>>>15),1|seed);t=(t+Math.imul(t^(t>>>7),61|t))^t;return ((t^(t>>>14))>>>0)/4294967296;};const out=new Float32Array(seconds*RATE);let level=0;for(let i=0;i<out.length;i++){if(i%2400===0)level=.05+random()*.8;out[i]=(random()-.5)*level;}return out;}
+/** Decoders over in-memory 16 kHz audio, matching the coarse 25-per-second envelope. */
+function decoders(files:Record<string,Float32Array>){
+ const decodeMono=async(path:string,start:number,duration:number)=>files[path].slice(Math.round(start*RATE),Math.round((start+duration)*RATE));
+ const decodeCoarseEnvelope=async(path:string,start:number,duration:number)=>{const samples=await decodeMono(path,start,duration),out=new Float32Array(Math.floor(samples.length/640));for(let i=0;i<out.length;i++){let power=0;for(let j=0;j<640;j++)power+=samples[i*640+j]**2;out[i]=Math.sqrt(power/640);}return out;};
+ return {decodeMono,decodeCoarseEnvelope};
+}
+it('finds a clip far inside a cleaned copy of the whole recording',async()=>{const whole=recording(200),r=await findSync({path:'original',start:150,duration:10},{path:'cleaned',duration:200},decoders({original:whole,cleaned:whole.map(v=>v*.5)}));expect(r.offsetSeconds).toBeCloseTo(-150,3);expect(r.confidence).toBeGreaterThan(.99);},30000);
+it('finds a cleaned piece that starts late in a long clip',async()=>{const whole=recording(120),r=await findSync({path:'original',start:0,duration:120},{path:'piece',duration:15},decoders({original:whole,piece:whole.slice(RATE*80,RATE*95)}));expect(r.offsetSeconds).toBeCloseTo(80,3);},30000);
+it('refuses unrelated audio and audio that is too short at the coarse stage',()=>{const a=Float32Array.from({length:500},(_,i)=>(i*7919%97)/97),b=Float32Array.from({length:100},(_,i)=>(i*i*31%89)/89);expect(()=>coarseOffset(a,b)).toThrow('confidence');expect(()=>coarseOffset(new Float32Array(10),b)).toThrow('1 second');});
