@@ -13,6 +13,7 @@ import { buildPlatformCapabilityReport } from "../platform-capabilities.js";
 import { buildAdvancedFeatureSupport, type AdvancedFeatureBackend } from "../advanced-feature-support.js";
 import type { CatalogToolDefinition } from "../tool-capability-report.js";
 import { buildFirstRunReport, type FirstRunReport } from "../diagnostics.js";
+import { describeMsixBridgeCopies, findMsixBridgeCopies, MSIX_BRIDGE_REPAIR } from "../bridge/msix-virtualization.js";
 import { captureActivationEvent, type Telemetry } from "../telemetry.js";
 import type { UxpWebSocketBridge } from "../bridge/uxp-websocket-bridge.js";
 import { bridgeSelectionStatus, selectPremiereBridge, type PremiereBridgeMode } from "../bridge/transport-selection.js";
@@ -326,6 +327,7 @@ export function getHealthTools(
               reachable: response.success === true,
               projectOpen: data.projectOpen === true,
               sequenceOpen: data.sequenceOpen === true,
+              ...(response.success === true ? {} : redirectedBridgeState()),
             });
           } catch (error) {
             // A refused bridge directory is a local fix, not an unreachable
@@ -336,7 +338,19 @@ export function getHealthTools(
                 bridgeDirectoryRefusal: { reason: error.reason, repair: BRIDGE_DIRECTORY_REPAIR },
               });
             }
-            return buildFirstRunReport("cep", { reachable: false });
+            return buildFirstRunReport("cep", { reachable: false, ...redirectedBridgeState() });
+          }
+        }
+
+        // An MSIX-packaged client (Microsoft Store Claude Desktop) writes into a
+        // private copy of an AppData bridge folder that Premiere never reads (#1037).
+        // The check is advisory: if it fails, keep the plain unreachable report.
+        function redirectedBridgeState(): { bridgeDirectoryRedirected?: { message: string; repair: string } } {
+          try {
+            const message = describeMsixBridgeCopies(findMsixBridgeCopies(getTempDir(bridgeOptions)));
+            return message ? { bridgeDirectoryRedirected: { message, repair: MSIX_BRIDGE_REPAIR } } : {};
+          } catch {
+            return {};
           }
         }
 

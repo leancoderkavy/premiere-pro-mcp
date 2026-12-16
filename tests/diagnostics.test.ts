@@ -78,6 +78,23 @@ describe("non-technical diagnostics", () => {
       .toContain("UXP loopback port");
   });
 
+  it("explains an MSIX-redirected bridge folder ahead of a generic unreachable connector", () => {
+    const report = buildFirstRunReport("cep", {
+      reachable: false,
+      bridgeDirectoryRedirected: { message: "Windows keeps a private copy.", repair: "Move it out of AppData." },
+    });
+
+    expect(report.components.find((component) => component.id === "premiere_connector")).toMatchObject({
+      code: "BRIDGE_DIRECTORY_REDIRECTED",
+      boundary: "configured",
+      state: "needs_attention",
+      message: "Premiere Pro did not answer the safe connection check. Windows keeps a private copy.",
+      repair: "Move it out of AppData.",
+    });
+    expect(report.nextStep).toBe("Move the bridge directory out of AppData, then run this safe check again.");
+    expect(report.repair).toBe("Move it out of AppData.");
+  });
+
   it("creates a support snapshot without credentials, paths, or project data", () => {
     const bundle = createSupportBundle({
       version: "1.7.0",

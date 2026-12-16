@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { runWithUndoTracking, undoTrackingEnabled } from "../../src/bridge/undo-tracking.js";
+import { findMsixBridgeCopies } from "../../src/bridge/msix-virtualization.js";
 import { currentInvocation, withInvocationContext } from "../../src/workflows/invocation-context.js";
 import {
   getDarwinUserTempDirectory,
@@ -68,6 +69,11 @@ vi.mock("node:fs", () => ({
 vi.mock("node:child_process", () => ({
   execFileSync: vi.fn(),
 }));
+
+vi.mock("../../src/bridge/msix-virtualization.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/bridge/msix-virtualization.js")>();
+  return { ...actual, findMsixBridgeCopies: vi.fn(() => []) };
+});
 
 const mockedExistsSync = vi.mocked(existsSync);
 const mockedMkdirSync = vi.mocked(mkdirSync);
@@ -938,6 +944,33 @@ describe("sendCommand", () => {
       error: "Premiere is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when Premiere is responsive. Call get_bridge_telemetry (read-only; it sends no command) and read its blocking.state to see whether a dialog is blocking Premiere before you retry.",
       data: { mutationOutcome: "not_applied", timelineChanged: false },
     });
+  });
+
+  it("names a private MSIX copy of the bridge folder instead of a busy Premiere (#1037)", async () => {
+    vi.setSystemTime(new Date(10_000));
+    mockedExistsSync.mockImplementation((path) => {
+      const value = String(path);
+      if (value.includes("res_") || value.includes("busy_")) return false;
+      return true;
+    });
+    mockedReadFileSync.mockReturnValue('{"protocolVersion":1,"state":"running"}');
+    mockedReaddirSync.mockReturnValue([]);
+    mockedStatSync.mockReturnValue({ uid: myUid, mode: 0o700, mtimeMs: Date.now() } as unknown as ReturnType<typeof statSync>);
+    vi.mocked(findMsixBridgeCopies).mockReturnValueOnce(["Claude_pzs8sxrjxfjjc"]);
+
+    const promise = sendCommand("mutate", { tempDir: "/tmp/test-bridge", timeoutMs: 500, mutating: true });
+    await vi.advanceTimersByTimeAsync(600);
+    const result = await promise;
+
+    expect(findMsixBridgeCopies).toHaveBeenCalledWith("/tmp/test-bridge");
+    expect(result).toMatchObject({
+      success: false,
+      data: { mutationOutcome: "not_applied", timelineChanged: false },
+    });
+    expect(result.error).toMatch(/^Premiere never picked up this command\. Windows keeps a private copy of the bridge folder for the packaged app Claude_pzs8sxrjxfjjc/);
+    expect(result.error).toContain("This command was not run. Fix: Set PREMIERE_TEMP_DIR");
+    expect(result.error).not.toContain("busy or blocked");
+    expect(result.error).not.toContain("get_bridge_telemetry");
   });
 
   it("reports unknown mutation state after Premiere accepted a command but its busy marker stopped", async () => {

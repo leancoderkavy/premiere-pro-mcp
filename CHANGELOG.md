@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- On Windows, `verify_premiere_connection` and timed-out CEP commands now name a Microsoft Store (MSIX) client's private copy of the bridge directory instead of reporting `PREMIERE_CONNECTOR_UNREACHABLE` or "Premiere is busy or blocked by an earlier command". Windows redirects files that a packaged client and its MCP server create under `AppData`, so the server's commands never reached the panel even though its heartbeat looked healthy. The new `BRIDGE_DIRECTORY_REDIRECTED` result explains how to move the bridge directory out of `AppData` (#1037).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

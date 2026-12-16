@@ -9,6 +9,7 @@ import { withHostLease, ownsHostLease, inspectHostRecovery, markHostRecovery, Ho
 import { undoTrackingEnabled } from "./undo-tracking.js";
 import { assertInvocationNotCancelled, currentInvocation, markHostDispatch, measureStage, measureStageSync, reportHostHeartbeat, startStage } from "../workflows/invocation-context.js";
 import { AsyncResource } from "node:async_hooks";
+import { describeMsixBridgeCopies, findMsixBridgeCopies, MSIX_BRIDGE_REPAIR } from "./msix-virtualization.js";
 
 export function getDarwinUserTempDirectory(): string | null {
   try {
@@ -1065,6 +1066,20 @@ async function pollForResponse(
         const cmdFile = join(dirname(resFile), basename(resFile).replace(/^res_/, "cmd_").replace(/\.json$/, ".jsx"));
         const queuedState = cancelQueuedBehindLivePanel(cmdFile, busyFile, hardCapMs);
         const panelHostName = hostLabel === "Premiere Pro" ? "Premiere" : hostLabel;
+        // A live heartbeat with an unclaimed command can also mean the server
+        // writes into a private MSIX copy of the folder, not a busy host (#1037).
+        const redirectedBridge = !sawBusy && queuedState === "cancelled"
+          ? describeMsixBridgeCopies(findMsixBridgeCopies(dirname(resFile)), hostLabel)
+          : null;
+        if (redirectedBridge) {
+          // Not finishTimedOut: its dialog hint would point at the wrong cause.
+          finish({
+            success: false,
+            error: `${panelHostName} never picked up this command. ${redirectedBridge} This command was not run. Fix: ${MSIX_BRIDGE_REPAIR}`,
+            ...(mutating ? { data: { mutationOutcome: "not_applied", timelineChanged: false } } : {}),
+          });
+          return;
+        }
         finishTimedOut({
           success: false,
           ...(mutationOnTimeout && sawBusy ? { data: { mutationOutcome: "unknown", timelineChanged: null } } : {}),

@@ -10,7 +10,13 @@ vi.mock("../../src/telemetry.js", async (importOriginal) => {
   return { ...actual, captureActivationEvent: vi.fn() };
 });
 
+vi.mock("../../src/bridge/msix-virtualization.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/bridge/msix-virtualization.js")>();
+  return { ...actual, findMsixBridgeCopies: vi.fn(() => []) };
+});
+
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { findMsixBridgeCopies } from "../../src/bridge/msix-virtualization.js";
 import { getHealthTools } from "../../src/tools/health.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
@@ -168,5 +174,48 @@ describe("health connection diagnostics", () => {
     mockedSendCommand.mockRejectedValueOnce(new Error("bridge directory unreadable"));
     await expect(tools.verify_premiere_connection.handler({ backend: "cep" }))
       .resolves.toMatchObject({ success: true, data: { backend: "cep", overall: "needs_attention" } });
+  });
+
+  it("names a private MSIX copy of the bridge folder when CEP does not answer (#1037)", async () => {
+    const tools = getHealthTools({ tempDir: "/tmp/health" });
+    for (const probe of [
+      () => mockedSendCommand.mockResolvedValueOnce({ success: false, error: "timed out" }),
+      () => mockedSendCommand.mockRejectedValueOnce(new Error("timed out")),
+    ]) {
+      probe();
+      vi.mocked(findMsixBridgeCopies).mockReturnValueOnce(["Claude_pzs8sxrjxfjjc"]);
+      const result = await tools.verify_premiere_connection.handler({ backend: "cep" });
+      expect(findMsixBridgeCopies).toHaveBeenLastCalledWith("/tmp/health");
+      expect(result).toMatchObject({
+        success: true,
+        data: {
+          overall: "needs_attention",
+          nextStep: "Move the bridge directory out of AppData, then run this safe check again.",
+          repair: expect.stringContaining("outside AppData"),
+          components: expect.arrayContaining([expect.objectContaining({
+            id: "premiere_connector",
+            code: "BRIDGE_DIRECTORY_REDIRECTED",
+            boundary: "configured",
+            message: expect.stringContaining("packaged app Claude_pzs8sxrjxfjjc"),
+          })]),
+        },
+      });
+    }
+  });
+
+  it("keeps the plain unreachable report when the MSIX check itself fails", async () => {
+    mockedSendCommand.mockResolvedValueOnce({ success: false, error: "timed out" });
+    vi.mocked(findMsixBridgeCopies).mockImplementationOnce(() => { throw new Error("EPERM"); });
+    const result = await getHealthTools({ tempDir: "/tmp/health" }).verify_premiere_connection.handler({ backend: "cep" });
+    expect(result).toMatchObject({
+      success: true,
+      data: { components: expect.arrayContaining([expect.objectContaining({ code: "PREMIERE_CONNECTOR_UNREACHABLE" })]) },
+    });
+  });
+
+  it("does not look for an MSIX copy when CEP answers", async () => {
+    mockedSendCommand.mockResolvedValueOnce({ success: true, data: { projectOpen: true, sequenceOpen: true } });
+    await getHealthTools({ tempDir: "/tmp/health" }).verify_premiere_connection.handler({ backend: "cep" });
+    expect(findMsixBridgeCopies).not.toHaveBeenCalled();
   });
 });

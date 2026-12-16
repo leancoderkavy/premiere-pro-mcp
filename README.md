@@ -588,6 +588,8 @@ Add to your VS Code MCP server configuration:
 
 The default bridge directory is derived from the operating system on both sides, so most local setups should not set `PREMIERE_TEMP_DIR`. On macOS, the server resolves the per-user system temporary directory even when a GUI-launched client strips `TMPDIR`, keeping it aligned with Premiere's CEP panel. If you override it, use the same absolute path in the MCP server and CEP panel; Windows and macOS paths are not interchangeable.
 
+On Windows, a Microsoft Store (MSIX) build of an AI client such as Claude Desktop gets a private copy of anything it creates under `AppData`, including the default bridge directory. The panel heartbeat then looks healthy, but Premiere never sees a command. `verify_premiere_connection` reports this as `BRIDGE_DIRECTORY_REDIRECTED`. To fix it, set `PREMIERE_TEMP_DIR` to a folder outside `AppData` that only your account controls, for example `%USERPROFILE%\premiere-mcp-bridge`, and save the same folder as the panel's Bridge directory.
+
 ### Codex plugin
 
 This repository includes an installable Codex plugin that bundles the local MCP
