@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Single, batch and stacked-camera clip enable changes report when Premiere recorded no undo step and include the exact call to restore each affected clip (`undoLeaves.thenCall`). Premiere 26.5.2 records no undo step for `clip.disabled`, so Undo did not bring a muted clip back. Audio entries also say whether the clip was muted before the change (`originalAudioMuted`).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
