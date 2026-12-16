@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import * as acorn from "acorn";
@@ -17,10 +16,10 @@ import { getOperationRecoveryTools } from "../../src/tools/operation-recovery.js
 import { getExportTools } from "../../src/tools/export.js";
 import { readExportRecovery, recoverableExport, waitForExportFile } from "../../src/tools/export-recovery.js";
 import { probeMediaDurationSeconds } from "../../src/tools/media-evidence.js";
-const roots: string[] = [];
+import { cleanupTempDirs, makePrivateBridgeTempDir } from "../helpers/temp-dir.js";
 let root: string;
-beforeEach(() => { vi.clearAllMocks(); root = mkdtempSync(join(tmpdir(), "export-recovery-")); roots.push(root); vi.mocked(probeMediaDurationSeconds).mockResolvedValue(10); });
-afterEach(() => { vi.useRealTimers(); for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true }); });
+beforeEach(() => { vi.clearAllMocks(); root = makePrivateBridgeTempDir("export-recovery-"); vi.mocked(probeMediaDurationSeconds).mockResolvedValue(10); });
+afterEach(() => { vi.useRealTimers(); cleanupTempDirs(); });
 function callExport(args: Parameters<ReturnType<typeof getExportTools>["export_sequence"]["handler"]>[0]) { return runWithUndoTracking(true, () => getExportTools({ tempDir: root }).export_sequence.handler(args)); }
 function records() { return readdirSync(root).filter(name => /^export-operation-.*\.json$/.test(name)).map(name => JSON.parse(readFileSync(join(root, name), "utf8"))); }
 function fakeHost(options: { rejectActivation?: boolean; crash?: boolean } = {}) {
