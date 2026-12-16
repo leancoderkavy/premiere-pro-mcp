@@ -1,3 +1,4 @@
+vi.mock("../../src/tools/export-recovery.js", () => ({ recoverableExport: async (script: string, options: unknown) => (await import("../../src/bridge/file-bridge.js")).sendCommand(script, options as never) }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";

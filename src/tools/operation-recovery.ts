@@ -1,3 +1,4 @@
+import { listExportRecovery } from "./export-recovery.js";
 import { createHash } from "node:crypto";
 import { type BridgeOptions, getTempDir, sendCommand, withBridgeWorkflow } from "../bridge/file-bridge.js";
 import { acknowledgeHostRecovery, inspectHostRecovery } from "../bridge/host-lease.js";
@@ -40,9 +41,10 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
     }
     if (backend !== "cep") throw new Error("backend must be cep or uxp");
     const state = inspectHostRecovery(getTempDir(bridgeOptions));
+    const exports = listExportRecovery(bridgeOptions ?? {});
     const snapshot = await sendCommand(buildToolScript(HOST_STATE_SCRIPT), { ...bridgeOptions, mutating: false, mutationOnTimeout: false });
-    if (!snapshot.success) throw new Error(snapshot.error || "Host recovery snapshot unavailable");
-    return { backend, ...state, hostStateRevision: digest(snapshot.data), snapshotBoundary: "bounded_active_sequence_clip_identity_and_ranges", snapshot: snapshot.data };
+    if (!snapshot.success) return { backend, ...state, exports, hostStateRevision: null, hostSnapshotAvailable: false, hostSnapshotError: snapshot.error || "Host recovery snapshot unavailable" };
+    return { backend, ...state, exports, hostStateRevision: digest(snapshot.data), snapshotBoundary: "bounded_active_sequence_clip_identity_and_ranges", snapshot: snapshot.data };
   }
   return {
     get_last_operations: {
@@ -67,6 +69,7 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
         if (args.include_snapshot !== undefined && typeof args.include_snapshot !== "boolean") return { success: false, error: "include_snapshot must be a boolean" };
         try {
           const data = await inspect(args.backend);
+          if ("hostSnapshotAvailable" in data && data.hostSnapshotAvailable === false) return { success: false, error: data.hostSnapshotError, data };
           if (args.include_snapshot === false && "snapshot" in data) {
             const { snapshot: _snapshot, ...status } = data;
             return { success: true, data: status };
@@ -90,6 +93,7 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
         const work = async () => {
           if (args.reviewed !== true) throw new Error("reviewed must be true after reconciliation");
           const view = await inspect(args.backend);
+          if ("hostSnapshotAvailable" in view && view.hostSnapshotAvailable === false) throw new Error("Host recovery snapshot unavailable; acknowledgement is refused");
           if (view.hostStateRevision !== args.expected_host_state_revision) throw new Error("HOST_STALE_RECOVERY: current host state changed; inspect again");
           if (view.backend === "uxp" && "panel" in view) {
             if (!uxpBridge) throw new Error("UXP bridge is not configured");

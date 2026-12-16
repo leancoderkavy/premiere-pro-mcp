@@ -1,3 +1,4 @@
+import { recoverableExport, readExportRecovery, saveExportRecovery, exportRecoveryView, requireRecoveryPath, waitForExportFile } from "./export-recovery.js";
 import { readBoundedRegularFile } from "../security/file-safety.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
@@ -892,7 +893,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
     verify_delivery_file: {
       description:
-        "Verify that an exported delivery is a non-empty regular file and calculate a SHA-256 or SHA-512 checksum; optionally compare expected size and checksum",
+        "Verify a non-empty delivery file and checksum. Optional export_recovery_id records bounded file stability plus a known expected checksum, or expected duration and full decode, as artifact recovery evidence. File evidence never clears host recovery, proves render lineage or checks frame order.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -900,6 +901,9 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             type: "string",
             description: "Full path to the exported delivery file",
           },
+          export_recovery_id: { type: "string", description: "Exact exportRecovery.id from a lost export reply; reconciles artifact evidence without acknowledging host recovery." },
+          expected_duration_seconds: { type: "number", exclusiveMinimum: 0, description: "Known intended range duration for recovery when the lost host reply did not supply it. Never infer this from the output itself." },
+          expected_frame_rate: { type: "number", minimum: 1, maximum: 240, description: "Known sequence frame rate for a one-frame duration tolerance; required with an explicit recovery duration." },
           checksum_algorithm: {
             type: "string",
             enum: ["sha256", "sha512"],
@@ -922,19 +926,46 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
       },
       handler: async (args: {
         output_path: string;
+        export_recovery_id?: string;
+        expected_duration_seconds?: number;
+        expected_frame_rate?: number;
         checksum_algorithm?: DeliveryChecksumAlgorithm;
         expected_checksum?: string;
         expected_size_bytes?: number;
         minimum_size_bytes?: number;
       }) => {
         try {
+          const recovery = args.export_recovery_id ? readExportRecovery(bridgeOptions, args.export_recovery_id) : null;
+          if (recovery) requireRecoveryPath(recovery, args.output_path);
+          if (args.expected_duration_seconds !== undefined && (!Number.isFinite(args.expected_duration_seconds) || args.expected_duration_seconds <= 0 || !Number.isFinite(args.expected_frame_rate) || args.expected_frame_rate! < 1 || args.expected_frame_rate! > 240)) throw new Error("Recovery duration requires a positive expected_duration_seconds and expected_frame_rate between 1 and 240");
           const verification = await verifyDeliveryFile(args.output_path, {
             algorithm: args.checksum_algorithm,
             expectedChecksum: args.expected_checksum,
             expectedSizeBytes: args.expected_size_bytes,
             minimumSizeBytes: args.minimum_size_bytes,
           });
-          return { success: true, data: verification };
+          if (!recovery) return { success: true, data: verification };
+          const stable = await waitForExportFile(verification.path);
+          const expected = args.expected_duration_seconds ?? recovery.expectedDurationSeconds;
+          const frame = args.expected_duration_seconds !== undefined ? 1 / args.expected_frame_rate! : recovery.frameDurationSeconds;
+          const actual = stable.settled ? await probeMediaDurationSeconds(verification.path) : null;
+          const durationKnown = typeof expected === "number" && Number.isFinite(expected) && expected > 0 && typeof frame === "number" && Number.isFinite(frame) && frame > 0 && frame <= 1;
+          const durationMatches = durationKnown && actual !== null ? Math.abs(actual - expected) <= frame! + 0.001 : null;
+          // Decode when the duration matched, and also when no duration could be read: a settled
+          // file ffmpeg cannot decode (for example a render cut off before its index was written)
+          // is evidence of an incomplete artifact. A missing ffmpeg stays "unavailable".
+          let decode: "passed" | "failed" | "unavailable" | "not_requested" = "not_requested";
+          if (stable.settled && (durationMatches === true || actual === null)) {
+            try { await execFileAsync("ffmpeg", ["-nostdin", "-v", "error", "-protocol_whitelist", "file,crypto,data", "-xerror", "-i", verification.path, "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"], { timeout: VIDEO_QC_TIMEOUT_MS, maxBuffer: MAX_FAILURE_DIAGNOSTIC_LENGTH }); decode = "passed"; }
+            catch (decodeError) { decode = (decodeError as NodeJS.ErrnoException).code === "ENOENT" || (decodeError as { killed?: boolean }).killed === true ? "unavailable" : "failed"; }
+          }
+          const after = await verifyDeliveryFile(args.output_path, { algorithm: verification.checksum.algorithm });
+          const changedSinceDispatch = !recovery.outputBefore || recovery.outputBefore.size !== after.sizeBytes || recovery.outputBefore.modifiedAt !== after.modifiedAt;
+          const unchanged = after.sizeBytes === verification.sizeBytes && after.modifiedAt === verification.modifiedAt && after.checksum.value === verification.checksum.value;
+          recovery.fileComplete = !verification.valid || durationMatches === false || (stable.settled && unchanged && decode === "failed") ? false : stable.settled && unchanged && changedSinceDispatch && (verification.matchesExpectedChecksum === true || (durationMatches === true && decode === "passed")) ? true : null;
+          recovery.artifactEvidence = { observedAt: new Date().toISOString(), checksum: verification.checksum, stable, unchanged, changedSinceDispatch, expectedDurationSeconds: expected ?? null, actualDurationSeconds: actual, durationMatches, decode, scope: "Known checksum or expected duration plus successful full decode; does not establish intended content, frame order or host recovery." };
+          saveExportRecovery(bridgeOptions, recovery);
+          return { success: true, data: { ...verification, exportRecovery: exportRecoveryView(recovery) } };
         } catch (error) {
           return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
@@ -1184,10 +1215,12 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
     export_sequence: {
       description:
-        "Export the active sequence directly (Premiere renders it; blocks until done) with an Adobe Media Encoder preset. The output extension must match what the preset writes (an H.264 preset in AME's QuickTime folder writes .mov); a missing extension is added. Refuses an output_path that already exists unless overwrite is true. Fails if Premiere rejects the render, verifies a non-empty file was written (for an overwrite, that the file changed), and checks its duration with ffprobe within one sequence frame. An unavailable or mismatched duration leaves a written artifact unverified. Optional audio_check reports decoded signal, silence, absent audio or an unavailable check; expect_signal makes a silent or absent stream fail verification. Signal does not establish audibility, sync or sound quality. range 'work_area' fails closed unless the work area is enabled and covers only part of the sequence — otherwise Premiere would encode the entire timeline.",
+        "Export the active or explicitly guarded sequence directly (Premiere renders it; blocks until done) with an Adobe Media Encoder preset. sequence_id refuses an active-sequence mismatch unless activate:true; activation is read back before encoding. A bounded stable-file and same-sequence responsiveness check follows the blocking encode under one cooperating-process lease; it does not prove native encoder idleness or prevent crashes. A private exportRecovery record survives lost replies; verify_delivery_file can reconcile artifact evidence without clearing host recovery. The output extension must match what the preset writes (an H.264 preset in AME's QuickTime folder writes .mov); a missing extension is added. Refuses an output_path that already exists unless overwrite is true. Fails if Premiere rejects the render, verifies a non-empty file was written (for an overwrite, that the file changed), and checks its duration with ffprobe within one sequence frame. An unavailable or mismatched duration leaves a written artifact unverified. Optional audio_check reports decoded signal, silence, absent audio or an unavailable check; expect_signal makes a silent or absent stream fail verification. Signal does not establish audibility, sync or sound quality. range 'work_area' fails closed unless the work area is enabled and covers only part of the sequence — otherwise Premiere would encode the entire timeline.",
       parameters: {
         type: "object" as const,
         properties: {
+          sequence_id: { type: "string", description: "Exact sequence ID to export. Refuses when it differs from the active sequence unless activate:true." },
+          activate: { type: "boolean", description: "Explicit permission to activate sequence_id before export (default false); activation is read back and reported separately." },
           output_path: {
             type: "string",
             description: "Full output file path (e.g., '/Users/me/exports/video.mp4')",
@@ -1224,7 +1257,8 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         },
         required: ["output_path"],
       },
-      handler: async (args: { output_path: string; preset_path?: string; range?: "entire" | "in_to_out" | "work_area"; work_area_only?: boolean; overwrite?: boolean; timeout_minutes?: number; audio_check?: "report" | "expect_signal" }) => {
+      handler: async (args: { sequence_id?: string; activate?: boolean; output_path: string; preset_path?: string; range?: "entire" | "in_to_out" | "work_area"; work_area_only?: boolean; overwrite?: boolean; timeout_minutes?: number; audio_check?: "report" | "expect_signal" }) => {
+        if (args.sequence_id !== undefined && (typeof args.sequence_id !== "string" || !args.sequence_id.trim() || args.sequence_id.length > 256) || args.activate !== undefined && typeof args.activate !== "boolean" || args.activate === true && !args.sequence_id) return { success: false, error: "sequence_id must be a non-empty exact ID; activate:true requires sequence_id", data: { mutationOutcome: "not_applied" } };
         if (args.audio_check !== undefined && args.audio_check !== "report" && args.audio_check !== "expect_signal") return { success: false, error: "audio_check must be report or expect_signal; no command was sent" };
         if (args.range !== undefined && args.work_area_only !== undefined && (args.work_area_only !== (args.range === "work_area"))) return { success: false, error: "CONTRADICTORY_RANGE: range and work_area_only disagree; no command was sent" };
         const range = args.range ?? (args.work_area_only ? "work_area" : "entire");
@@ -1241,8 +1275,15 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __refuse("No active sequence");
+          if (!seq && !${args.sequence_id ? "true" : "false"}) return __refuse("No active sequence");
           
+          var previousSequenceId = seq ? String(seq.sequenceID) : null;
+          var targetSequence = ${args.sequence_id ? `__findSequence("${escapeForExtendScript(args.sequence_id)}")` : "seq"};
+          if (!targetSequence${args.sequence_id ? ` || String(targetSequence.sequenceID) !== "${escapeForExtendScript(args.sequence_id)}"` : ""}) return __refuse("Requested exact sequence_id was not found");
+          var activationRequested = ${args.activate === true};
+          var needsActivation = !seq || (targetSequence !== seq && String(targetSequence.sequenceID) !== String(seq.sequenceID));
+          if (needsActivation && !activationRequested) return __refuse("sequence_id differs from the active sequence; pass activate:true explicitly or select the intended sequence");
+          seq = targetSequence;
           var outputPath = "${escapeForExtendScript(args.output_path)}";
           
           ${args.preset_path
@@ -1269,6 +1310,10 @@ ${sequenceRangeGuardScript(range)}
           var sizeBefore = existedBefore ? existing.length : -1;
           var modifiedBefore = existedBefore && existing.modified ? existing.modified.getTime() : null;
 
+          if (needsActivation) {
+            app.project.activeSequence = seq;
+            if (!app.project.activeSequence || String(app.project.activeSequence.sequenceID) !== String(seq.sequenceID)) return __error("Requested sequence activation could not be verified; export was not attempted", { mutationOutcome: "unknown", activationAttempted: true, exported: false });
+          }
           var exportResult = seq.exportAsMediaDirect(
             outputPath,
             presetPath,
@@ -1289,6 +1334,7 @@ ${sequenceRangeGuardScript(range)}
           }
 
           return __result({
+            sequenceId: String(seq.sequenceID), previousSequenceId: previousSequenceId, activationAttempted: needsActivation, activationVerified: !needsActivation || String(app.project.activeSequence.sequenceID) === String(seq.sequenceID),
             exported: true, verified: true, outputPath: outputPath, sizeBytes: written.length,
             replacedExistingFile: existedBefore,
             extension: presetExtension || givenExtension, presetUsed: presetPath,
@@ -1298,7 +1344,7 @@ ${sequenceRangeGuardScript(range)}
             frameDurationSeconds: Number(seq.timebase) / TICKS_PER_SECOND
           });
         `);
-        const result = await sendCommand(script, { ...bridgeOptions, timeoutMs: timeoutMinutes * 60000 });
+        const result = await recoverableExport(script, { ...bridgeOptions, timeoutMs: timeoutMinutes * 60000 }, args.output_path, args.sequence_id);
         if (!result.success) return result;
         const data = result.data as Record<string, unknown> | undefined;
         const expected = data?.expectedDurationSeconds;
@@ -1314,7 +1360,7 @@ ${sequenceRangeGuardScript(range)}
           : undefined;
         const audioFailure = args.audio_check === "expect_signal" && (audioSignal?.status === "silent" || audioSignal?.status === "no_audio_stream");
         const audioVerified = args.audio_check !== "expect_signal" || audioSignal?.status === "signal_detected";
-        const verified = durationVerified && audioVerified;
+        const verified = durationVerified && audioVerified && (!data?.settle || (data.settle as { hostResponsive?: boolean }).hostResponsive === true);
         return {
           ...result, success: expectedValid && !durationMismatch && !audioFailure,
           ...(!expectedValid ? { error: "Premiere returned an invalid expected export duration; inspect the written artifact before using it." } : durationMismatch ? { error: "Export file duration does not match the requested sequence range; inspect the written artifact before using it." } : audioFailure ? { error: "Export was written, but the expected audio signal was silent or absent; inspect the written artifact and sequence routing." } : {}),

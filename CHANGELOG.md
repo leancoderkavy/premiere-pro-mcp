@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Guard direct exports by explicit sequence ID, report bounded post-encode observations, and retain private export intent and artifact recovery evidence after lost replies.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
