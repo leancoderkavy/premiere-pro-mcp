@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `preview_tighten_pause` and `tighten_pause` cut a pause out of the middle of a clip on picture, original sound and a separately recorded or cleaned audio file at the same frames. Later clips and transitions stay where they are; the removed time becomes a reported gap at the end of the clip. Cut pieces of a linked pair are relinked and read back. `method: "ripple"` hands the range to `ripple_remove_timeline_ranges` with its own checks.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

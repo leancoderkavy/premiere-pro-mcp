@@ -2,7 +2,7 @@
   "name": "premiere-pro-mcp",
   "mcpName": "io.github.leancoderkavy/premiere-pro",
   "version": "1.33.0",
-  "description": "MCP server for Adobe Premiere Pro with 453 core AI video editing tools, a guarded After Effects MOGRT studio, and a capability-aware UXP bridge for supported Premiere workflows.",
+  "description": "MCP server for Adobe Premiere Pro with 455 core AI video editing tools, a guarded After Effects MOGRT studio, and a capability-aware UXP bridge for supported Premiere workflows.",
   "main": "dist/index.js",
   "types": "./dist/index.d.ts",
   "type": "module",
@@ -84,7 +84,8 @@
     "docs/filmcraft-improvements.md",
     "docs/filmcraft-improvements.json",
     "docs/temporal-render-fixtures.md",
-    "docs/temporal-render-fixtures.matrix.json"
+    "docs/temporal-render-fixtures.matrix.json",
+    "docs/tighten-pause.md"
   ],
   "scripts": {
     "build": "node scripts/generate-adobe-api-inventory.mjs --check && node scripts/generate-uxp-js-api-inventory.mjs --check && tsc && node scripts/copy-adobe-uxp-coverage.mjs",
