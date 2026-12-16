@@ -66,8 +66,7 @@ const MARKER_UNDO_RECEIPT = `
               payload.undoWarning = "Premiere did not record this marker write in its undo stack. Undo would reverse an earlier action, not this marker.";
             } else {
               payload.undoTracked = true;
-              payload.undoSteps = after - before;
-              payload.undoStackIndex = after;
+              __undoEvidence(payload, before, after);
             }
             return payload;
           }

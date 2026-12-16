@@ -84,7 +84,7 @@ describe("add_marker and update_marker read the marker back", () => {
   it("reports a marker write when Premiere records an undo step", async () => {
     host({ undoIndex: 52, advanceOnCreate: true });
     await expect(tools.add_marker.handler({ time_seconds: 2 })).resolves.toMatchObject({
-      success: true, data: { undoTracked: true, undoSteps: 1, undoStackIndex: 53 },
+      success: true, data: { undoTracked: true, undoSteps: null, undoIndexDelta: 1, undoStackIndex: 53 },
     });
   });
 

@@ -45,23 +45,17 @@ function requiredItemId(value: unknown): string {
   return value.trim();
 }
 
-function captionReversal(data: Record<string, unknown>) {
-  const steps = typeof data.undoSteps === "number" && Number.isSafeInteger(data.undoSteps) && data.undoSteps >= 0 ? data.undoSteps : null;
-  const index = typeof data.undoStackIndex === "number" && Number.isSafeInteger(data.undoStackIndex) && data.undoStackIndex >= 0 ? data.undoStackIndex : null;
-  const uncertain = data.recoveryRequired === true || data.stateUnknown === true || data.outcome === "unknown" || data.outcome === "unknown_outcome" || data.outcome === "not_applied" || data.mutationOutcome === "unknown" || data.mutationOutcome === "unknown_outcome" || data.mutationOutcome === "not_applied";
-  const canUndo = !uncertain && steps !== null && steps > 0 && steps <= 100 && index !== null && index >= steps;
+function captionReversal() {
   return {
-    undoSteps: steps,
+    undoSteps: null,
+    multipleUndo: null,
     exportWarning: "Caption tracks render in export_sequence by default. CEP cannot remove or hide them; deleting the source caption item does not remove its track.",
     reversal: {
       cepRemovalAvailable: false,
       undo: {
-        tool: "multiple_undo", available: canUndo,
-        arguments: canUndo ? { count: steps, expected_undo_stack_index: index } : null,
-        evidence: "Experimental QE project-wide undo-stack delta only; matching stack position does not prove action identity or caption removal.",
-        instruction: canUndo
-          ? "If reversing this call, inspect its result and use these exact undo arguments immediately, before other edits. Verify the caption track afterwards."
-          : "No usable guarded undo count is available. Do not guess an undo count: it may reverse earlier edits. Inspect the track and use Premiere's UI or the guarded UXP mute route.",
+        tool: "multiple_undo", available: false, arguments: null,
+        evidence: "QE index movement can include discarded redo history and does not prove action identity or caption removal.",
+        instruction: "Do not guess an undo count. Inspect the track and use Premiere's UI or the guarded UXP mute route.",
       },
       hide: {
         tool: "manage_track_state_uxp", requires: "A connected UXP panel and supported caption-track mute capability.",
@@ -201,7 +195,7 @@ export async function createCaptionTrackOnHost(bridgeOptions: BridgeOptions, ite
   if (!response.data || typeof response.data !== "object" || Array.isArray(response.data)) return response;
   const data = response.data as Record<string, unknown>;
   if (!Object.prototype.hasOwnProperty.call(data, "beforeTrackCount")) return withStylingNotes(response);
-  return withStylingNotes({ ...response, data: { ...data, ...captionReversal(data) } });
+  return withStylingNotes({ ...response, data: { ...data, ...captionReversal() } });
 }
 
 /**
@@ -345,7 +339,7 @@ export function getCaptionTools(bridgeOptions: BridgeOptions) {
   return {
     create_caption_track: {
       description:
-        "Import an already reviewed caption artifact into the active sequence, create a local lecture-caption timing and review workflow plan, or (action import_plan) plan captions from a transcript or saved plan at the sequence's own frame rate, write an SRT inside approved_workspace_path (never overwriting), import it and create the native caption track, each host step in its own CEP call. import_plan clamps every caption to the sequence end (minus start_seconds): an out-time past it is shortened and a caption that would start at or after it is dropped, listed in plan.sequence_end_changes. It reports the plan summary, SRT cue-count readback, the imported item and the track-count receipt (verified or committed_unverified); speaker colours cannot be applied to a native caption track (use speaker_style label or hyphen, or add_caption_graphics), and a re-run creates another caption track. Import rejects unsupported formats before host dispatch and reports structural success only when valid count readback shows exactly one new caption track. Unreadable or unexpected results preserve committed_unverified diagnostics; inspect before retrying. Captions import with Premiere's default style; styling, per-word colour, and Upgrade Caption to Graphic stay manual (get_caption_style_guidance). The planning action never contacts Premiere or changes an artifact. Caption tracks render in export_sequence by default; CEP cannot remove or hide them. Import results include observed undoSteps (null when unavailable) and reversal guidance for guarded experimental QE multiple_undo or caption mute through a capable UXP panel.",
+        "Import an already reviewed caption artifact into the active sequence, create a local lecture-caption timing and review workflow plan, or (action import_plan) plan captions from a transcript or saved plan at the sequence's own frame rate, write an SRT inside approved_workspace_path (never overwriting), import it and create the native caption track, each host step in its own CEP call. import_plan clamps every caption to the sequence end (minus start_seconds): an out-time past it is shortened and a caption that would start at or after it is dropped, listed in plan.sequence_end_changes. It reports the plan summary, SRT cue-count readback, the imported item and the track-count receipt (verified or committed_unverified); speaker colours cannot be applied to a native caption track (use speaker_style label or hyphen, or add_caption_graphics), and a re-run creates another caption track. Import rejects unsupported formats before host dispatch and reports structural success only when valid count readback shows exactly one new caption track. Unreadable or unexpected results preserve committed_unverified diagnostics; inspect before retrying. Captions import with Premiere's default style; styling, per-word colour, and Upgrade Caption to Graphic stay manual (get_caption_style_guidance). The planning action never contacts Premiere or changes an artifact. Caption tracks render in export_sequence by default; CEP cannot remove or hide them. Import results withhold undoSteps because QE index movement can include discarded redo history. Inspect the track or use caption mute through a capable UXP panel.",
       parameters: {
         type: "object" as const,
         additionalProperties: false,

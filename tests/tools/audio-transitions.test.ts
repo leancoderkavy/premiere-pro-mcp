@@ -148,7 +148,7 @@ describe("native QE audio transitions", () => {
   it("preserves an unknown outcome when undo moves without a transition delta", async () => {
     const state = mockHost({ ignoreWrite: true });
     const result = await runWithUndoTracking(true, () => tools.add_audio_transition.handler({ track_index: 0, cut_point_seconds: 2 }));
-    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "unknown", undoSteps: 1, transitionsAdded: 0 } });
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "unknown", undoSteps: null, undoIndexDelta: 1, transitionsAdded: 0 } });
     expect(result.error).toMatch(/project may have changed/);
     expect(state.writes).toBe(1);
   });

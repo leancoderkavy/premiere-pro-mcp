@@ -2674,14 +2674,19 @@ function __markerUndoBarrier(direction, count, index, acknowledged) {
 }
 
 // EXPERIMENTAL (undocumented QE DOM). Step Premiere's project undo stack with
-// QE and check every step against qe.project.undoStackIndex(), which moved by
-// exactly one per undone or redone action in live 25.2 testing. The check is
-// about the stack position only; nothing reads the timeline back.
-// status: "stack_verified" (every step moved the index by one), "did_not_move"
-// (nothing left to undo/redo), "moved_unexpectedly" (the index moved by a
-// different amount or the wrong way), "index_unreadable" (a step ran but the
-// index could not be read), or "rejected" (Premiere threw). The last three may
-// have changed the project and must not be treated as "nothing happened".
+// QE and check every step against qe.project.undoStackIndex(). The index is an
+// action counter, not a position: an edit made after undos is numbered above
+// the discarded redo entries, so undoing it later skips that gap in one step
+// (live 26.5.2: 15 -> 14 -> 8 for one two-entry edit). Each undo()/redo() call
+// is still one action. The check is about the stack position only; nothing
+// reads the timeline back.
+// status: "stack_verified" (every step moved the index the requested way),
+// "did_not_move" (nothing left to undo/redo), "moved_unexpectedly" (a step
+// moved the index the wrong way), "marker_boundary" (a marker write sits
+// beyond a gap; the steps before it ran), "index_unreadable" (a step ran but
+// the index could not be read), or "rejected" (Premiere threw). The last
+// four may have changed the project and must not be treated as "nothing
+// happened".
 function __qeUndoSteps(direction, count, acknowledgeMarkers) {
   app.enableQE();
   var stack = null;
@@ -2695,7 +2700,7 @@ function __qeUndoSteps(direction, count, acknowledgeMarkers) {
   var markerBarrier = __markerUndoBarrier(direction, count, start, acknowledgeMarkers === true);
   if (!markerBarrier.ok) return { ok: false, status: "marker_boundary", error: markerBarrier.error, done: 0, startIndex: start, index: start };
   var step = direction === "undo" ? -1 : 1;
-  var done = 0;
+  var done = 0, gapSteps = 0;
   var index = start;
   for (var i = 0; i < count; i++) {
     try {
@@ -2721,12 +2726,24 @@ function __qeUndoSteps(direction, count, acknowledgeMarkers) {
         error: direction + " step " + (i + 1) + " ran, but Premiere's undo-stack index could not be read afterwards, so it is not known what changed. Do not retry; inspect the project." };
     }
     if (next === index) break;
-    if (next !== index + step) {
-      return { ok: false, status: "moved_unexpectedly", done: done, startIndex: start, index: next,
-        error: direction + " step " + (i + 1) + " moved Premiere's undo stack from " + index + " to " + next + " instead of " + (index + step) + ", so more or other actions than requested may have been " + direction + "ne. Do not retry; inspect the project." };
+    if ((next - index) * step < 0) {
+      return { ok: false, status: "moved_unexpectedly", done: done, startIndex: start, index: next, gapSteps: gapSteps,
+        error: direction + " step " + (i + 1) + " ran but moved Premiere's undo stack the wrong way, from " + index + " to " + next + ", so other actions than requested may have changed. Do not retry; inspect the project." };
     }
+    var crossedGap = next !== index + step;
     index = next;
     done++;
+    if (crossedGap) {
+      gapSteps++;
+      // The marker barrier above assumed one index per step. Re-check what the
+      // remaining steps can reach from the new position before taking them.
+      if (done < count) {
+        var gapBarrier = __markerUndoBarrier(direction, count - done, index, acknowledgeMarkers === true);
+        if (!gapBarrier.ok) return { ok: false, status: "marker_boundary", done: done, startIndex: start, index: index, gapSteps: gapSteps,
+          error: direction + " step " + done + " crossed redo history an earlier edit discarded, and " + gapBarrier.error.charAt(0).toLowerCase() + gapBarrier.error.slice(1).replace(/No (undo|redo) was attempted/, "No further $1 was attempted") };
+        if (gapBarrier.warning && !markerBarrier.warning) markerBarrier.warning = gapBarrier.warning;
+      }
+    }
   }
   if (done < count) {
     return {
@@ -2735,10 +2752,10 @@ function __qeUndoSteps(direction, count, acknowledgeMarkers) {
       error: done === 0
         ? "Nothing to " + direction + ": Premiere's undo stack did not move."
         : "Only " + done + " of " + count + " " + direction + " steps were available; the undo stack stopped moving.",
-      done: done, startIndex: start, index: index
+      done: done, startIndex: start, index: index, gapSteps: gapSteps
     };
   }
-  return { ok: true, status: "stack_verified", markerWarning: markerBarrier.warning || null, done: done, startIndex: start, index: index };
+  return { ok: true, status: "stack_verified", markerWarning: markerBarrier.warning || null, done: done, startIndex: start, index: index, gapSteps: gapSteps };
 }
 
 // Result of an undo/redo tool from a __qeUndoSteps outcome. An unexpected or
@@ -2748,6 +2765,7 @@ function __undoStepsResult(outcome, doneKey) {
   var summary = { undoStackIndexBefore: outcome.startIndex, undoStackIndexAfter: outcome.index, stackStatus: outcome.status,
     scope: "Premiere's undo history is project-wide: this steps the most recent project actions, whichever sequence they touched." };
   summary[doneKey] = outcome.done;
+  if (outcome.gapSteps) summary.gapSteps = outcome.gapSteps;
   if (outcome.markerWarning) { summary.markerUndoWarning = outcome.markerWarning; summary.untrackedMarkersAcknowledged = true; }
   // Anything that may have moved the stack, including a run that stopped part
   // way after undoing some steps, is committed_unverified with a do-not-retry
@@ -2760,7 +2778,8 @@ function __undoStepsResult(outcome, doneKey) {
   }
   if (!outcome.ok) return __jsonStringify({ success: false, error: outcome.error, data: summary });
   summary.stackVerified = true;
-  summary.verification = "undo-stack position only: each step moved qe.project.undoStackIndex() by one; the timeline is not read back";
+  summary.verification = "undo-stack position only: each step moved qe.project.undoStackIndex() the requested way" +
+    (outcome.gapSteps ? " (" + outcome.gapSteps + " by more than one, across redo history an earlier edit discarded)" : " by one") + "; the timeline is not read back";
   return __result(summary);
 }
 
@@ -3686,6 +3705,16 @@ function __captureRestorationReceipt(data) {
   data.verified = false;
   return data;
 }
+// A new write can also discard redo history created outside this session.
+function __undoEvidence(data, before, after) {
+  data.undoSteps = null;
+  data.multipleUndo = null;
+  data.undoStackIndex = after;
+  data.undoIndexDelta = before !== null && after !== null ? after - before : null;
+  data.undoStepsNote = "The QE index can include discarded redo history. Its movement cannot establish an undo count. Inspect the project before undoing.";
+  return data;
+}
+
 function __readUndoIndex() {
   try {
     app.enableQE();
@@ -3713,8 +3742,7 @@ function __result(data) {
   if (__undoStart !== null && data && typeof data === "object" && !(data instanceof Array)) {
     var undoNow = __readUndoIndex();
     if (undoNow !== null && undoNow > __undoStart) {
-      data.undoSteps = undoNow - __undoStart;
-      data.undoStackIndex = undoNow;
+      __undoEvidence(data, __undoStart, undoNow);
     }
   }
   return __jsonStringify({ success: true, data: data });
@@ -3748,14 +3776,12 @@ function __error(msg, extraData) {
   if (__undoStart !== null) {
     var undoNow = __readUndoIndex();
     if (undoNow !== null && undoNow > __undoStart) {
-      var recorded = undoNow - __undoStart;
       if (!data) data = {};
-      data.undoSteps = recorded;
-      data.undoStackIndex = undoNow;
+      __undoEvidence(data, __undoStart, undoNow);
       // An undo entry proves a project write happened, not that the timeline
       // changed. Preserve false only for a tool's successful sequence snapshot.
       if (!timelineSnapshotVerified) data.timelineChanged = true;
-      message += " Premiere recorded " + recorded + " undo entr" + (recorded === 1 ? "y" : "ies") + " during this command" + (timelineSnapshotVerified ? ", but the active-sequence snapshot was unchanged." : ", so the project may have changed.");
+      message += " The undo index advanced. " + data.undoStepsNote + (timelineSnapshotVerified ? " The active-sequence snapshot was unchanged." : " The project may have changed.");
     }
   }
   return data ? __jsonStringify({ success: false, error: message, data: data }) : __jsonStringify({ success: false, error: message });

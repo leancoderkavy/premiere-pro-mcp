@@ -38,7 +38,7 @@ describe("__refuse", () => {
     expect(result.data.mutationOutcome).toBeUndefined();
     expect(result.data.refusedBeforeChange).toBeUndefined();
     expect(result.data.timelineChanged).toBe(true);
-    expect(result.error).toContain("recorded 1 undo entry");
+    expect(result.error).toContain("undo index advanced");
   });
 
   it("preserves an unchanged timeline only with an explicit snapshot receipt", () => {
@@ -47,7 +47,7 @@ describe("__refuse", () => {
     const generic = run(runWithUndoTracking(true, () => buildScript(`qe.project.undoStackIndex = function () { return 5; }; return __error("Generic", { timelineChanged: false });`)));
     expect(generic.data.timelineChanged).toBe(true);
     const snapshot = run(runWithUndoTracking(true, () => buildScript(`qe.project.undoStackIndex = function () { return 6; }; return __error("Snapshot", { timelineChanged: false, timelineSnapshotVerified: true });`)));
-    expect(snapshot.data).toMatchObject({ timelineChanged: false, undoSteps: 1 });
+    expect(snapshot.data).toMatchObject({ timelineChanged: false, undoSteps: null, undoIndexDelta: 1 });
     expect(snapshot.data.timelineSnapshotVerified).toBeUndefined();
     expect(snapshot.error).toContain("active-sequence snapshot was unchanged");
   });
