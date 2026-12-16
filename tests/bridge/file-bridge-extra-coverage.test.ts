@@ -21,6 +21,7 @@ import { cleanupTempDir, sendCommand } from "../../src/bridge/file-bridge.js";
 vi.mock("../../src/bridge/host-lease.js", () => ({
   withHostLease: async (_directory: string, _timeout: number, work: () => Promise<unknown>) => work(),
   ownsHostLease: () => false,
+  hostLeaseMayBeHeld: () => false,
   inspectHostRecovery: () => ({ version: 1, recoveryRequired: false, recoveryRevision: null }),
   markHostRecovery: vi.fn(),
   HostLeaseError: class extends Error {},
@@ -227,6 +228,8 @@ describe("file bridge fallback and cleanup branches", () => {
     fs.readdir.mockReturnValue([
       "busy_1.json", "cmd_1.jsx", "res_1.json", "helpers.jsx",
     ] as ReturnType<typeof readdirSync>);
+    // A leftover marker: one the panel is still refreshing is kept.
+    fs.stat.mockReturnValue({ mtimeMs: Date.now() - 60_000 } as ReturnType<typeof statSync>);
     expect(() => cleanupTempDir({ tempDir: "/tmp/cleanup-bridge" })).not.toThrow();
     expect(fs.unlink).toHaveBeenCalledWith(expect.stringContaining("busy_1.json"));
   });

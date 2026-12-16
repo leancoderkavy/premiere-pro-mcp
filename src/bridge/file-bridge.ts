@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { getHelpersSource, helpersFileName, buildBootstrap } from "./script-builder.js";
 import { validateBridgeScriptSize } from "./script-size.js";
-import { withHostLease, ownsHostLease, inspectHostRecovery, markHostRecovery, HostLeaseError } from "./host-lease.js";
+import { hostLeaseMayBeHeld, withHostLease, ownsHostLease, inspectHostRecovery, markHostRecovery, HostLeaseError } from "./host-lease.js";
 import { undoTrackingEnabled } from "./undo-tracking.js";
 import { assertInvocationNotCancelled, currentInvocation, markHostDispatch, measureStage, measureStageSync, reportHostHeartbeat, startStage } from "../workflows/invocation-context.js";
 import { AsyncResource } from "node:async_hooks";
@@ -1386,8 +1386,18 @@ function safeUnlink(path: string): void {
   }
 }
 
+function busyMarkerIsFresh(path: string): boolean {
+  try { return Date.now() - statSync(path).mtimeMs < STUCK_BUSY_MS; }
+  catch { return false; }
+}
+
 /**
- * Clean up any stale command/response files from the temp directory.
+ * Clean up command, response and busy files left behind by earlier sessions.
+ *
+ * Every MCP process for this user shares the directory, so another session's
+ * command may be in flight. Commands are sent only while holding the host lease.
+ * List the files first and check the lease second: if no live process holds it
+ * after the listing, every listed file belongs to a command that has ended.
  */
 export function cleanupTempDir(options?: BridgeOptions): void {
   const tempDir = getTempDir(options);
@@ -1398,11 +1408,14 @@ export function cleanupTempDir(options?: BridgeOptions): void {
   ensurePrivateBridgeDirectory(tempDir);
 
   try {
-    const files = readdirSync(tempDir);
+    const files = readdirSync(tempDir).filter((file) => /^(?:cmd|res|busy)_/.test(file));
+    if (files.length === 0 || hostLeaseMayBeHeld(tempDir)) return;
     for (const file of files) {
-      if (file.startsWith("cmd_") || file.startsWith("res_") || file.startsWith("busy_")) {
-        safeUnlink(join(tempDir, file));
-      }
+      // The panel refreshes its busy marker while Premiere is still running a
+      // command, even after the session that sent it timed out or closed. Keep a
+      // fresh marker so get_bridge_telemetry does not report a blocked host as idle.
+      if (file.startsWith("busy_") && busyMarkerIsFresh(join(tempDir, file))) continue;
+      safeUnlink(join(tempDir, file));
     }
   } catch {
     // Ignore cleanup errors

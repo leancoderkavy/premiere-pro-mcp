@@ -40,6 +40,27 @@ export function ownsHostLease(directory: string): boolean { return leases.getSto
 function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
+/**
+ * Whether a live process may own Premiere execution right now. Read-only: it never takes,
+ * reaps or repairs the lease. A record that cannot be read counts as held, so callers that
+ * delete files fail safe.
+ */
+export function hostLeaseMayBeHeld(directory: string): boolean {
+  const lock = join(directory, LOCK_DIRECTORY);
+  const exists = () => {
+    try { lstatSync(lock); return true; }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  };
+  if (!exists()) return false;
+  try {
+    const { pid } = JSON.parse(privateRead(join(lock, "owner.json")));
+    return !Number.isInteger(pid) || pid <= 0 || processAlive(pid);
+  } catch {
+    // The owner may be between creating the lock and writing its record, or may
+    // have just released it. Only a lock that is gone proves there is no owner.
+    return exists();
+  }
+}
 /** Coordinates cooperating MCP processes only; Premiere UI and other extensions are outside this lease. */
 export async function withHostLease<T>(directory: string, timeoutMs: number, work: () => Promise<T>): Promise<T> {
   if (ownsHostLease(directory)) return work();
