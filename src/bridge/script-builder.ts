@@ -3934,3 +3934,39 @@ export function escapeForExtendScript(value: string): string {
  * @deprecated Use buildScript() directly. This is an alias kept for backward compatibility.
  */
 export const buildToolScript = buildScript;
+
+// Read the index around each individual write. Cloning or other edits may
+// advance it even when setting disabled records no undo step.
+export const disabledReceiptScript = `
+  var disabledReversals = [], disabledUnknown = false;
+  function readDisabledState(clip) {
+    var value = clip.disabled;
+    if (value !== true && value !== false && value !== 0 && value !== 1) throw new Error("Unreadable enabled state");
+    return !!value;
+  }
+  function writeDisabledState(clip, desired, audio) {
+    var previous = readDisabledState(clip), id = clip.nodeId;
+    if (previous === desired) return;
+    if (typeof id !== "string" || !id.length) throw new Error("Missing clip identity");
+    var before = typeof __readUndoIndex === "function" ? __readUndoIndex() : null;
+    var writeError = null;
+    try { clip.disabled = desired; } catch (err) { writeError = err; }
+    var after = typeof __readUndoIndex === "function" ? __readUndoIndex() : null;
+    if (readDisabledState(clip) !== desired) throw new Error("Premiere did not persist the requested clip enabled state.");
+    if (before === null || after === null || after < before) disabledUnknown = true;
+    else if (before === after) {
+      var reversal = { thenCall: { tool: "enable_disable_clip", arguments: { node_id: id, enabled: !previous } } };
+      if (audio) reversal.originalAudioMuted = previous;
+      disabledReversals.push(reversal);
+    }
+    if (writeError) throw writeError;
+  }
+  function disabledReceipt(data) {
+    if (disabledReversals.length) {
+      data.undoLeaves = disabledReversals.length === 1 ? disabledReversals[0] : disabledReversals;
+      data.undoWarning = "Premiere recorded no undo step for the listed enabled-state changes. Undo can reverse an earlier edit. Inspect the same sequence and use each thenCall to restore those clips.";
+    }
+    if (disabledUnknown) data.undoWarning = (data.undoWarning || "") + " Undo tracking was unavailable for some writes. Inspect each clip manually.";
+    return data;
+  }
+`;

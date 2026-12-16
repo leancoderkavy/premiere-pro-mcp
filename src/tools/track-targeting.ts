@@ -1,6 +1,7 @@
 import { pointUnitsError } from "./point-units.js";
 import { setProjectItemStartTime } from "./project-item-start-time.js";
 import {
+  disabledReceiptScript,
   buildToolScript,
   escapeForExtendScript,
 } from "../bridge/script-builder.js";
@@ -1607,7 +1608,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
     batch_enable_disable: {
       description:
-        "Enable or disable multiple clips at once (selected, track, or all).",
+        "Enable or disable multiple clips at once (selected, track, or all). Premiere may record no undo step. Inspect undoLeaves and use each thenCall on the same sequence to restore affected clips.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1638,22 +1639,27 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         track_type?: string;
         track_index?: number;
       }) => {
+        if (!["all", "selected", "track"].includes(args.target) || typeof args.enabled !== "boolean" ||
+            (args.track_index !== undefined && (!Number.isSafeInteger(args.track_index) || args.track_index < 0))) {
+          return { success: false, error: "Invalid target, enabled state or track index", data: { mutationOutcome: "not_applied" } };
+        }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
           if (!seq) return __refuse("No active sequence");
 
+          ${disabledReceiptScript}
           var count = 0;
           var disabled = ${!args.enabled};
           var candidates = 0;
           var failures = [];
 
-          function setOnTrack(track) {
+          function setOnTrack(track, audio) {
             for (var c = 0; c < track.clips.numItems; c++) {
               try {
-                if ("${args.target}" === "selected" && !track.clips[c].isSelected()) continue;
+                if ("${escapeForExtendScript(args.target)}" === "selected" && !track.clips[c].isSelected()) continue;
                 candidates++;
-                track.clips[c].disabled = disabled;
-                if (Boolean(track.clips[c].disabled) !== disabled) {
+                writeDisabledState(track.clips[c], disabled, audio);
+                if (readDisabledState(track.clips[c]) !== disabled) {
                   failures.push(track.clips[c].name || ("clip #" + c));
                   continue;
                 }
@@ -1662,18 +1668,18 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             }
           }
 
-          if ("${args.target}" === "track") {
+          if ("${escapeForExtendScript(args.target)}" === "track") {
             var tracks = ${(args.track_type || "video") === "video" ? "seq.videoTracks" : "seq.audioTracks"};
             if (${args.track_index ?? 0} >= tracks.numTracks) return __error("Track index out of range");
-            setOnTrack(tracks[${args.track_index ?? 0}]);
+            setOnTrack(tracks[${args.track_index ?? 0}], ${args.track_type === "audio"});
           } else {
-            for (var t = 0; t < seq.videoTracks.numTracks; t++) setOnTrack(seq.videoTracks[t]);
-            for (var t = 0; t < seq.audioTracks.numTracks; t++) setOnTrack(seq.audioTracks[t]);
+            for (var t = 0; t < seq.videoTracks.numTracks; t++) setOnTrack(seq.videoTracks[t], false);
+            for (var t = 0; t < seq.audioTracks.numTracks; t++) setOnTrack(seq.audioTracks[t], true);
           }
 
-          if (candidates === 0) return __error("No clips matched target '${args.target}'. Select clips first or choose target 'track' or 'all'.");
-          if (failures.length) return __error("Premiere did not apply the requested enabled state to " + failures.length + " clip(s): " + failures.join("; "));
-          return __result({ affected: count, enabled: ${args.enabled}, verified: true });
+          if (candidates === 0) return __error("No clips matched target '${escapeForExtendScript(args.target)}'. Select clips first or choose target 'track' or 'all'.");
+          if (failures.length) return __error("Premiere did not apply the requested enabled state to " + failures.length + " clip(s): " + failures.join("; "), disabledReceipt({ outcome: "committed_unverified", verified: false, affected: count }));
+          return __result(disabledReceipt({ affected: count, enabled: ${args.enabled}, verified: true }));
         `);
         return sendCommand(script, bridgeOptions);
       },

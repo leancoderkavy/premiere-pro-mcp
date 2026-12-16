@@ -604,9 +604,10 @@ describe("Tool Handler Behavior", () => {
       const tools = getTimelineTools(bridgeOptions);
       await (tools.enable_disable_clip.handler as any)({ node_id: "clip-1", enabled: false });
       const script = mockedSendCommand.mock.calls[0][0];
-      expect(script).toContain("result.clip.disabled = wantDisabled");
+      expect(script).toContain("clip.disabled = desired");
+      expect(script).toContain('writeDisabledState(result.clip, wantDisabled, result.trackType === "audio")');
       expect(script).toContain('var verified = __findClip("clip-1")');
-      expect(script).toContain("!!verified.clip.disabled !== wantDisabled");
+      expect(script).toContain("readDisabledState(verified.clip) !== wantDisabled");
       expect(script).not.toContain("setDisabled(");
     });
 

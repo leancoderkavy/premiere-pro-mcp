@@ -56,6 +56,8 @@ export function buildPremiereInstructions(registeredTools: ReadonlySet<string>):
     "For long renders (full episodes, anything likely to exceed about a minute), start an asynchronous Adobe Media Encoder job instead of a blocking export_sequence call, then poll get_export_job_status every 15-30 s. Only completed with verified true combines an AME completion event, a stable non-empty file, and an ffprobe duration match; a stable file without a completion event stays unverified. unknown (including server_restarted) is not success. The start call can launch every ready AME queue job unless start_batch is false.");
   route(["plan_reaction_captions", "plan_short_subscribe_cta", "plan_short_export_folder"],
     "For reaction Shorts, plan stacked speaker-colored captions without guessing unknown colors, place a subscribe overlay about two-thirds through, and export into a series-named folder created if missing. Caption-track import cannot encode speaker colors; apply reviewed graphics or a MOGRT, and keep Cafe styling off Watch Club kits.");
+  route(["enable_disable_clip"],
+    "Premiere can leave disabled clips muted after Undo. Inspect undoLeaves for enable_disable_clip, batch_enable_disable and stacked camera edits. On the same sequence (the clone for camera edits), inspect the affected IDs and use the supplied thenCall for each change you want to reverse.");
   route(["create_caption_track"],
     "Caption tracks render in export_sequence by default. Import results include observed undoSteps and reversal guidance; a missing count is not permission to guess an undo count. CEP cannot remove or hide a caption track.");
   route(["create_caption_track", "multiple_undo"],
