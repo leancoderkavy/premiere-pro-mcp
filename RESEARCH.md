@@ -617,3 +617,8 @@ is invoked.
 ## Track transition removal and structural edit boundaries
 
 The recorded Premiere26.5.2 editing finding identifies TrackTransition.remove(false, false) as the working CEP removal shape; calling remove() without its two arguments throws. The removal tool uses that existing DOM surface without a QE fallback and checks the entire surviving span list. This is local fake-host coverage, pending native verification. Structural edits conservatively refuse transitions occupying an edited clip span or the participating ripple suffix, since no documented transition-follow-edge contract is established here. Stored span readback does not prove rendered appearance.
+
+
+## Replacement audio
+
+The preview reads original source timing and bounded local mono 16 kHz audio through the existing PATH FFmpeg/FFprobe convention. Envelope correlation requires a distinct peak and raw PCM confirmation; ambiguous signals refuse. Explicit offsets remain caller evidence. Placement uses documented audio Track.overwriteClip with the existing metadata-aware mark restoration helper. Volume Level uses the existing established dB conversion, never a limiter curve. File-range EBU R128 measurements exclude source/clip effects and the rendered track/master mix. Native sync and reversal remain pending.
