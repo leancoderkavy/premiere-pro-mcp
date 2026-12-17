@@ -266,6 +266,29 @@ describe("clip specs", () => {
     plan.captions[0] = { ...c, highlight: c.highlight!.map((h, i) => (i === 2 ? c.highlight![1] : h)) };
     const built = buildGraphicsClips(plan, frame, opts({ word_mode: "single", min_word_frames: 1 }), 60);
     expect(built.warnings.join(" ")).toContain("too short to hold a frame");
+    expect(built.clips.filter(clip => clip.caption_n === c.n).map(clip => clip.lines.join(" ")).join(" ")).toBe(c.words.map(w => w.text).join(" "));
+    expect(built.word_merges).toContainEqual(expect.objectContaining({ n: c.n, words: [c.words[1].text, c.words[2].text] }));
+  });
+
+  it.each(["single", "accumulate"] as const)("keeps every word with the default min_word_frames when two words share a frame (%s)", (mode) => {
+    const plan = planOf(THREE);
+    const c = plan.captions[0];
+    plan.captions[0] = { ...c, highlight: c.highlight!.map((h, i) => (i === 2 ? c.highlight![1] : h)) };
+    const built = buildGraphicsClips(plan, frame, opts({ word_mode: mode }), 60);
+    const clips = built.clips.filter(clip => clip.caption_n === c.n);
+    const shown = mode === "single" ? clips.map(clip => clip.lines.join(" ")).join(" ") : clips.at(-1)!.lines.join(" ");
+    expect(shown.split(/\s+/)).toEqual(c.words.map(w => w.text));
+  });
+
+  it("keeps Cyrillic text when the last word rounds to the caption end", () => {
+    const plan = planOf(THREE);
+    const c = plan.captions[0];
+    const words = c.words.map((w, i) => ({ ...w, text: i === c.words.length - 1 ? "ПРИВЕТ" : w.text }));
+    plan.captions[0] = { ...c, words, highlight: c.highlight!.map((h,i) => i === words.length - 1 ? c.end : h) };
+    const built = buildGraphicsClips(plan, frame, opts({ word_mode: "single", min_word_frames: 1 }), 60);
+    const clips = built.clips.filter(clip => clip.caption_n === c.n);
+    expect(clips.at(-1)?.lines.join(" ")).toContain("ПРИВЕТ");
+    expect(clips.at(-1)?.end).toBe(c.end);
   });
 
   it("estimates the fit: rebreak narrows a wide caption, shrink scales it, none only reports", () => {

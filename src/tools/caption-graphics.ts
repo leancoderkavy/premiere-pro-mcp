@@ -280,7 +280,7 @@ interface Piece {
 /** One piece per caption (word_mode off), per word (single) or per growing text (accumulate). */
 function piecesOf(plan: CaptionPlan, fps: number, mode: WordMode, minFrames: number, finalLines: (c: PlanCaption) => string[], warnings: string[], merges: WordMergeEntry[]): Piece[] {
   const pieces: Piece[] = [];
-  let lostWords = 0;
+  let sharedWords = 0;
   let shortCaptions = 0;
   let unaligned = 0;
   for (const caption of plan.captions) {
@@ -307,14 +307,19 @@ function piecesOf(plan: CaptionPlan, fps: number, mode: WordMode, minFrames: num
       const t = caption.highlight?.[k] ?? words[k].start;
       const f = Math.round(t * fps);
       if (f >= endFrame || f <= kept[kept.length - 1].f) {
-        if (mode === "single") lostWords++;
+        if (mode === "single") sharedWords++;
         continue;
       }
       kept.push({ w: k, f });
     }
     // A clip of a few frames shows nothing readable, and a template's in and out animation can
     // leave it blank: a short word joins the next word's clip (the last one joins the previous).
-    const groups = kept.map((entry) => ({ ws: [entry.w], f: entry.f }));
+    // A rounded boundary may coincide with its neighbour or the caption end.
+    // Keep its text in the preceding interval instead of losing the word.
+    const groups = kept.map((entry, i) => {
+      const stop = kept[i + 1]?.w ?? words.length;
+      return { ws: Array.from({ length: stop - entry.w }, (_, j) => entry.w + j), f: entry.f };
+    });
     for (let j = 0; j < groups.length && groups.length > 1; ) {
       const end = j + 1 < groups.length ? groups[j + 1].f : endFrame;
       if (end - groups[j].f >= minFrames) {
@@ -345,7 +350,7 @@ function piecesOf(plan: CaptionPlan, fps: number, mode: WordMode, minFrames: num
   }
   if (merges.length) warnings.push(`word_mode ${mode}: ${merges.length} clip(s) show two or more words because a word alone would last under ${minFrames} frames (min_word_frames); see word_merges.`);
   if (shortCaptions) warnings.push(`word_mode ${mode}: ${shortCaptions} caption(s) last under ${minFrames} frames as a whole and may show no readable text, especially with a template that animates in or out.`);
-  if (lostWords) warnings.push(`word_mode single: ${lostWords} word(s) were too short to hold a frame and were not shown as their own clip.`);
+  if (sharedWords) warnings.push(`word_mode single: ${sharedWords} word(s) were too short to hold a frame and share the preceding clip.`);
   if (unaligned) warnings.push(`word_mode accumulate: ${unaligned} caption(s) had words that did not line up with their text and are shown as one clip each.`);
   return pieces;
 }
@@ -929,7 +934,7 @@ export function getCaptionGraphicsTools(bridgeOptions: BridgeOptions) {
           },
           color_field: { type: "string", minLength: 1, maxLength: 200, description: "Display name of the template's colour control, set to the speaker colour (speaker_style color) with setColorValue and read back. Without it, speaker colours are not applied (a warning says so; use speaker_style label or hyphen)." },
           name_prefix: { type: "string", minLength: 1, maxLength: 40, description: "Clip names are '<name_prefix> 001', '<name_prefix> 002', ... Default 'Caption'. Earlier clips with exactly this name pattern on the track are the ones replaced, so captioning a long transcript in parts (from_s / to_s) needs a different name_prefix per part, for example 'Caption A', 'Caption B'." },
-          word_mode: { type: "string", enum: [...WORD_MODES], description: "off (default): one clip per caption. single: one clip per word, from the word's highlight time (word start minus the highlight lead) to the next word's, the last to the caption end. accumulate: one clip per word showing the caption's words up to that word, in the caption's own line breaks. A word shorter than min_word_frames shares the next word's clip. Every clip plays the template from its start, so a template that animates in or out restarts on every word (a blank frame or flicker between words): use a template without in/out animation for these modes." },
+          word_mode: { type: "string", enum: [...WORD_MODES], description: "off (default): one clip per caption. single: one clip per word (words whose highlight time rounds to the same frame, or to the caption end, share the clip before them), from the word's highlight time (word start minus the highlight lead) to the next word's, the last to the caption end. accumulate: one clip per word showing the caption's words up to that word, in the caption's own line breaks. A word shorter than min_word_frames shares the next word's clip. Every clip plays the template from its start, so a template that animates in or out restarts on every word (a blank frame or flicker between words): use a template without in/out animation for these modes." },
           min_word_frames: { type: "integer", minimum: 1, maximum: 30, description: `word_mode single / accumulate: shortest word clip in frames, default ${DEFAULT_MIN_WORD_FRAMES}. A shorter word joins the next word's clip (the caption's last word joins the previous one) and is listed in word_merges. Clips of a few frames are unreadable and can render blank with an animated template. 1 keeps one clip per word.` },
           safe_area: { type: "string", enum: Object.keys(CAPTION_SAFE_AREAS), description: "Safe area for the fit estimate and placement. Default reels_9_16 for a frame taller than wide, else landscape_16_9." },
           placement: { type: "string", enum: [...PLACEMENTS], description: "template (default): leave the template's position. safe_bottom, safe_middle, safe_top: set Motion Position so the estimated text box sits against that part of the safe area, assuming the template's text is centred on the frame." },

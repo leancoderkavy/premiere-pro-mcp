@@ -76,7 +76,8 @@ standard, gaps are at least 2 frames, and shorter gaps than the last column clos
   font size and an average glyph width (`char_width_ratio`). Check the result on screen.
 - **Colour single words inside one text field.** `add_caption_graphics` offers `word_mode: "single"`
   (one clip per word) and `"accumulate"` (words build up). A word shorter than `min_word_frames`
-  (default 8) shares the next word's clip. Each clip plays the template from its start, so use a
+  (default 8) shares the next word's clip, and a word that rounds to the same frame as the word
+  before it shares that clip. Each clip plays the template from its start, so use a
   template without in/out animation for these modes. Highlight looks such as a moving pill or a
   colour sweep need After Effects: build the look there and export a MOGRT.
 - **Read caption text back.** Most CEP builds expose no caption text, so export from the plan file
