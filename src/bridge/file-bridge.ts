@@ -717,7 +717,9 @@ function unreadyHeartbeatRefusal(options?: BridgeOptions): Promise<CommandResult
     while (latest && Date.now() < deadline) {
       assertInvocationNotCancelled();
       await new Promise((resolve) => setTimeout(resolve, BRIDGE_HEARTBEAT_RECHECK_MS));
-      latest = heartbeatFailure(getBridgeLiveness(options), options?.hostLabel);
+      const refreshed = getBridgeLiveness(options);
+      // A known stale connector must actually refresh before publication.
+      if (refreshed.state !== "unknown") latest = heartbeatFailure(refreshed, options?.hostLabel);
     }
     return latest ? refuse(latest) : null;
   })();

@@ -1046,15 +1046,15 @@ describe("sendCommand", () => {
   });
 
   describe("ordinary commands with a stale connector heartbeat (live: open_project to a closed Premiere waited 30 s and locked recovery)", () => {
-    function heartbeat(state: { mtimeMs: number; responds?: boolean }) {
+    function heartbeat(state: { mtimeMs: number; responds?: boolean; gone?: boolean; partial?: boolean }) {
       mockedExistsSync.mockImplementation((path) => {
         const value = String(path);
-        if (value.includes("bridge-heartbeat")) return true;
+        if (value.includes("bridge-heartbeat")) return state.gone !== true;
         if (value.includes("res_")) return state.responds === true;
         return false;
       });
       mockedReadFileSync.mockImplementation((path) => String(path).includes("bridge-heartbeat")
-        ? '{"protocolVersion":1,"state":"running"}'
+        ? (state.partial ? '{"protocolVersion":1,"sta' : '{"protocolVersion":1,"state":"running"}')
         : '{"success":true,"data":{"opened":true}}');
       mockedStatSync.mockImplementation((path) => ({
         uid: myUid,
@@ -1103,6 +1103,35 @@ describe("sendCommand", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await expect(promise).resolves.toEqual({ success: true, data: { opened: true } });
       expect(mockedRenameSync).toHaveBeenCalledWith(expect.stringMatching(/\.staged$/), expect.stringMatching(/cmd_.*\.jsx$/));
+    });
+
+    it.each([["removed", { gone: true }], ["half-written", { partial: true }]] as const)(
+      "keeps refusing when a stale heartbeat is %s during the recheck (Codex review of #1049)",
+      async (_label, change) => {
+        vi.setSystemTime(new Date(100_000));
+        const state: { mtimeMs: number; responds: boolean; gone?: boolean; partial?: boolean } = { mtimeMs: 50_000, responds: true };
+        heartbeat(state);
+        const promise = sendCommand("mutate", { tempDir: "/tmp/test-bridge", mutating: true });
+        Object.assign(state, change);
+        await vi.advanceTimersByTimeAsync(5_500);
+        const result = await promise;
+        expect(result).toMatchObject({ success: false, error: expect.stringContaining("heartbeat is stale"), data: { mutationOutcome: "not_applied" } });
+        expect(mockedRenameSync).not.toHaveBeenCalled();
+        expect(mockedOpenSync).not.toHaveBeenCalled();
+      },
+    );
+
+    it("sends once a half-written heartbeat is followed by a real refresh", async () => {
+      vi.setSystemTime(new Date(100_000));
+      const state = { mtimeMs: 50_000, responds: false, partial: false };
+      heartbeat(state);
+      const promise = sendCommand("mutate", { tempDir: "/tmp/test-bridge", mutating: true });
+      state.partial = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mockedRenameSync).not.toHaveBeenCalled();
+      Object.assign(state, { partial: false, mtimeMs: Date.now(), responds: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(promise).resolves.toEqual({ success: true, data: { opened: true } });
     });
 
     it("bounds the grace period by a shorter command timeout", async () => {
