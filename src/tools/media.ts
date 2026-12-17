@@ -12,7 +12,8 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
         properties: {
           file_paths: {
             type: "array",
-            items: { type: "string" },
+            minItems: 1,
+            items: { type: "string", minLength: 1, pattern: "\\S" },
             description: "Array of file paths to import",
           },
           target_bin: {
@@ -29,7 +30,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { file_paths: string[]; target_bin?: string; suppress_ui?: boolean }) => {
         // SEC FORK (#725 FAM-5): an empty array used to fall through to a vague
         // "Import failed"; require at least one real path.
-        if (!Array.isArray(args.file_paths) || args.file_paths.length === 0 || args.file_paths.some((p) => !p || !p.trim())) {
+        if (!Array.isArray(args.file_paths) || args.file_paths.length === 0 || args.file_paths.some((p) => typeof p !== "string" || !p.trim())) {
           return { success: false as const, error: "file_paths must contain at least one non-empty path" };
         }
         // importFiles with a nonexistent path opens a blocking modal in Premiere
@@ -53,8 +54,11 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           };
         }
         const paths = resolvedPaths.map((p) => `"${escapeForExtendScript(p)}"`).join(", ");
+        const filePaths = resolvedPaths.filter((p) => !directories.includes(p));
+        const files = filePaths.map((p) => `"${escapeForExtendScript(p)}"`).join(", ");
+        const folders = directories.map((p) => `"${escapeForExtendScript(p)}"`).join(", ");
         const directoryNote = directories.length > 0
-          ? `, importedFolders: ${JSON.stringify(directories)}, note: "Folders import as bins; files lists only real files"`
+          ? `, importedFolders: [${folders}], note: "Folders import as bins; files lists only real files; imported counts requested paths"`
           : "";
         const suppress = args.suppress_ui !== false ? "true" : "false";
         const binLookup = args.target_bin
@@ -67,7 +71,7 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           var filePaths = [${paths}];
           var importSuccess = app.project.importFiles(filePaths, ${suppress}, targetBin, false);
           if (!importSuccess) return __error("Import failed");
-          return __result({ imported: filePaths.length, files: filePaths${directoryNote} });
+          return __result({ imported: filePaths.length, files: [${files}]${directoryNote} });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -87,9 +91,19 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
       },
       handler: async (args: { folder_path: string }) => {
         // Reject a missing folder before contacting Premiere.
+        if (typeof args.folder_path !== "string" || !args.folder_path.trim()) {
+          return { success: false as const, error: "folder_path must be a non-empty directory path" };
+        }
         const resolvedFolder = resolve(args.folder_path);
-        if (!existsSync(resolvedFolder)) {
-          return { success: false as const, error: `Folder not found: ${resolvedFolder} — nothing was imported.` };
+        try {
+          if (!existsSync(resolvedFolder)) {
+            return { success: false as const, error: `Folder not found: ${resolvedFolder} — nothing was imported.` };
+          }
+          if (!statSync(resolvedFolder).isDirectory()) {
+            return { success: false as const, error: `Not a folder: ${resolvedFolder} — nothing was imported.` };
+          }
+        } catch {
+          return { success: false as const, error: `Could not inspect folder: ${resolvedFolder} — nothing was imported.` };
         }
         const script = buildToolScript(`
           var folder = new Folder("${escapeForExtendScript(resolvedFolder)}");

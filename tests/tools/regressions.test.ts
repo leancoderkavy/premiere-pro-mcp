@@ -1050,6 +1050,31 @@ describe("issue #237 — reported mutations must be observable or fail", () => {
       success: false,
       error: expect.stringContaining("File(s) not found"),
     });
+    expect(mockedSendCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses missing and non-directory folder paths before contacting Premiere", async () => {
+    for (const folder_path of [join(process.cwd(), "missing-folder-713"), join(process.cwd(), "package.json"), " "]) {
+      await expect(media.import_folder.handler({ folder_path })).resolves.toMatchObject({ success: false });
+    }
+    expect(mockedSendCommand).not.toHaveBeenCalled();
+  });
+
+  it("publishes non-empty import constraints", () => {
+    expect(media.import_media.parameters.properties.file_paths).toMatchObject({
+      minItems: 1, items: { minLength: 1, pattern: "\\S" },
+    });
+  });
+
+  it("escapes folder separators and excludes folders from the files receipt", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "premiere-folder-\u2028\u2029-"));
+    temporaryDirectories.push(directory);
+    const file = join(directory, "media.mp4");
+    writeFileSync(file, "fixture");
+    const script = await scriptFor(media.import_media, { file_paths: [directory, file] });
+    expect(script).toContain(`files: ["${escapeForExtendScript(file)}"]`);
+    expect(script).toContain(`importedFolders: ["${escapeForExtendScript(directory)}"]`);
+    expect(script).not.toMatch(/[\u2028\u2029]/);
   });
 
   it("refuses an empty path array and reports folders honestly (#725 FAM-5)", async () => {
