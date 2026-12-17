@@ -1,3 +1,5 @@
+import { projectItemLookup, sourceRangeMediaEndError } from "./source-range-bounds.js";
+import { sourceRangeProperties, sourceRangeError, withSourceRangeCall } from "../bridge/source-range.js";
 import { pointUnitsError } from "./point-units.js";
 import { prepareAdjacentMediaBounds } from "./adjacent-media-bounds.js";
 import { probeMediaDurationTicks } from "./media-evidence.js";
@@ -284,10 +286,11 @@ export function getTimelineTools(
   return {
     add_to_timeline: {
       description:
-        "Insert a project item at a timeline position. Experimental: if a target clip spans that point, QE razors it before insertion to attempt to preserve its tail; both target and sync-locked track changes are read back. A host may still displace a tail, in which case the edit is reported as committed_unverified. Pass scope 'target_tracks' to ripple only the named pair (this will desync other tracks).",
+        "Optionally pass source_in_seconds/source_out_seconds together for one scoped range; previous source marks always restore with readback. Insert a project item at a timeline position. Experimental: if a target clip spans that point, QE razors it before insertion to attempt to preserve its tail; both target and sync-locked track changes are read back. A host may still displace a tail, in which case the edit is reported as committed_unverified. Pass scope 'target_tracks' to ripple only the named pair (this will desync other tracks).",
       parameters: {
         type: "object" as const,
         properties: {
+          ...sourceRangeProperties,
           item_id: {
             type: "string",
             description: "Node ID or name of the project item to add, or the sequence ID of a sequence",
@@ -314,12 +317,15 @@ export function getTimelineTools(
       required: ["item_id"],
       },
       handler: async (args: {
+        source_in_seconds?: number; source_out_seconds?: number;
         item_id: string;
         track_index?: number;
         start_seconds?: number;
         audio_track_index?: number;
         scope?: "sync_locked" | "target_tracks";
       }) => {
+        const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:projectItemLookup(args.item_id),range:args}], probeMediaEndTicks);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const trackIndex = args.track_index ?? 0;
         const startSeconds = args.start_seconds ?? 0;
         const audioTrackIndex = args.audio_track_index ?? 0;
@@ -339,7 +345,7 @@ export function getTimelineTools(
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
           if (!item) return __refuse("Project item not found: ${escapeForExtendScript(args.item_id)}");
           var startTicks = __secondsToTickDigits(${startSeconds});
-          var outcome = __insertClipHonoringSyncLock(seq, item, startTicks, ${trackIndex}, ${audioTrackIndex}, "${scope}");
+          var outcome = ${withSourceRangeCall(`__insertClipHonoringSyncLock(seq, item, startTicks, ${trackIndex}, ${audioTrackIndex}, "${scope}")`, args, "startTicks", `${trackIndex}`, `${audioTrackIndex}`)};
           if (!outcome.ok && outcome.refusedBeforeChange) return __refuse(outcome.error);
           if (!outcome.ok) return __error(outcome.error, outcome.changed ? { timelineChanged: true, outcome: "committed_unverified", verified: false, displacedTails: outcome.displacedTails, placedOn: outcome.placedOn } : null);
           var payload = {

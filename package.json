@@ -84,7 +84,8 @@
     "docs/filmcraft-improvements.md",
     "docs/filmcraft-improvements.json",
     "docs/temporal-render-fixtures.md",
-    "docs/temporal-render-fixtures.matrix.json"
+    "docs/temporal-render-fixtures.matrix.json",
+    "docs/source-range-placement.md"
   ],
   "scripts": {
     "build": "node scripts/generate-adobe-api-inventory.mjs --check && node scripts/generate-uxp-js-api-inventory.mjs --check && tsc && node scripts/copy-adobe-uxp-coverage.mjs",

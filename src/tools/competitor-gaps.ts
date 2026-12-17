@@ -1,3 +1,5 @@
+import { projectItemLookup, sourceRangeMediaEndError } from "./source-range-bounds.js";
+import { sourceRangeProperties, sourceRangeError, type SourceRangeArgs } from "../bridge/source-range.js";
 import { pointUnitsError } from "./point-units.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
@@ -87,7 +89,7 @@ function exportReadableCaptions(request: CaptionExportRequest, captions: HostCap
   };
 }
 
-type BatchTimelineClip = {
+type BatchTimelineClip = SourceRangeArgs & {
   item_id: string;
   track_index?: number;
   start_seconds?: number;
@@ -169,7 +171,7 @@ export function getCompetitorGapTools(
 
     add_to_timeline_batch: {
       description:
-        "Insert up to 32 project items with insert-edit semantics in one validated CEP request. Experimental QE sync-lock handling may ripple or split earlier placements. The tool preflights items and tracks, then verifies every placement again in the final sequence; changed placements return committed_unverified with their observed final positions.",
+        "Optionally supply paired source_in_seconds/source_out_seconds per clip, with source/restoration readback. Insert up to 32 project items with insert-edit semantics in one validated CEP request. Experimental QE sync-lock handling may ripple or split earlier placements. The tool preflights items and tracks, then verifies every placement again in the final sequence; changed placements return committed_unverified with their observed final positions.",
       parameters: {
         type: "object" as const,
         additionalProperties: false,
@@ -184,6 +186,7 @@ export function getCompetitorGapTools(
               type: "object",
               additionalProperties: false,
               properties: {
+                ...sourceRangeProperties,
                 item_id: { type: "string", minLength: 1, maxLength: 512, description: "Project item node ID or unique name." },
                 track_index: { type: "integer", minimum: 0, description: "Video track index (defaults to 0)." },
                 start_seconds: { type: "number", minimum: 0, description: "Timeline insertion time in seconds (defaults to 0)." },
@@ -201,9 +204,10 @@ export function getCompetitorGapTools(
         }
 
         const starts = new Set<string>();
-        const clips: Array<Required<BatchTimelineClip>> = [];
+        const clips: Array<Required<Omit<BatchTimelineClip,keyof SourceRangeArgs>> & SourceRangeArgs> = [];
         for (let index = 0; index < args.clips.length; index++) {
           const item = args.clips[index];
+          const rangeError=sourceRangeError(item??{});if(rangeError)return {success:false,error:`clips[${index}]: ${rangeError}`,data:{outcome:"not_applied",mutationAttempted:false}};
           const trackIndex = item.track_index ?? 0;
           const startSeconds = item.start_seconds ?? 0;
           const audioTrackIndex = item.audio_track_index ?? 0;
@@ -226,8 +230,10 @@ export function getCompetitorGapTools(
             };
           }
           starts.add(startKey);
-          clips.push({ item_id: item.item_id, track_index: trackIndex, start_seconds: startSeconds, audio_track_index: audioTrackIndex });
+          clips.push({ item_id: item.item_id, track_index: trackIndex, start_seconds: startSeconds, audio_track_index: audioTrackIndex, ...(item.source_in_seconds===undefined?{}:{source_in_seconds:item.source_in_seconds,source_out_seconds:item.source_out_seconds}) });
         }
+        const mediaEndError = await sourceRangeMediaEndError(bridgeOptions, args.clips.map((clip, index) => ({ expression: projectItemLookup(clip.item_id), range: clip, label: `clips[${index}]: ` })));
+        if (mediaEndError) return { success: false, error: mediaEndError, data: { outcome: "not_applied", mutationAttempted: false } };
 
         // Ascending positions reduce shifting on the same track, but inserts on
         // other sync-locked tracks can still split or move earlier placements.
@@ -237,7 +243,9 @@ export function getCompetitorGapTools(
             itemId: "${escapeForExtendScript(item.item_id)}",
             trackIndex: ${item.track_index},
             startSeconds: ${item.start_seconds},
-            audioTrackIndex: ${item.audio_track_index}
+            audioTrackIndex: ${item.audio_track_index},
+            sourceInTicks: ${item.source_in_seconds===undefined?"null":`__secondsToTicks(${item.source_in_seconds})`},
+            sourceOutTicks: ${item.source_out_seconds===undefined?"null":`__secondsToTicks(${item.source_out_seconds})`}
           }`).join(",");
 
         const script = buildToolScript(`
@@ -267,6 +275,7 @@ export function getCompetitorGapTools(
             if (!preflight.item) {
               return __error("Project item not found for placement " + i + ": " + preflight.itemId + ". No placement was attempted.");
             }
+            if(preflight.sourceInTicks!==null&&!__sourceRangeCanRestore(seq,preflight.item,preflight.trackIndex,preflight.audioTrackIndex))return __refuse("Source marks for placement "+i+" cannot be restored reliably; no batch write attempted");
             preflight.expectedVideo = expectedStream(preflight.item, 1);
             preflight.expectedAudio = expectedStream(preflight.item, 2);
           }
@@ -304,6 +313,7 @@ export function getCompetitorGapTools(
                   isFinite(finalStartTicks) && isFinite(finalEndTicks) &&
                   Math.abs(finalStartTicks - component.startTicks) <= __TICK_MATCH_TOL &&
                   Math.abs(finalEndTicks - component.endTicks) <= __TICK_MATCH_TOL;
+                if(componentVerified&&snapshot.sourceRange){try{var sourceIn=Number(finalClip.inPoint.ticks),sourceOut=Number(finalClip.outPoint.ticks),half=Number(seq.timebase)/2;componentVerified=isFinite(sourceIn)&&isFinite(sourceOut)&&Math.abs(sourceIn-Number(snapshot.sourceRange.requested.inTicks))<=half&&Math.abs(sourceOut-Number(snapshot.sourceRange.requested.outTicks))<=half;}catch(sourceRangeError){componentVerified=false;}}
                 if (!componentVerified) allVerified = false;
                 else if (component.type === "video") verifiedVideo = true;
                 else if (component.type === "audio") verifiedAudio = true;
@@ -333,6 +343,7 @@ export function getCompetitorGapTools(
                 missingStreams: missingStreams,
                 finalVerified: allVerified
               };
+              if(snapshot.sourceRange)finalPlacement.sourceRange=snapshot.sourceRange;
               finalPlacements.push(finalPlacement);
               if (!allVerified) driftedPlacements.push({ index: ri, item: results[ri].item, finalStartSeconds: finalPlacement.finalStartSeconds, finalEndSeconds: finalPlacement.finalEndSeconds, finalComponents: finalComponents });
             }
@@ -351,7 +362,9 @@ export function getCompetitorGapTools(
             }
 
             try {
-              var outcome = __insertClipHonoringSyncLock(seq, placement.item, __secondsToTickDigits(placement.startSeconds), placement.trackIndex, placement.audioTrackIndex, "sync_locked");
+              var placementStartTicks = __secondsToTickDigits(placement.startSeconds);
+              var performPlacement = function () { return __insertClipHonoringSyncLock(seq, placement.item, placementStartTicks, placement.trackIndex, placement.audioTrackIndex, "sync_locked"); };
+              var outcome = placement.sourceInTicks === null ? performPlacement() : __placeWithSourceRange(seq, placement.item, placementStartTicks, placement.trackIndex, placement.audioTrackIndex, placement.sourceInTicks, placement.sourceOutTicks, performPlacement);
               if (!outcome.ok) {
                 var partialFailure = readFinalPlacements();
                 return __error("Batch insertion " + i + " failed after " + results.length + " completed placement(s): " + outcome.error,
@@ -408,7 +421,7 @@ export function getCompetitorGapTools(
               return __error("Batch insertion " + i + " landed at " + actualStart + "s instead of " + placement.startSeconds + "s after " + results.length + " completed placement(s). The batch is not reported as verified.",
                 { timelineChanged: true, outcome: "committed_unverified", verified: false, failedPlacement: i, completedPlacements: wrongStartPartial.placements, driftedPlacements: wrongStartPartial.driftedPlacements });
             }
-            placementSnapshots.push({ components: insertedComponents, expectedVideo: placement.expectedVideo, expectedAudio: placement.expectedAudio });
+            placementSnapshots.push({ components: insertedComponents, expectedVideo: placement.expectedVideo, expectedAudio: placement.expectedAudio, sourceRange:outcome.sourceRange||null });
             results.push({
               item: placement.item.name,
               itemId: placement.item.nodeId,
