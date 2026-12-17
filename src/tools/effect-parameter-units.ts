@@ -42,7 +42,7 @@ function __effectDisplayToRaw(comp,prop,value){
  var rule=__effectUnitRule(comp,prop);
  if(!rule)return {ok:false,error:"Display units are unverified for this exact effect/property; use the inspected raw value and verify rendered output. No write attempted."};
  var current;try{current=prop.getValue();}catch(e){return {ok:false,error:"Current raw value is unreadable; no display-unit write attempted"};}
- if(rule.kind==="position"){var size=__effectUnitContext();if(!(value instanceof Array)||value.length!==2||!(current instanceof Array)||current.length!==2||!size.width||!size.height)return {ok:false,error:"Motion Position display units require a numeric pixel pair, readable raw pair and sequence dimensions"};for(i=0;i<2;i++)if(typeof value[i]!=="number"||!isFinite(value[i])||typeof current[i]!=="number"||!isFinite(current[i]))return {ok:false,error:"Motion Position values must be finite"};return {ok:true,value:[value[0]/size.width,value[1]/size.height],unit:rule.unit};}
+ if(rule.kind==="position"){var size=__effectUnitContext();if(!(value instanceof Array)||value.length!==2||!(current instanceof Array)||current.length!==2||!size.width||!size.height)return {ok:false,error:"Motion Position display units require a numeric pixel pair, readable raw pair and sequence dimensions"};for(var i=0;i<2;i++)if(typeof value[i]!=="number"||!isFinite(value[i])||typeof current[i]!=="number"||!isFinite(current[i]))return {ok:false,error:"Motion Position values must be finite"};return {ok:true,value:[value[0]/size.width,value[1]/size.height],unit:rule.unit};}
  if(typeof value!=="number"||!isFinite(value)||typeof current!=="number"||!isFinite(current))return {ok:false,error:"Display units require finite numeric values"};
  if(rule.kind==="volume"){if(current<0||current>1||value>15)return {ok:false,error:"Volume display mapping requires raw 0–1 and at most +15 dB"};var raw=Math.pow(10,(value-15)/20);if(!(raw>0)||!isFinite(raw))return {ok:false,error:"Display gain cannot be represented; use raw 0 for silence"};return {ok:true,value:raw,unit:rule.unit};}
  return {ok:true,value:value,unit:rule.unit};
@@ -50,7 +50,7 @@ function __effectDisplayToRaw(comp,prop,value){
 function __effectDisplayMatches(comp,prop,raw,wanted){
  var rule=__effectUnitRule(comp,prop);if(!rule)return false;
  if(rule.kind==="volume")return typeof raw==="number"&&isFinite(raw)&&raw>0&&Math.abs(20*Math.log(raw)/Math.LN10+15-wanted)<=0.01;
- if(rule.kind==="position"){var size=__effectUnitContext();return raw instanceof Array&&raw.length===2&&size.width>0&&size.height>0&&Math.abs(raw[0]*size.width-wanted[0])<=0.5&&Math.abs(raw[1]*size.height-wanted[1])<=0.5;}
+ if(rule.kind==="position"){var size=__effectUnitContext();return raw instanceof Array&&raw.length===2&&typeof raw[0]==="number"&&typeof raw[1]==="number"&&isFinite(raw[0])&&isFinite(raw[1])&&size.width>0&&size.height>0&&Math.abs(raw[0]*size.width-wanted[0])<=0.5&&Math.abs(raw[1]*size.height-wanted[1])<=0.5;}
  return typeof raw==="number"&&isFinite(raw)&&Math.abs(raw-wanted)<=0.0001;
 }
 `;

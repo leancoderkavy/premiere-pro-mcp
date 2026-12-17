@@ -5,7 +5,7 @@ vi.mock('../../src/bridge/file-bridge.js',()=>({sendCommand:vi.fn()}));
 import { sendCommand } from '../../src/bridge/file-bridge.js';
 import { getHelpersSource } from '../../src/bridge/script-builder.js';
 import { getKeyframeTools } from '../../src/tools/keyframes.js';
-import { EFFECT_UNIT_AUDIT } from '../../src/tools/effect-parameter-units.js';
+import { EFFECT_UNIT_AUDIT, EFFECT_UNIT_HELPERS } from '../../src/tools/effect-parameter-units.js';
 const sent=vi.mocked(sendCommand),tools=getKeyframeTools({});
 function host(matchName='AE.ADBE Motion',effect='Motion',name='Scale',initial:any=100,type='video'){
  const context=createContext({$:{os:'Macintosh'},File:function(this:any,p:string){this.fsName=p;}});let value=runInContext(JSON.stringify(initial),context);const controls:{clamp:boolean;unreadable:boolean;forceValue?:number}={clamp:false,unreadable:false};
@@ -27,3 +27,16 @@ it('does not throw when effect_name is missing and dispatches no read',async()=>
 it('validates value_unit before dispatch and keeps raw effect values backward compatible',async()=>{const h=host('unmeasured','Hard Limiter','Input Boost',.667,'audio');expect(await h.set(.5,{value_unit:'guess'})).toMatchObject({success:false,data:{outcome:'not_applied'}});expect(sent).not.toHaveBeenCalled();expect(await h.set(.5,{value_unit:'raw'})).toMatchObject({success:true,data:{value:.5,unit:'raw'}});});
 
 it('does not accept a raw-tolerance false positive when low display gain clamps to silence',async()=>{const h=host('audioVolume','Volume','Level',Math.pow(10,-15/20),'audio');h.controls.forceValue=0;expect(await h.set(-100)).toMatchObject({success:false,data:{value:0,display_value:null,requested_display_value:-100,readbackVerified:false,verified:false}});});
+
+// Codex review of #1050: the Position comparator multiplied unchecked coordinates, and the
+// conversion loop assigned the handler's own component index.
+function positionHelper(expression:string){
+ const h=host('AE.ADBE Motion','Motion','Position',[.5,.5]);
+ const context=createContext({app:{project:{activeSequence:h.seq}}});runInContext(getHelpersSource(),context);
+ return runInContext(`(function(){${EFFECT_UNIT_HELPERS}
+  var comp={matchName:"AE.ADBE Motion"},prop={displayName:"Position",getValue:function(){return [0.5,0.5];}};var i=7;
+  return ${expression};})()`,context);
+}
+it.each(['[null,0]','[0,null]','[false,0]','[0,false]','["0",0]','[0,"0"]','[null,false]','[NaN,0]','[0,undefined]'])('does not match Position readback %s with a requested zero pixel pair',raw=>{expect(positionHelper(`__effectDisplayMatches(comp,prop,${raw},[0,0])`)).toBe(false);});
+it('still matches a numeric Position readback within half a pixel',()=>{expect(positionHelper('__effectDisplayMatches(comp,prop,[0,0],[0,0])')).toBe(true);expect(positionHelper('__effectDisplayMatches(comp,prop,[0.5,0.5],[960.4,540])')).toBe(true);expect(positionHelper('__effectDisplayMatches(comp,prop,[0.5,0.5],[961,540])')).toBe(false);});
+it('leaves the calling script loop index unchanged when converting Position',()=>{expect(JSON.parse(positionHelper('(function(){var c=__effectDisplayToRaw(comp,prop,[960,540]);return "["+c.ok+","+c.value[0]+","+c.value[1]+","+i+"]";})()'))).toEqual([true,.5,.5,7]);});
