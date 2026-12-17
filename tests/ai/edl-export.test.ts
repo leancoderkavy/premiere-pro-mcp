@@ -205,4 +205,265 @@ describe("buildCmx3600Edl", () => {
     expect(() => buildCmx3600Edl(SNAPSHOT, { reel_mode: "random" })).toThrow(/reel_mode/);
     expect(() => buildCmx3600Edl("nope")).toThrow(/snapshot must be an object/);
   });
+
+  it("preserves integer-rate and explicit frame_rate override behavior", () => {
+    // Sub-frame audio-sample fractional seconds (1/48000 = 5,292,000 ticks, >18 decimal digits) stay accepted at 25 fps.
+    const audioSampleIn = buildCmx3600Edl({
+      name: "Audio Sample Offset",
+      frameRate: 25,
+      zeroPointSeconds: 0,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [{ name: "Sample Clip", startSeconds: 0, endSeconds: 1, inPointSeconds: 1 / 48000, outPointSeconds: 1 + 1 / 48000, enabled: true, speed: 100 }],
+        },
+      ],
+    });
+    expect(audioSampleIn.events[0].source_in).toBe("00:00:00:00");
+    expect(audioSampleIn.events[0].source_out).toBe("00:00:01:00");
+
+    // Explicit frame_rate override keeps counting at the requested timecode rate.
+    const overridden = buildCmx3600Edl(
+      {
+        name: "Override 25 to 30",
+        frameRate: 25,
+        zeroPointSeconds: 0,
+        tracks: [{ type: "video", index: 0, clips: [{ name: "One Sec", startSeconds: 0, endSeconds: 1, inPointSeconds: 0, outPointSeconds: 1, enabled: true, speed: 100 }] }],
+      },
+      { frame_rate: 30 },
+    );
+    expect(overridden.events[0].record_in).toBe("00:00:00:00");
+    expect(overridden.events[0].record_out).toBe("00:00:01:00");
+
+    // Integer-rate floating-point boundary at 25 fps (0.56 / 0.58 s -> frame 14) stays unchanged with no gap warning.
+    const cutBoundary = buildCmx3600Edl({
+      name: "Cut Boundary 25",
+      frameRate: 25,
+      zeroPointSeconds: 0,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [
+            { name: "Clip A", startSeconds: 0, endSeconds: 0.56, inPointSeconds: 0, outPointSeconds: 0.56, enabled: true, speed: 100 },
+            { name: "Clip B", startSeconds: 0.58, endSeconds: 1.0, inPointSeconds: 0, outPointSeconds: 0.42, enabled: true, speed: 100 },
+          ],
+        },
+      ],
+    });
+    expect(cutBoundary.events[0].record_out).toBe("00:00:00:14");
+    expect(cutBoundary.events[1].record_in).toBe("00:00:00:14");
+    expect(cutBoundary.warnings.some((warning) => warning.includes("Gap of"))).toBe(false);
+  });
+
+  it("counts exact frames at 23.976 (24000/1001) at 1h, 3h, across touching 1-frame cuts, and with audio-sample offsets", () => {
+    const frameAt23976 = (frames: number) => (frames * 1001) / 24000;
+    const longSequence = {
+      name: "Feature 23976",
+      id: "seq-23976",
+      frameRate: 24000 / 1001,
+      zeroPointSeconds: 0,
+      dropFrame: false,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [
+            { name: "One Hour Mark", startSeconds: frameAt23976(86_400), endSeconds: frameAt23976(86_424), inPointSeconds: 1 / 48000, outPointSeconds: frameAt23976(24) + 1 / 48000, enabled: true, speed: 100 },
+            { name: "Three Hour Mark", startSeconds: frameAt23976(259_200), endSeconds: frameAt23976(259_224), inPointSeconds: frameAt23976(86_400), outPointSeconds: frameAt23976(86_424), enabled: true, speed: 100 },
+          ],
+        },
+      ],
+    };
+    const longResult = buildCmx3600Edl(longSequence);
+    expect(longResult.timecode_rate).toBe(24);
+    expect(longResult.events[0].source_in).toBe("00:00:00:00");
+    expect(longResult.events[0].source_out).toBe("00:00:01:00");
+    expect(longResult.events[0].record_in).toBe("01:00:00:00");
+    expect(longResult.events[0].record_out).toBe("01:00:01:00");
+    expect(longResult.events[1].record_in).toBe("03:00:00:00");
+    expect(longResult.events[1].record_out).toBe("03:00:01:00");
+    expect(longResult.events[1].source_in).toBe("01:00:00:00");
+    expect(longResult.events[1].source_out).toBe("01:00:01:00");
+
+    const touching = {
+      name: "Single Frame Cuts",
+      id: "seq-23976-cuts",
+      frameRate: 23.976,
+      zeroPointSeconds: 0,
+      dropFrame: false,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [
+            { name: "Frame 499", startSeconds: frameAt23976(499), endSeconds: frameAt23976(500), inPointSeconds: 0, outPointSeconds: frameAt23976(1), enabled: true, speed: 100 },
+            { name: "Frame 500", startSeconds: frameAt23976(500), endSeconds: frameAt23976(501), inPointSeconds: frameAt23976(1), outPointSeconds: frameAt23976(2), enabled: true, speed: 100 },
+            { name: "Frame 501", startSeconds: frameAt23976(501), endSeconds: frameAt23976(502), inPointSeconds: frameAt23976(2), outPointSeconds: frameAt23976(3), enabled: true, speed: 100 },
+          ],
+        },
+      ],
+    };
+    const touchingResult = buildCmx3600Edl(touching);
+    expect(touchingResult.events.map((event) => [event.record_in, event.record_out])).toEqual([
+      ["00:00:20:19", "00:00:20:20"],
+      ["00:00:20:20", "00:00:20:21"],
+      ["00:00:20:21", "00:00:20:22"],
+    ]);
+    expect(touchingResult.warnings.some((warning) => warning.includes("Gap of"))).toBe(false);
+
+    // 10h zero point + touching 1-frame audio edits at exact half-frame sample boundaries (2,002 samples = 1 frame at 24000/1001).
+    const audioTouch = buildCmx3600Edl(
+      {
+        name: "Audio Half-Frame Cuts",
+        frameRate: 24000 / 1001,
+        zeroPointSeconds: 36036,
+        dropFrame: false,
+        tracks: [
+          {
+            type: "audio",
+            index: 0,
+            clips: [
+              { name: "Audio 1", startSeconds: 5005 / 48000, endSeconds: 7007 / 48000, inPointSeconds: 5005 / 48000, outPointSeconds: 7007 / 48000, mediaStartSeconds: 36036, enabled: true, speed: 100 },
+              { name: "Audio 2", startSeconds: 7007 / 48000, endSeconds: 9009 / 48000, inPointSeconds: 7007 / 48000, outPointSeconds: 9009 / 48000, mediaStartSeconds: 36036, enabled: true, speed: 100 },
+            ],
+          },
+        ],
+      },
+      { track_type: "audio", track_index: 0 },
+    );
+    expect(audioTouch.events.map((event) => [event.record_in, event.record_out, event.source_in, event.source_out])).toEqual([
+      ["10:00:00:03", "10:00:00:04", "10:00:00:03", "10:00:00:04"],
+      ["10:00:00:04", "10:00:00:05", "10:00:00:04", "10:00:00:05"],
+    ]);
+  });
+
+  it("counts exact frames at 59.94 (60000/1001) at 3h for non-drop and drop-frame", () => {
+    const frameAt5994 = (frames: number) => (frames * 1001) / 60000;
+    const ndf = buildCmx3600Edl({
+      name: "Sports 5994 NDF",
+      frameRate: 59.94,
+      zeroPointSeconds: 0,
+      dropFrame: false,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [{ name: "Three Hour NDF", startSeconds: frameAt5994(648_000), endSeconds: frameAt5994(648_060), inPointSeconds: 0, outPointSeconds: frameAt5994(60), enabled: true, speed: 100 }],
+        },
+      ],
+    });
+    expect(ndf.events[0].record_in).toBe("03:00:00:00");
+    expect(ndf.events[0].record_out).toBe("03:00:01:00");
+
+    const df = buildCmx3600Edl({
+      name: "Sports 5994 DF",
+      frameRate: 60000 / 1001,
+      zeroPointSeconds: 0,
+      dropFrame: true,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [{ name: "Three Hour DF", startSeconds: frameAt5994(647_352), endSeconds: frameAt5994(647_412), inPointSeconds: 0, outPointSeconds: frameAt5994(60), enabled: true, speed: 100 }],
+        },
+      ],
+    });
+    expect(df.events[0].record_in).toBe("03:00:00;00");
+    expect(df.events[0].record_out).toBe("03:00:01;00");
+  });
+
+  it("counts exact frames at 29.97 (30000/1001) with a 10:00:00:00 / 10:00:00;00 start", () => {
+    const frameAt2997 = (frames: number) => (frames * 1001) / 30000;
+    const ndf = buildCmx3600Edl({
+      name: "Broadcast 2997 NDF",
+      frameRate: 29.97,
+      zeroPointSeconds: frameAt2997(1_080_000),
+      dropFrame: false,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [{ name: "Program Start", startSeconds: 0, endSeconds: frameAt2997(30), inPointSeconds: 0, outPointSeconds: frameAt2997(30), enabled: true, speed: 100 }],
+        },
+      ],
+    });
+    expect(ndf.events[0].record_in).toBe("10:00:00:00");
+    expect(ndf.events[0].record_out).toBe("10:00:01:00");
+
+    const df = buildCmx3600Edl({
+      name: "Broadcast 2997 DF",
+      frameRate: 30000 / 1001,
+      zeroPointSeconds: frameAt2997(1_078_920),
+      dropFrame: true,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [{ name: "Program Start DF", startSeconds: 0, endSeconds: frameAt2997(30), inPointSeconds: 0, outPointSeconds: frameAt2997(30), enabled: true, speed: 100 }],
+        },
+      ],
+    });
+    expect(df.events[0].record_in).toBe("10:00:00;00");
+    expect(df.events[0].record_out).toBe("10:00:01;00");
+  });
+
+  it("counts exact frames at 47.952 (48000/1001) while formatting with the 50 fps CMX label", () => {
+    const frameAt47952 = (frames: number) => (frames * 1001) / 48000;
+    const result = buildCmx3600Edl({
+      name: "HFR 47952",
+      frameRate: 47.952,
+      zeroPointSeconds: 0,
+      dropFrame: false,
+      tracks: [
+        {
+          type: "video",
+          index: 0,
+          clips: [{ name: "One Hour HFR", startSeconds: frameAt47952(172_800), endSeconds: frameAt47952(172_848), inPointSeconds: 0, outPointSeconds: frameAt47952(48), enabled: true, speed: 100 }],
+        },
+      ],
+    });
+    expect(result.timecode_rate).toBe(50);
+    expect(timecodeToFrames(result.events[0].record_in, 50)).toBe(172_800);
+    expect(timecodeToFrames(result.events[0].record_out, 50) - timecodeToFrames(result.events[0].record_in, 50)).toBe(48);
+    expect(result.events[0].record_in).toBe("00:57:36:00");
+    expect(result.events[0].record_out).toBe("00:57:36:48");
+  });
+
+  it("keeps 25 fps and 50 fps frame counts unchanged at 1h and 3h", () => {
+    for (const fps of [25, 50] as const) {
+      const result = buildCmx3600Edl({
+        name: `PAL ${fps}`,
+        frameRate: fps,
+        zeroPointSeconds: 0,
+        dropFrame: false,
+        tracks: [
+          {
+            type: "video",
+            index: 0,
+            clips: [
+              { name: "Hour One", startSeconds: 3600, endSeconds: 3601, inPointSeconds: 0, outPointSeconds: 1, enabled: true, speed: 100 },
+              { name: "Hour Three", startSeconds: 10800, endSeconds: 10801, inPointSeconds: 3600, outPointSeconds: 3601, enabled: true, speed: 100 },
+            ],
+          },
+        ],
+      });
+      expect(result.events[0].record_in).toBe("01:00:00:00");
+      expect(result.events[0].record_out).toBe("01:00:01:00");
+      expect(result.events[1].record_in).toBe("03:00:00:00");
+      expect(result.events[1].record_out).toBe("03:00:01:00");
+    }
+  });
+
+  it("rejects out-of-range timestamps on fractional rates", () => {
+    expect(() =>
+      buildCmx3600Edl({
+        name: "Overflow",
+        frameRate: 23.976,
+        zeroPointSeconds: 0,
+        tracks: [{ type: "video", index: 0, clips: [{ name: "Huge", startSeconds: 1e15, endSeconds: 1e15 + 1, inPointSeconds: 0, outPointSeconds: 1, enabled: true, speed: 100 }] }],
+      }),
+    ).toThrow(/exceeds safe frame range/);
+  });
 });
