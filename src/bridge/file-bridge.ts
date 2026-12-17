@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { getHelpersSource, helpersFileName, buildBootstrap } from "./script-builder.js";
 import { validateBridgeScriptSize } from "./script-size.js";
-import { withHostLease, ownsHostLease, inspectHostRecovery, markHostRecovery, HostLeaseError } from "./host-lease.js";
+import { hostLeaseMayBeHeld, withHostLease, ownsHostLease, inspectHostRecovery, markHostRecovery, HostLeaseError } from "./host-lease.js";
 import { undoTrackingEnabled } from "./undo-tracking.js";
 import { assertInvocationNotCancelled, currentInvocation, markHostDispatch, measureStage, measureStageSync, reportHostHeartbeat, startStage } from "../workflows/invocation-context.js";
 import { AsyncResource } from "node:async_hooks";
@@ -1386,9 +1386,36 @@ function safeUnlink(path: string): void {
   }
 }
 
+function busyMarkerIsFresh(path: string): boolean {
+  try { return Date.now() - statSync(path).mtimeMs < STUCK_BUSY_MS; }
+  catch { return false; }
+}
+
 /**
- * Clean up any stale command/response files from the temp directory.
+ * Clean up command, response and busy files left behind by earlier sessions.
+ *
+ * Every MCP process for this user shares the directory, so another session's
+ * command may be in flight. Commands are sent only while holding the host lease.
+ * List the files first and check the lease second: if no live process holds it
+ * after the listing, every listed file belongs to a command that has ended.
  */
+// Command IDs: a UUID (optionally routed `.headless`) or the `<ms>_<n>` IDs of
+// the earliest servers, whose leftover commands a panel would still run.
+const BRIDGE_ID = /(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+_\d+)(?:\.headless)?/.source;
+// Every cmd_*.jsx a panel would execute, whatever its ID, plus staged and
+// claimed copies, responses and busy markers (with panel staging) of known IDs.
+const BRIDGE_ARTIFACT = new RegExp(
+  "^(?:" + /cmd_.+\.jsx/.source +
+  "|cmd_" + BRIDGE_ID + /\.jsx(?:\.staged|\.[a-z0-9]{1,16}\.claimed)/.source +
+  "|(?:res|busy)_" + BRIDGE_ID + /\.json(?:(?:\.[a-z0-9]{1,16})?\.staged)?/.source + ")$",
+  "i",
+);
+
+/** True for a file name the server or a connector writes in the bridge directory. */
+export function isBridgeArtifactName(name: string): boolean {
+  return BRIDGE_ARTIFACT.test(name);
+}
+
 export function cleanupTempDir(options?: BridgeOptions): void {
   const tempDir = getTempDir(options);
   if (!existsSync(tempDir)) return;
@@ -1398,11 +1425,14 @@ export function cleanupTempDir(options?: BridgeOptions): void {
   ensurePrivateBridgeDirectory(tempDir);
 
   try {
-    const files = readdirSync(tempDir);
+    const files = readdirSync(tempDir).filter(isBridgeArtifactName);
+    if (files.length === 0 || hostLeaseMayBeHeld(tempDir)) return;
     for (const file of files) {
-      if (file.startsWith("cmd_") || file.startsWith("res_") || file.startsWith("busy_")) {
-        safeUnlink(join(tempDir, file));
-      }
+      // The panel refreshes its busy marker while Premiere is still running a
+      // command, even after the session that sent it timed out or closed. Keep a
+      // fresh marker so get_bridge_telemetry does not report a blocked host as idle.
+      if (file.startsWith("busy_") && busyMarkerIsFresh(join(tempDir, file))) continue;
+      safeUnlink(join(tempDir, file));
     }
   } catch {
     // Ignore cleanup errors

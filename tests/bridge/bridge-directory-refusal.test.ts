@@ -21,6 +21,7 @@ vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
 vi.mock("../../src/bridge/host-lease.js", () => ({
   withHostLease: async (_directory: string, _timeout: number, work: () => Promise<unknown>) => work(),
   ownsHostLease: () => false,
+  hostLeaseMayBeHeld: () => false,
   inspectHostRecovery: () => ({ version: 1, recoveryRequired: false, recoveryRevision: null }),
   markHostRecovery: vi.fn(),
   HostLeaseError: class extends Error {},
