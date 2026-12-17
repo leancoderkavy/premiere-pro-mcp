@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanupTempDir, sendCommand } from "../../src/bridge/file-bridge.js";
+import { cleanupTempDir, isBridgeArtifactName, sendCommand } from "../../src/bridge/file-bridge.js";
 import { hostLeaseMayBeHeld } from "../../src/bridge/host-lease.js";
 import { cleanupTempDirs, makePrivateBridgeTempDir } from "../helpers/temp-dir.js";
 
@@ -13,7 +13,8 @@ vi.mock("node:fs", async (importOriginal) => {
 
 afterAll(cleanupTempDirs);
 
-const PROTOCOL_FILES = ["cmd_a.jsx", "cmd_a.jsx.staged", "res_a.json", "busy_a.json"];
+const ID = "0b9c6d1e-2f3a-4b5c-8d7e-9f0a1b2c3d4e";
+const PROTOCOL_FILES = [`cmd_${ID}.jsx`, `cmd_${ID}.jsx.staged`, `res_${ID}.json`, `busy_${ID}.json`];
 let directory: string;
 const lock = () => join(directory, ".host-owner-lease");
 const remaining = () => PROTOCOL_FILES.filter((name) => existsSync(join(directory, name)));
@@ -92,16 +93,37 @@ describe("startup cleanup with another session running", () => {
 
   it("keeps a busy marker the panel is still refreshing after its session ended", () => {
     const now = new Date();
-    utimesSync(join(directory, "busy_a.json"), now, now);
+    utimesSync(join(directory, `busy_${ID}.json`), now, now);
     cleanupTempDir({ tempDir: directory });
-    expect(remaining()).toEqual(["busy_a.json"]);
+    expect(remaining()).toEqual([`busy_${ID}.json`]);
+  });
+
+  it("removes only bridge file shapes and keeps unrelated files (Codex review of #1051)", () => {
+    const legacy = "1700000000000_3";
+    const removed = [
+      `cmd_${ID}.headless.jsx`, `cmd_${ID}.headless.jsx.staged`, `cmd_${ID}.jsx.k3x9q2.claimed`,
+      `res_${ID}.headless.json`, `res_${ID}.json.staged`, `res_${ID}.json.k3x9q2.staged`, `busy_${ID}.json.staged`,
+      `cmd_${legacy}.jsx`, `res_${legacy}.json`, "cmd_hand-written.jsx",
+    ];
+    const kept = ["cmd_notes.txt", "res_reference.png", "busy_notes.md", "res_final.json", "cmd_a.jsx.bak", "notes_cmd_x.jsx.txt", "helpers.jsx"];
+    const old = new Date(Date.now() - 60_000);
+    for (const name of [...removed, ...kept]) {
+      writeFileSync(join(directory, name), "x", { mode: 0o600 });
+      utimesSync(join(directory, name), old, old);
+    }
+    cleanupTempDir({ tempDir: directory });
+    expect(remaining()).toEqual([]);
+    expect(removed.filter((name) => existsSync(join(directory, name)))).toEqual([]);
+    expect(kept.filter((name) => existsSync(join(directory, name)))).toEqual(kept);
+    expect(kept.some(isBridgeArtifactName)).toBe(false);
+
   });
 
   it("lets an in-flight command finish when a second session starts", async () => {
     const pending = sendCommand("return 1;", { tempDir: directory, timeoutMs: 5_000, mutating: false });
     let command: string | undefined;
     await vi.waitFor(() => {
-      command = readdirSync(directory).find((name) => /^cmd_[0-9a-f-]{36}\.jsx$/.test(name));
+      command = readdirSync(directory).find((name) => /^cmd_[0-9a-f-]{36}\.jsx$/.test(name) && !name.includes(ID));
       expect(command).toBeDefined();
     });
     cleanupTempDir({ tempDir: directory });

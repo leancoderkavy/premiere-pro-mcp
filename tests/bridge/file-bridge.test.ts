@@ -1251,9 +1251,9 @@ describe("cleanupTempDir", () => {
   it("removes cmd_ and res_ files", () => {
     mockedExistsSync.mockReturnValue(true);
     mockedReaddirSync.mockReturnValue([
-      "cmd_123.jsx" as any,
-      "cmd_124.jsx.staged" as any,
-      "res_123.json" as any,
+      "cmd_1700000000000_1.jsx" as any,
+      "cmd_1700000000000_2.jsx.staged" as any,
+      "res_1700000000000_1.json" as any,
       "other_file.txt" as any,
     ]);
 
@@ -1262,13 +1262,13 @@ describe("cleanupTempDir", () => {
     // Should unlink cmd_ and res_ files but not other_file.txt
     const unlinkCalls = mockedUnlinkSync.mock.calls.map((c) => String(c[0]));
     expect(unlinkCalls).toContainEqual(
-      join("/tmp/test-bridge", "cmd_123.jsx")
+      join("/tmp/test-bridge", "cmd_1700000000000_1.jsx")
     );
     expect(unlinkCalls).toContainEqual(
-      join("/tmp/test-bridge", "res_123.json")
+      join("/tmp/test-bridge", "res_1700000000000_1.json")
     );
     expect(unlinkCalls).toContainEqual(
-      join("/tmp/test-bridge", "cmd_124.jsx.staged")
+      join("/tmp/test-bridge", "cmd_1700000000000_2.jsx.staged")
     );
     expect(unlinkCalls).not.toContainEqual(
       join("/tmp/test-bridge", "other_file.txt")

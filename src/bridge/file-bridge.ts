@@ -1399,6 +1399,23 @@ function busyMarkerIsFresh(path: string): boolean {
  * List the files first and check the lease second: if no live process holds it
  * after the listing, every listed file belongs to a command that has ended.
  */
+// Command IDs: a UUID (optionally routed `.headless`) or the `<ms>_<n>` IDs of
+// the earliest servers, whose leftover commands a panel would still run.
+const BRIDGE_ID = /(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+_\d+)(?:\.headless)?/.source;
+// Every cmd_*.jsx a panel would execute, whatever its ID, plus staged and
+// claimed copies, responses and busy markers (with panel staging) of known IDs.
+const BRIDGE_ARTIFACT = new RegExp(
+  "^(?:" + /cmd_.+\.jsx/.source +
+  "|cmd_" + BRIDGE_ID + /\.jsx(?:\.staged|\.[a-z0-9]{1,16}\.claimed)/.source +
+  "|(?:res|busy)_" + BRIDGE_ID + /\.json(?:(?:\.[a-z0-9]{1,16})?\.staged)?/.source + ")$",
+  "i",
+);
+
+/** True for a file name the server or a connector writes in the bridge directory. */
+export function isBridgeArtifactName(name: string): boolean {
+  return BRIDGE_ARTIFACT.test(name);
+}
+
 export function cleanupTempDir(options?: BridgeOptions): void {
   const tempDir = getTempDir(options);
   if (!existsSync(tempDir)) return;
@@ -1408,7 +1425,7 @@ export function cleanupTempDir(options?: BridgeOptions): void {
   ensurePrivateBridgeDirectory(tempDir);
 
   try {
-    const files = readdirSync(tempDir).filter((file) => /^(?:cmd|res|busy)_/.test(file));
+    const files = readdirSync(tempDir).filter(isBridgeArtifactName);
     if (files.length === 0 || hostLeaseMayBeHeld(tempDir)) return;
     for (const file of files) {
       // The panel refreshes its busy marker while Premiere is still running a
