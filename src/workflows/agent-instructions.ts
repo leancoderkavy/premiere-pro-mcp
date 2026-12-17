@@ -7,6 +7,8 @@ export function buildPremiereInstructions(registeredTools: ReadonlySet<string>):
     }
   };
 
+  route(["get_effect_properties", "set_effect_property"],
+    "Read raw value, display_value/unit and unit_mapping before editing. value_unit=display uses only the exact established Volume Level and Motion mappings; unknown curves stay raw and refuse display writes, including with a raw audio override. Do not assume a Hard Limiter or other normalized audio control is linear or shares Volume’s curve. Duplicate names require property_index. Native UI/rendered checks remain separate.");
   route(["can_execute", "inspect_operation_recovery"],
     "Preflight the exact proposed invocation. Named refusal and unknown reasons are actionable; evidence is advisory and dispatch revalidates targets. Unknown host outcomes block dependent edits until reviewed recovery. UXP edits require matching command/receipt versions, durable ledger storage and native cryptographic entropy; older unversioned panels remain read-only. Recovery inspection is a bounded clip snapshot, not complete effect/source reconciliation. Never replay a consumed operation ID, reset its ledger to retry, or silently switch backend.");
   route(["inspect_timeline_snapshot", "predict_timeline_edit", "verify_timeline_postconditions"],

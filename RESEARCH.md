@@ -617,3 +617,8 @@ is invoked.
 ## Track transition removal and structural edit boundaries
 
 The recorded Premiere26.5.2 editing finding identifies TrackTransition.remove(false, false) as the working CEP removal shape; calling remove() without its two arguments throws. The removal tool uses that existing DOM surface without a QE fallback and checks the entire surviving span list. This is local fake-host coverage, pending native verification. Structural edits conservatively refuse transitions occupying an edited clip span or the participating ripple suffix, since no documented transition-follow-edge contract is established here. Stored span readback does not prove rendered appearance.
+
+
+## Bounded effect parameter units
+
+The unit registry reuses established Volume Level and Motion Scale/Position/Rotation tool contracts and stored-value fixtures. Each rule records its exact component/property identity and evidence; fresh native calibration remains pending. Channel Volume and third-party/audio effect gain curves are not inferred from the Volume rule or a 0–1 raw value. Hard Limiter, Parametric Equalizer, DeNoise, Dynamics, Amplify, Channel Volume, Lumetri Basic Correction and Gaussian/Impact Blur are explicitly audited as unverified. Display writes to unknown mappings refuse, even with the legacy raw audio override. Display-unit readback uses dB/percent/degrees or pixel comparison, preventing small raw tolerances from certifying a low gain clamped to silence. Required-argument validation for missing effect_name was already added upstream by b1676823.
