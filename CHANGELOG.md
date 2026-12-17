@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A CEP command sent while the connector heartbeat is stale (Premiere closed, or the panel blocked) is refused after a 5 s grace period, before any command file is written. A refused edit reports `not_applied` and no longer sets the host recovery lock; before, `open_project` to a closed Premiere waited the full 30 s timeout, returned `unknown`, and locked edits until the host came back. Only a real refresh lifts the refusal: a heartbeat that disappears or is half-written during the grace period keeps it. A missing heartbeat (older panels) keeps the previous behavior.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

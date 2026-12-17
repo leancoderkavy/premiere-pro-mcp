@@ -47,6 +47,13 @@ export const MAX_QUEUED_BRIDGE_COMMANDS = 32;
 export const MAX_BRIDGE_RESPONSE_BYTES = 1_048_576;
 export const BRIDGE_HEARTBEAT_FILE = "bridge-heartbeat.json";
 export const BRIDGE_HEARTBEAT_STALE_MS = 3_000;
+/**
+ * How long a command waits for a stale or waiting heartbeat to refresh before
+ * it is refused unsent. A long export or a modal dialog can pause the panel's
+ * heartbeat briefly; a closed Premiere never refreshes it.
+ */
+export const BRIDGE_HEARTBEAT_GRACE_MS = 5_000;
+const BRIDGE_HEARTBEAT_RECHECK_MS = 250;
 
 type ResponseListener = () => void;
 
@@ -182,9 +189,10 @@ export interface BridgeOptions {
    */
   helpers?: BridgeHelpers;
   /**
-   * Reject a health-style command without publishing it when a current CEP
-   * connector explicitly reports that it is waiting or its heartbeat is stale.
-   * A missing heartbeat remains compatible with older installed connectors.
+   * Reject a health-style command at once, without publishing it, when a
+   * current CEP connector reports that it is waiting or its heartbeat is stale.
+   * Other commands get BRIDGE_HEARTBEAT_GRACE_MS for the heartbeat to recover
+   * first. A missing heartbeat remains compatible with older connectors.
    */
   failFastOnUnreadyHeartbeat?: boolean;
   /**
@@ -656,14 +664,14 @@ function heartbeatFailure(liveness: BridgeLiveness, hostLabel = "Premiere Pro", 
     return {
       success: false,
       error:
-        `The CEP connector is open but not running. In ${hostLabel}, open Window > Extensions > MCP Bridge, wait for it to finish starting, then retry once.`,
+        `The CEP connector is open but not running. No command was sent. In ${hostLabel}, open Window > Extensions > MCP Bridge, wait for it to finish starting, then retry once.`,
     };
   }
   if (liveness.state === "stale") {
     return {
       success: false,
       error:
-        `The CEP connector heartbeat is stale. Reopen Window > Extensions > MCP Bridge in ${hostLabel}, dismiss any blocking dialog, and retry once after it reports running.` +
+        `The CEP connector heartbeat is stale${liveness.ageMs === null ? "" : ` (last seen ${Math.round(liveness.ageMs / 1000)} s ago)`}: ${hostLabel} may be closed, busy, or blocked by a dialog. No command was sent. Open ${hostLabel} and Window > Extensions > MCP Bridge, dismiss any blocking dialog, and retry once after it reports running.` +
         (hostLabel === "Premiere Pro" ? ` ${BRIDGE_BLOCKING_HINT}` : ""),
     };
   }
@@ -675,6 +683,46 @@ function heartbeatFailure(liveness: BridgeLiveness, hostLabel = "Premiere Pro", 
     };
   }
   return null;
+}
+
+function heartbeatOlderThanStaleLimit(options?: BridgeOptions): boolean {
+  try {
+    return Date.now() - statSync(join(getTempDir(options), BRIDGE_HEARTBEAT_FILE)).mtimeMs > BRIDGE_HEARTBEAT_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuse a command before publication when a current connector's heartbeat is
+ * stale or waiting. Nothing is written, so a mutating command is reported as
+ * not applied and never sets the host recovery lock. Commands without a fail-fast
+ * flag act only on a stale heartbeat (a closed or blocked host), after a short
+ * grace period for it to refresh.
+ */
+function unreadyHeartbeatRefusal(options?: BridgeOptions): Promise<CommandResult | null> | null {
+  const requireHeartbeat = options?.requireHeartbeat === true;
+  const failFast = options?.failFastOnUnreadyHeartbeat === true || requireHeartbeat;
+  // Ordinary commands pay one stat and stay synchronous; the heartbeat is read only once it is old.
+  if (!failFast && !heartbeatOlderThanStaleLimit(options)) return null;
+  const failure = heartbeatFailure(getBridgeLiveness(options), options?.hostLabel, requireHeartbeat);
+  if (!failure) return null;
+  const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
+  const refuse = (result: CommandResult): CommandResult =>
+    mutating ? { ...result, data: { mutationOutcome: "not_applied", timelineChanged: false } } : result;
+  if (failFast) return Promise.resolve(refuse(failure));
+  return (async () => {
+    const deadline = Date.now() + Math.min(BRIDGE_HEARTBEAT_GRACE_MS, options?.timeoutMs || DEFAULT_TIMEOUT_MS);
+    let latest: CommandResult | null = failure;
+    while (latest && Date.now() < deadline) {
+      assertInvocationNotCancelled();
+      await new Promise((resolve) => setTimeout(resolve, BRIDGE_HEARTBEAT_RECHECK_MS));
+      const refreshed = getBridgeLiveness(options);
+      // A known stale connector must actually refresh before publication.
+      if (refreshed.state !== "unknown") latest = heartbeatFailure(refreshed, options?.hostLabel);
+    }
+    return latest ? refuse(latest) : null;
+  })();
 }
 
 /** Exclusive open establishes ownership before any bytes are written. */
@@ -798,9 +846,10 @@ async function sendCommandUnchecked(
   const timeoutMs = options?.timeoutMs || DEFAULT_TIMEOUT_MS;
   assertBridgeDirectoryUsable(tempDir);
 
-  if (options?.failFastOnUnreadyHeartbeat || options?.requireHeartbeat) {
-    const failure = heartbeatFailure(getBridgeLiveness(options), options.hostLabel, options.requireHeartbeat === true);
-    if (failure) return failure;
+  const pendingRefusal = unreadyHeartbeatRefusal(options);
+  if (pendingRefusal) {
+    const refusal = await pendingRefusal;
+    if (refusal) return refusal;
   }
 
   const id = randomUUID() + (options?.hostEngine === "headless" ? ".headless" : "");
@@ -878,9 +927,10 @@ async function sendRawCommandUnchecked(
   const timeoutMs = options?.timeoutMs || DEFAULT_TIMEOUT_MS;
   assertBridgeDirectoryUsable(tempDir);
 
-  if (options?.failFastOnUnreadyHeartbeat || options?.requireHeartbeat) {
-    const failure = heartbeatFailure(getBridgeLiveness(options), options.hostLabel, options.requireHeartbeat === true);
-    if (failure) return failure;
+  const pendingRefusal = unreadyHeartbeatRefusal(options);
+  if (pendingRefusal) {
+    const refusal = await pendingRefusal;
+    if (refusal) return refusal;
   }
 
   const id = randomUUID();
