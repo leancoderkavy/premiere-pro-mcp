@@ -823,7 +823,18 @@ export function buildCaptionPlan(allSegments: TranscriptSegment[], options: Capt
         if (!joined) {
           const after = groups[i + 2];
           const tail = nxt.words[nxt.words.length - 1];
-          if (after && after.kind === g.kind && !after.label && after.words[0].speaker === tail.speaker && !after.words[0].cue_start && breakPenalty(gramOf(tail), gramOf(after.words[0]), "line") >= 8) break;
+          if (after && after.kind === g.kind && !after.label && after.words[0].speaker === tail.speaker && !after.words[0].cue_start && breakPenalty(gramOf(tail), gramOf(after.words[0]), "line") >= 8) {
+            // The short word takes the whole pair when the three fit, so it is not left on screen for a few frames.
+            if (!isShort || g.words.length + nxt.words.length + after.words.length > 3) break;
+            g.notes.push({
+              rule: "single_word",
+              action: "merged",
+              detail: `"${last.text}" is under 8 frames, so it shows with "${[...nxt.words, ...after.words].map((w) => w.text).join(" ")}"`,
+            });
+            g.words = [...g.words, ...nxt.words, ...after.words];
+            groups.splice(i + 1, 2);
+            continue;
+          }
         }
         g.notes.push({
           rule: "single_word",

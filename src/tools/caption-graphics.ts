@@ -55,6 +55,9 @@ export const UNBOUNDED_TRACK_END_SECONDS = 1_000_000_000;
 /** Start times above this lose tick precision as doubles. */
 const MAX_START_SECONDS = 8 * 3600;
 
+/** Shortest word clip in word_mode single / accumulate, matching the planner's single_word rule. */
+export const DEFAULT_MIN_WORD_FRAMES = 8;
+
 export const WORD_MODES = ["off", "single", "accumulate"] as const;
 export const PLACEMENTS = ["template", "safe_bottom", "safe_middle", "safe_top"] as const;
 export const FIT_MODES = ["both", "rebreak", "shrink", "none"] as const;
@@ -71,6 +74,8 @@ export interface CaptionGraphicsOptions {
   color_field?: string;
   name_prefix: string;
   word_mode: WordMode;
+  /** word_mode single / accumulate: a word clip shorter than this many frames joins the next word's clip. */
+  min_word_frames: number;
   safe_area?: CaptionSafeAreaId;
   placement: Placement;
   fit: FitMode;
@@ -171,6 +176,8 @@ export function parseGraphicsOptions(args: Record<string, unknown>): CaptionGrap
   if (typeof prefix !== "string" || !prefix.trim() || prefix.length > 40 || prefix !== prefix.trim() || /[\u0000-\u001f]/.test(prefix)) fail("name_prefix must be 1 to 40 characters without leading or trailing spaces or control characters");
   const word_mode = (args.word_mode ?? "off") as WordMode;
   if (!WORD_MODES.includes(word_mode)) fail(`word_mode must be one of: ${WORD_MODES.join(", ")}`);
+  const min_word_frames = args.min_word_frames === undefined ? DEFAULT_MIN_WORD_FRAMES : args.min_word_frames;
+  if (!Number.isInteger(min_word_frames) || (min_word_frames as number) < 1 || (min_word_frames as number) > 30) fail("min_word_frames must be an integer from 1 to 30");
   const placement = (args.placement ?? "template") as Placement;
   if (!PLACEMENTS.includes(placement)) fail(`placement must be one of: ${PLACEMENTS.join(", ")}`);
   const fit = (args.fit ?? "both") as FitMode;
@@ -192,6 +199,7 @@ export function parseGraphicsOptions(args: Record<string, unknown>): CaptionGrap
     ...(color_field !== undefined ? { color_field } : {}),
     name_prefix: prefix,
     word_mode,
+    min_word_frames: min_word_frames as number,
     ...(args.safe_area !== undefined ? { safe_area: args.safe_area as CaptionSafeAreaId } : {}),
     placement,
     fit,
@@ -270,9 +278,10 @@ interface Piece {
 }
 
 /** One piece per caption (word_mode off), per word (single) or per growing text (accumulate). */
-function piecesOf(plan: CaptionPlan, fps: number, mode: WordMode, finalLines: (c: PlanCaption) => string[], warnings: string[]): Piece[] {
+function piecesOf(plan: CaptionPlan, fps: number, mode: WordMode, minFrames: number, finalLines: (c: PlanCaption) => string[], warnings: string[], merges: WordMergeEntry[]): Piece[] {
   const pieces: Piece[] = [];
-  let lostWords = 0;
+  let sharedWords = 0;
+  let shortCaptions = 0;
   let unaligned = 0;
   for (const caption of plan.captions) {
     const startFrame = Math.round(caption.start * fps);
@@ -282,6 +291,7 @@ function piecesOf(plan: CaptionPlan, fps: number, mode: WordMode, finalLines: (c
     const words = caption.words;
     const wholeCaption = mode === "off" || caption.kind !== "speech" || words.length < 2;
     if (wholeCaption) {
+      if (mode !== "off" && caption.kind === "speech" && endFrame - startFrame < minFrames) shortCaptions++;
       pieces.push({ caption, start_frame: startFrame, end_frame: endFrame, lines });
       continue;
     }
@@ -297,23 +307,62 @@ function piecesOf(plan: CaptionPlan, fps: number, mode: WordMode, finalLines: (c
       const t = caption.highlight?.[k] ?? words[k].start;
       const f = Math.round(t * fps);
       if (f >= endFrame || f <= kept[kept.length - 1].f) {
-        if (mode === "single") lostWords++;
+        if (mode === "single") sharedWords++;
         continue;
       }
       kept.push({ w: k, f });
     }
-    kept.forEach((entry, j) => {
-      const next = kept[j + 1];
-      const isLast = j === kept.length - 1;
+    // A clip of a few frames shows nothing readable, and a template's in and out animation can
+    // leave it blank: a short word joins the next word's clip (the last one joins the previous).
+    // A rounded boundary may coincide with its neighbour or the caption end.
+    // Keep its text in the preceding interval instead of losing the word.
+    const groups = kept.map((entry, i) => {
+      const stop = kept[i + 1]?.w ?? words.length;
+      return { ws: Array.from({ length: stop - entry.w }, (_, j) => entry.w + j), f: entry.f };
+    });
+    for (let j = 0; j < groups.length && groups.length > 1; ) {
+      const end = j + 1 < groups.length ? groups[j + 1].f : endFrame;
+      if (end - groups[j].f >= minFrames) {
+        j++;
+        continue;
+      }
+      if (j + 1 < groups.length) {
+        groups[j].ws.push(...groups[j + 1].ws);
+        groups.splice(j + 1, 1);
+      } else {
+        groups[j - 1].ws.push(...groups[j].ws);
+        groups.splice(j, 1);
+        j--;
+      }
+    }
+    if (endFrame - groups[0].f < minFrames && groups.length === 1) shortCaptions++;
+    groups.forEach((group, j) => {
+      const next = groups[j + 1];
+      const isLast = j === groups.length - 1;
+      const end = next ? next.f : endFrame;
+      const lastWord = group.ws[group.ws.length - 1];
+      if (group.ws.length > 1) merges.push({ n: caption.n, word_index: group.ws[0], words: group.ws.map((w) => words[w].text), frames: end - group.f });
       let pieceLines: string[];
-      if (mode === "single") pieceLines = [words[entry.w].text];
-      else pieceLines = linesUpToToken(lines, isLast ? tokens.length - 1 : ends[entry.w]);
-      pieces.push({ caption, word_index: entry.w, start_frame: entry.f, end_frame: next ? next.f : endFrame, lines: pieceLines });
+      if (mode === "single") pieceLines = [group.ws.map((w) => words[w].text).join(" ")];
+      else pieceLines = linesUpToToken(lines, isLast ? tokens.length - 1 : ends[lastWord]);
+      pieces.push({ caption, word_index: group.ws[0], start_frame: group.f, end_frame: end, lines: pieceLines });
     });
   }
-  if (lostWords) warnings.push(`word_mode single: ${lostWords} word(s) were too short to hold a frame and were not shown as their own clip.`);
+  if (merges.length) warnings.push(`word_mode ${mode}: ${merges.length} clip(s) show two or more words because a word alone would last under ${minFrames} frames (min_word_frames); see word_merges.`);
+  if (shortCaptions) warnings.push(`word_mode ${mode}: ${shortCaptions} caption(s) last under ${minFrames} frames as a whole and may show no readable text, especially with a template that animates in or out.`);
+  if (sharedWords) warnings.push(`word_mode single: ${sharedWords} word(s) were too short to hold a frame and share the preceding clip.`);
   if (unaligned) warnings.push(`word_mode accumulate: ${unaligned} caption(s) had words that did not line up with their text and are shown as one clip each.`);
   return pieces;
+}
+
+export interface WordMergeEntry {
+  /** Caption number. */
+  n: number;
+  /** Index of the first word in the caption. */
+  word_index: number;
+  words: string[];
+  /** Length of the merged clip in frames. */
+  frames: number;
 }
 
 export interface BuiltClips {
@@ -323,6 +372,8 @@ export interface BuiltClips {
   /** The most lines a caption can have here: the plan's max_lines, or the template's line fields when fewer. */
   effective_max_lines: number;
   outside_safe: OutsideSafeEntry[];
+  /** Word clips that show two or more words because of min_word_frames. */
+  word_merges: WordMergeEntry[];
   warnings: string[];
   font_size_px: number;
   safe_area: CaptionSafeAreaId;
@@ -367,7 +418,8 @@ export function buildGraphicsClips(plan: CaptionPlan, frame: FrameInfo, options:
     }
   }
 
-  const pieces = piecesOf(plan, frame.exact_fps, options.word_mode, (c) => fitted.get(c.n) ?? c.lines, warnings);
+  const wordMerges: WordMergeEntry[] = [];
+  const pieces = piecesOf(plan, frame.exact_fps, options.word_mode, options.word_mode === "off" ? 1 : options.min_word_frames, (c) => fitted.get(c.n) ?? c.lines, warnings, wordMerges);
   if (pieces.length > MAX_CAPTION_GRAPHICS_CLIPS) fail(`This plan makes ${pieces.length} clips; at most ${MAX_CAPTION_GRAPHICS_CLIPS} per call. Caption a part of the transcript at a time (from_s / to_s) and give each part its own name_prefix (for example "Caption A", "Caption B"): a later call with the same name_prefix removes the earlier part.`);
   const digits = Math.max(3, String(pieces.length).length);
   const outsideSeen = new Set<number>();
@@ -436,7 +488,7 @@ export function buildGraphicsClips(plan: CaptionPlan, frame: FrameInfo, options:
     const wide = rebreaks.filter((r) => r.exceeds_width).length;
     warnings.push(`${rebreaks.length} caption${rebreaks.length === 1 ? " was" : "s were"} re-broken into at most ${lineFields} line${lineFields === 1 ? "" : "s"}: the template has ${lineFields} line field${lineFields === 1 ? "" : "s"} and the plan up to ${plan.settings.max_lines} lines (see rebreaks).${wide ? ` ${wide} of them need${wide === 1 ? "s" : ""} a line wider than the safe area at this size: ${options.fit === "none" ? "fit is none, so they are listed in outside_safe" : "they were shrunk or listed in refits / outside_safe"}.` : ""}`);
   }
-  return { clips, refits, rebreaks, effective_max_lines: maxLines, outside_safe: outside, warnings, font_size_px: fontSizePx, safe_area: area.id };
+  return { clips, refits, rebreaks, effective_max_lines: maxLines, outside_safe: outside, word_merges: wordMerges, warnings, font_size_px: fontSizePx, safe_area: area.id };
 }
 
 // ---------- host scripts ----------
@@ -882,7 +934,8 @@ export function getCaptionGraphicsTools(bridgeOptions: BridgeOptions) {
           },
           color_field: { type: "string", minLength: 1, maxLength: 200, description: "Display name of the template's colour control, set to the speaker colour (speaker_style color) with setColorValue and read back. Without it, speaker colours are not applied (a warning says so; use speaker_style label or hyphen)." },
           name_prefix: { type: "string", minLength: 1, maxLength: 40, description: "Clip names are '<name_prefix> 001', '<name_prefix> 002', ... Default 'Caption'. Earlier clips with exactly this name pattern on the track are the ones replaced, so captioning a long transcript in parts (from_s / to_s) needs a different name_prefix per part, for example 'Caption A', 'Caption B'." },
-          word_mode: { type: "string", enum: [...WORD_MODES], description: "off (default): one clip per caption. single: one clip per word, from the word's highlight time (word start minus the highlight lead) to the next word's, the last to the caption end. accumulate: one clip per word showing the caption's words up to that word, in the caption's own line breaks." },
+          word_mode: { type: "string", enum: [...WORD_MODES], description: "off (default): one clip per caption. single: one clip per word (words whose highlight time rounds to the same frame, or to the caption end, share the clip before them), from the word's highlight time (word start minus the highlight lead) to the next word's, the last to the caption end. accumulate: one clip per word showing the caption's words up to that word, in the caption's own line breaks. A word shorter than min_word_frames shares the next word's clip. Every clip plays the template from its start, so a template that animates in or out restarts on every word (a blank frame or flicker between words): use a template without in/out animation for these modes." },
+          min_word_frames: { type: "integer", minimum: 1, maximum: 30, description: `word_mode single / accumulate: shortest word clip in frames, default ${DEFAULT_MIN_WORD_FRAMES}. A shorter word joins the next word's clip (the caption's last word joins the previous one) and is listed in word_merges. Clips of a few frames are unreadable and can render blank with an animated template. 1 keeps one clip per word.` },
           safe_area: { type: "string", enum: Object.keys(CAPTION_SAFE_AREAS), description: "Safe area for the fit estimate and placement. Default reels_9_16 for a frame taller than wide, else landscape_16_9." },
           placement: { type: "string", enum: [...PLACEMENTS], description: "template (default): leave the template's position. safe_bottom, safe_middle, safe_top: set Motion Position so the estimated text box sits against that part of the safe area, assuming the template's text is centred on the frame." },
           fit: { type: "string", enum: [...FIT_MODES], description: "both (default): re-break lines, then shrink. rebreak, shrink, or none (report only). Estimated from character counts." },
@@ -1225,6 +1278,9 @@ async function runAddCaptionGraphics(args: Record<string, unknown>, bridgeOption
         outside_safe: built.outside_safe.slice(0, MAX_REPORTED_CLIPS),
         outside_safe_count: built.outside_safe.length,
       },
+      min_word_frames: options.word_mode === "off" ? null : options.min_word_frames,
+      word_merge_count: built.word_merges.length,
+      word_merges: built.word_merges.slice(0, MAX_REPORTED_CLIPS),
       warnings,
       host_limitations: [...HOST_LIMITATIONS],
     },
