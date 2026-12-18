@@ -50,9 +50,9 @@ Example: Set opacity to 50% on all video clips
       var clip = track.clips[c];
       for (var i = 0; i < clip.components.numItems; i++) {
         var comp = clip.components[i];
-        if (comp.displayName === "Opacity") {
+        if (comp.matchName === "AE.ADBE Opacity") {
           for (var p = 0; p < comp.properties.numItems; p++) {
-            if (comp.properties[p].displayName === "Opacity") {
+            if (__videoIntrinsicPropertyMatches(comp.properties[p], "Opacity")) {
               comp.properties[p].setValue(50, true);
               count++;
             }

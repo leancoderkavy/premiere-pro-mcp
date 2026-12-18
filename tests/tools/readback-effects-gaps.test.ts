@@ -20,6 +20,7 @@ function evaluate(script: string, extras: Record<string, unknown>) {
     __resolveProperty: (component: { properties: unknown[] }) => ({ property: component.properties[0], index: 0 }),
     __readColorValue: () => null,
     __isBuiltInComponent: () => false,
+    __effectNameMatches: (actual: unknown, wanted: string) => String(actual) === wanted,
     __componentMatchName: () => "",
     ...extras,
   }));

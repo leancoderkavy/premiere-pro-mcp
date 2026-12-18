@@ -355,7 +355,7 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
         base.action = "unchanged";
         return record(base);
       }
-      if (componentName === "Opacity" && srcProp.displayName === "Blend Mode") {
+      if (__effectNameMatches(componentName, "Opacity") && __videoIntrinsicPropertyMatches(srcProp, "Blend Mode")) {
         base.reason = "Source and target Blend Mode differ, and legacy CEP cross-clip enum writes can corrupt Blend Mode (issue #243); no write was attempted. Use set_blend_mode, then confirm with get_effect_properties.";
         return skip(base);
       }
@@ -402,7 +402,7 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
       var tgtComp = findNth(tgt, matchName, occurrence);
       var componentEntry = { component: componentName, matchName: matchName, occurrence: occurrence, action: "matched_existing", status: "ok" };
       if (!tgtComp) {
-        if (isIntrinsic(componentName)) {
+        if (isIntrinsic(componentName) || __isBuiltInComponent(comp)) {
           componentEntry.action = "none";
           componentEntry.status = "not_copied";
           componentEntry.reason = "Intrinsic component is not present on the target clip and cannot be added.";
@@ -756,7 +756,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
               skipped.push({ property: srcProp.displayName, reason: "No unambiguous matching property on the target effect; no write was attempted." });
               continue;
             }
-            if (srcProp.displayName === "Blend Mode") {
+            if (__videoIntrinsicPropertyMatches(srcProp, "Blend Mode")) {
               skipped.push({ property: srcProp.displayName, reason: "Legacy CEP enum writes can corrupt Blend Mode; no write was attempted." });
               continue;
             }
@@ -1094,7 +1094,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
             var comp = clip.components[i];
             if (comp.matchName === "AE.ADBE Opacity" || comp.displayName === "Opacity") {
               for (var p = 0; p < comp.properties.numItems; p++) {
-                if (comp.properties[p].displayName === "Blend Mode") { blendProperty = comp.properties[p]; break; }
+                if (__videoIntrinsicPropertyMatches(comp.properties[p], "Blend Mode")) { blendProperty = comp.properties[p]; break; }
               }
               break;
             }

@@ -2198,10 +2198,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var clip = result.clip;
           var antiFlicker = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "Motion") {
+            if (__componentIs(clip.components[i], "Motion", "AE.ADBE Motion")) {
               for (var p = 0; p < clip.components[i].properties.numItems; p++) {
-                var pName = clip.components[i].properties[p].displayName;
-                if (pName === "Anti-flicker Filter") {
+                if (__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Anti-flicker Filter")) {
                   antiFlicker = clip.components[i].properties[p];
                   break;
                 }
@@ -2305,7 +2304,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var clip = result.clip;
           var motion = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "Motion") { motion = clip.components[i]; break; }
+            if (__componentIs(clip.components[i], "Motion", "AE.ADBE Motion")) { motion = clip.components[i]; break; }
           }
           if (!motion) return __error("Motion component not found");
 
@@ -2315,9 +2314,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var uniformIndices = [], heightIndices = [], widthIndices = [];
           for (var p = 0; p < motion.properties.numItems; p++) {
             var prop = motion.properties[p];
-            if (prop.displayName === "Uniform Scale") { uniform = prop; uniformIndices.push(p); }
-            else if (prop.displayName === "Scale Width") { width = prop; widthIndices.push(p); }
-            else if (prop.displayName === "Scale Height" || prop.displayName === "Scale") { height = prop; heightIndices.push(p); }
+            if (__videoIntrinsicPropertyMatches(prop, "Uniform Scale")) { uniform = prop; uniformIndices.push(p); }
+            else if (__videoIntrinsicPropertyMatches(prop, "Scale Width")) { width = prop; widthIndices.push(p); }
+            else if (__videoIntrinsicPropertyMatches(prop, "Scale Height") || __videoIntrinsicPropertyMatches(prop, "Scale")) { height = prop; heightIndices.push(p); }
           }
           if (uniformIndices.length > 1) return __error("Motion Uniform Scale is ambiguous at property indices [" + uniformIndices.join(", ") + "]; nothing was changed.");
           if (widthIndices.length > 1) return __error("Motion Scale Width is ambiguous at property indices [" + widthIndices.join(", ") + "]; nothing was changed.");

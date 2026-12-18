@@ -381,8 +381,8 @@ describe("PR #3 follow-ups — color_correct and export_sequence", () => {
   it("color_correct only emits setters for the controls it was given", async () => {
     const code = await codeFor(effects.color_correct, { node_id: "clip1", exposure: 1.5 });
 
-    expect(code).toContain('name === "Exposure"');
-    expect(code).not.toContain('name === "Saturation"');
+    expect(code).toContain('__lumetriNameMatches(name, "Exposure")');
+    expect(code).not.toContain('__lumetriNameMatches(name, "Saturation")');
   });
 
   it("export_sequence finds its default preset without hardcoding a version year", async () => {

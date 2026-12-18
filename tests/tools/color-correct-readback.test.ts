@@ -9,9 +9,9 @@ import { getEffectsTools } from "../../src/tools/effects.js";
 const send = vi.mocked(sendCommand);
 const tool = getEffectsTools({ tempDir: "/tmp/color-correct", timeoutMs: 5000 }).color_correct;
 function collection<T>(values: T[]) { return Object.assign(values, { numItems: values.length }); }
-function host(options: { missingCatalog?: boolean; ignoreAdd?: boolean; existing?: boolean; ignoredWrite?: boolean; localized?: boolean; throwAfterAdd?: boolean; duplicateSaturation?: boolean; sectionedSaturation?: boolean; missingBasicCorrection?: boolean } = {}) {
+function host(options: { missingCatalog?: boolean; ignoreAdd?: boolean; existing?: boolean; ignoredWrite?: boolean; localized?: boolean; locale?: "pt-BR" | "es-ES"; throwAfterAdd?: boolean; duplicateSaturation?: boolean; sectionedSaturation?: boolean; missingBasicCorrection?: boolean } = {}) {
   let value = 0;
-  const property = { displayName: options.localized ? "Exposición" : "Exposure", setValue: vi.fn((next: number) => { if (!options.ignoredWrite) value = next; }), getValue: () => value };
+  const property = { displayName: options.localized ? "Belichtung" : options.locale === "pt-BR" ? "Exposição" : options.locale === "es-ES" ? "Exposición" : "Exposure", setValue: vi.fn((next: number) => { if (!options.ignoredWrite) value = next; }), getValue: () => value };
   let firstSaturationValue = 100;
   const saturation = { displayName: "Saturation", setValue: vi.fn((next: number) => { firstSaturationValue = next; }), getValue: () => firstSaturationValue };
   const secondSaturation = { displayName: "Saturation", setValue: vi.fn(), getValue: () => 100 };
@@ -22,12 +22,13 @@ function host(options: { missingCatalog?: boolean; ignoreAdd?: boolean; existing
   const lumetriProperties = options.sectionedSaturation
     ? sectionedProperties
     : [property, ...(options.duplicateSaturation ? [saturation, secondSaturation] : [])];
-  const lumetri = { displayName: "Lumetri Color", properties: collection(lumetriProperties) };
+  const lumetriName = options.locale === "pt-BR" ? "Cor de Lumetri" : options.locale === "es-ES" ? "Color de Lumetri" : "Lumetri Color";
+  const lumetri = { displayName: lumetriName, properties: collection(lumetriProperties) };
   const components = collection(options.existing ? [lumetri] : []);
   const clip = { nodeId: "c1", name: "Video", start: { ticks: "0" }, components };
   const add = vi.fn(() => { if (!options.ignoreAdd) { components.push(lumetri); components.numItems = components.length; } if (options.throwAfterAdd) throw Error("partial add"); });
   const qeClip = { type: "Clip", name: "Video", start: { ticks: "0" }, addVideoEffect: add };
-  const qeProject = { getActiveSequence: () => ({ getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => qeClip }) }), getVideoEffectList: () => collection([{ name: options.missingCatalog ? "Other" : "Lumetri Color" }]), getVideoEffectByName: (name: string) => ({ name }) };
+  const qeProject = { getActiveSequence: () => ({ getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => qeClip }) }), getVideoEffectList: () => collection([{ name: options.missingCatalog ? "Other" : lumetriName }]), getVideoEffectByName: (name: string) => ({ name }) };
   const app = { enableQE: vi.fn(), project: { activeSequence: { videoTracks: { numTracks: 1, 0: { clips: collection([clip]) } }, audioTracks: { numTracks: 0 } } } };
   send.mockImplementation(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, { app, qe: { project: qeProject } }))));
   return { add, property, saturation, secondSaturation, lumetri };
@@ -61,6 +62,19 @@ describe("color_correct verified receipts (#720)", () => {
     await expect(tool.handler({ node_id: "c1", exposure: 0.5 })).resolves.toMatchObject({ success: false, data: { colorCorrected: false, timelineChanged: false, outcome: "not_applied" } });
     expect(state.add).not.toHaveBeenCalled();
     expect(state.property.setValue).not.toHaveBeenCalled();
+  });
+  it.each(["pt-BR", "es-ES"] as const)("adds and sets Lumetri by its %s display names", async (locale) => {
+    const state = host({ locale });
+    await expect(tool.handler({ node_id: "c1", exposure: 0.5 })).resolves.toMatchObject({
+      success: true, data: { colorCorrected: true, verified: true, changes: { exposure: 0.5 } },
+    });
+    expect(state.add).toHaveBeenCalledTimes(1);
+    expect(state.property.setValue).toHaveBeenCalledWith(0.5, true);
+  });
+  it("reuses an existing pt-BR Lumetri instead of adding a second one", async () => {
+    const state = host({ locale: "pt-BR", existing: true });
+    await expect(tool.handler({ node_id: "c1", exposure: -0.25 })).resolves.toMatchObject({ success: true, data: { changes: { exposure: -0.25 } } });
+    expect(state.add).not.toHaveBeenCalled();
   });
   it("refuses duplicate Lumetri display names with their indices before writing", async () => {
     const state = host({ existing: true, duplicateSaturation: true });

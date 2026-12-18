@@ -78,7 +78,7 @@ function isHighpassCutoff(effectName: unknown, propertyName: unknown): boolean {
 // audioVolume / AE.ADBE Volume forms the intrinsic checks already accept) and
 // its Level label in the supported locales (es-ES "Nivel"; see track-targeting).
 const VOLUME_MATCH_NAME = /^(Internal Volume |audioVolume$|AE\.ADBE Volume$)/;
-const VOLUME_LEVEL_NAMES: readonly unknown[] = ["Level", "Nivel"];
+const VOLUME_LEVEL_NAMES: readonly unknown[] = ["Level", "Nivel", "Nível"];
 
 function isVolumeLevel(matchName: unknown, propertyName: unknown): boolean {
   return typeof matchName === "string" && VOLUME_MATCH_NAME.test(matchName) && VOLUME_LEVEL_NAMES.includes(propertyName);

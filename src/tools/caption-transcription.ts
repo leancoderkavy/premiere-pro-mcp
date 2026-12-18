@@ -161,7 +161,7 @@ export function buildSequenceAudioScript(sequenceId: string | null): string {
         try { matchName = String(component.matchName || ""); } catch (eMatch) {}
         if (matchName.indexOf("Internal Volume") === 0 || displayName === "Volume") {
           for (var pi = 0; pi < component.properties.numItems; pi++) {
-            if (String(component.properties[pi].displayName) === "Level") { volumeLevel = component.properties[pi]; break; }
+            if (__videoIntrinsicPropertyMatches(component.properties[pi], "Level")) { volumeLevel = component.properties[pi]; break; }
           }
         } else if (matchName.indexOf("Internal Channel Volume") === 0 || displayName === "Channel Volume") {
           __checkIntrinsic("Channel Volume", component, true);

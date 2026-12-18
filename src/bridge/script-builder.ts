@@ -718,29 +718,88 @@ function __readColorValue(prop) {
 }
 // Built-in Motion/Opacity components have stable match names, but their
 // property display names are localized. These es-ES labels were measured on
-// Premiere 26.5.2 (#722); unknown labels fail closed rather than guessing an
-// ordinal or a property match name that the CEP API has not confirmed.
+// Premiere 26.5.2 (#722). The pt-BR labels were read live from a pt-BR
+// Premiere (Opacidade, Posição, Escala, Dimensionar largura, Dimensionar
+// uniformemente, Rotação, Ponto de ancoragem, Filtro anti-cintilação) and the
+// rest match Premiere 2027's own pt_BR string dictionary. Unknown labels fail
+// closed rather than guessing an ordinal or a property match name that the
+// CEP API has not confirmed.
+var __LOCALIZED_INTRINSIC_PROPERTY_NAMES = {
+  "Opacity": ["Opacidad", "Opacidade"],
+  "Blend Mode": ["Modo de mesclagem"],
+  "Position": ["Posición", "Posição"],
+  "Scale": ["Escala"],
+  "Scale Height": ["Altura de escala", "Dimensionar altura"],
+  "Scale Width": ["Anchura de escala", "Dimensionar largura"],
+  "Uniform Scale": ["Escala uniforme", "Dimensionar uniformemente"],
+  "Rotation": ["Rotación", "Rotação"],
+  "Anchor Point": ["Ponto de ancoragem"],
+  "Anti-flicker Filter": ["Filtro anti-cintilação"],
+  "Level": ["Nivel", "Nível"]
+};
+function __localizedNameMatches(table, actual, wanted) {
+  actual = String(actual);
+  if (actual === wanted) return true;
+  var names = table.hasOwnProperty(wanted) ? table[wanted] : null;
+  if (!names) return false;
+  for (var i = 0; i < names.length; i++) if (actual === names[i]) return true;
+  return false;
+}
 function __videoIntrinsicPropertyMatches(property, wanted) {
   if (!property) return false;
-  var actual = String(property.displayName);
-  if (actual === wanted) return true;
-  var spanish = {
-    "Opacity": "Opacidad",
-    "Position": "Posición",
-    "Scale": "Escala",
-    "Scale Height": "Altura de escala",
-    "Scale Width": "Anchura de escala",
-    "Uniform Scale": "Escala uniforme",
-    "Rotation": "Rotación"
-  };
-  return actual === spanish[wanted];
+  return __localizedNameMatches(__LOCALIZED_INTRINSIC_PROPERTY_NAMES, property.displayName, wanted);
 }
 function __propertyNameMatches(actual, wanted, component) {
   actual = String(actual);
   wanted = String(wanted);
-  if (actual === wanted) return true;
-  var aliased = (wanted === "Scale" && actual === "Scale Height") || (wanted === "Scale Height" && actual === "Scale");
+  if (__localizedNameMatches(__LOCALIZED_INTRINSIC_PROPERTY_NAMES, actual, wanted)) return true;
+  var aliased = (wanted === "Scale" && __localizedNameMatches(__LOCALIZED_INTRINSIC_PROPERTY_NAMES, actual, "Scale Height")) ||
+    (wanted === "Scale Height" && __localizedNameMatches(__LOCALIZED_INTRINSIC_PROPERTY_NAMES, actual, "Scale"));
   return aliased && __isUniformScale(component);
+}
+// Effect display names Premiere localizes (English key, then es-ES and pt-BR
+// labels from Premiere 2027's string dictionaries). Match names are stable, so
+// callers check them first when one is known.
+var __LOCALIZED_EFFECT_NAMES = {
+  "Lumetri Color": ["Color de Lumetri", "Cor de Lumetri"],
+  "Warp Stabilizer": ["Estabilizador de deformación", "Estabilizador de distorção"],
+  "Motion": ["Movimiento", "Movimento"],
+  "Opacity": ["Opacidad", "Opacidade"]
+};
+function __effectNameMatches(actual, wanted) {
+  return __localizedNameMatches(__LOCALIZED_EFFECT_NAMES, actual, wanted);
+}
+function __componentIs(component, wanted, matchName) {
+  if (!component) return false;
+  var match = "";
+  try { match = String(component.matchName || ""); } catch (eMatch) {}
+  if (matchName && match === matchName) return true;
+  var name = "";
+  try { name = String(component.displayName || ""); } catch (eName) {}
+  return __effectNameMatches(name, wanted);
+}
+// Lumetri Color section headers and Basic Correction controls, keyed by the
+// English label, with es-ES and pt-BR labels from Premiere 2027's
+// MediaCore/AEFilters/AELumetri string dictionary entries.
+var __LOCALIZED_LUMETRI_NAMES = {
+  "Basic Correction": ["Corrección básica", "Correção básica"],
+  "Creative": ["Creativo", "Criação"],
+  "Curves": ["Curvas"],
+  "Color Wheels & Match": ["Coincidencia y ruedas de color", "Discos e correspondência de cores"],
+  "HSL Secondary": ["HSL secundario", "HSL secundário"],
+  "Vignette": ["Viñeta", "Vinheta"],
+  "Exposure": ["Exposición", "Exposição"],
+  "Contrast": ["Contraste"],
+  "Highlights": ["Resaltados", "Realces"],
+  "Shadows": ["Sombras"],
+  "Whites": ["Blancos", "Brancos"],
+  "Blacks": ["Negros", "Pretos"],
+  "Temperature": ["Temperatura"],
+  "Tint": ["Tinción", "Tonalidade"],
+  "Saturation": ["Saturación", "Saturação"]
+};
+function __lumetriNameMatches(actual, wanted) {
+  return __localizedNameMatches(__LOCALIZED_LUMETRI_NAMES, actual, wanted);
 }
 function __availablePropertyNames(component) {
   var names = [];
@@ -1467,7 +1526,7 @@ function __qeTransitionObject(kind, entry) {
 // the Spanish UI vocabulary for families not yet seen live on a component
 // (Time Remapping, Panner, Shape); adding a name to this table only ever
 // prevents a removal, so vocabulary entries are fail-safe.
-var __BUILT_IN_COMPONENTS = { "Opacity": true, "Motion": true, "Time Remapping": true, "Volume": true, "Channel Volume": true, "Panner": true, "Vector Motion": true, "Text": true, "Shape": true, "Opacidad": true, "Movimiento": true, "Movimiento del vector": true, "Volumen": true, "Volumen del canal": true, "Balance": true, "Equilibrio": true, "Tiempo de reconfiguración": true, "Paneo de balance": true, "Texto": true, "Forma": true };
+var __BUILT_IN_COMPONENTS = { "Opacity": true, "Motion": true, "Time Remapping": true, "Volume": true, "Channel Volume": true, "Panner": true, "Vector Motion": true, "Text": true, "Shape": true, "Opacidad": true, "Movimiento": true, "Movimiento del vector": true, "Volumen": true, "Volumen del canal": true, "Balance": true, "Equilibrio": true, "Tiempo de reconfiguración": true, "Paneo de balance": true, "Texto": true, "Forma": true, "Opacidade": true, "Movimento": true, "Movimento do vetor": true, "Remapeamento de tempo": true, "Volume do canal": true, "Panorâmica": true, "Equilíbrio": true };
 // Match names do not change with the host language. Seen live on Premiere
 // 25.2.3 (#674): video "AE.ADBE Opacity", "AE.ADBE Motion"; graphics
 // "AE.ADBE Graphic Group" (Vector Motion), "AE.ADBE Text"; audio "Internal
@@ -1503,7 +1562,7 @@ function __isBuiltInComponent(component) {
 // English/Spanish display names also count; Balance and Pan take raw values
 // (set_clip_pan writes -100..100), so misreading them as normalized effects
 // must be avoided.
-var __INTRINSIC_AUDIO_DISPLAY_NAMES = { "Volume": true, "Channel Volume": true, "Panner": true, "Balance": true, "Volumen": true, "Volumen del canal": true, "Equilibrio": true, "Paneo de balance": true };
+var __INTRINSIC_AUDIO_DISPLAY_NAMES = { "Volume": true, "Channel Volume": true, "Panner": true, "Balance": true, "Volumen": true, "Volumen del canal": true, "Equilibrio": true, "Paneo de balance": true, "Volume do canal": true, "Equilíbrio": true, "Panorâmica": true };
 var __INTRINSIC_AUDIO_MATCH_NAMES = { "audioVolume": true, "audioChannelVolume": true, "audioPanner": true, "AE.ADBE Volume": true, "AE.ADBE Channel Volume": true, "AE.ADBE Panner": true };
 function __isIntrinsicAudioComponent(component) {
   var match = __componentMatchName(component);

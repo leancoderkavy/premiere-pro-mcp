@@ -38,6 +38,7 @@ function premiereHost(clipOptions: HostClip = {}) {
       __error: (error: string, data?: unknown) => JSON.stringify({ success: false, error, data }),
       app: { project: { path: "/projects/edit.prproj", documentID: "doc-1", activeSequence: seq } },
       __findClip: () => ({ clip, trackType: clipOptions.trackType ?? "video", trackIndex: 0 }),
+      __videoIntrinsicPropertyMatches: (property: { displayName: unknown }, wanted: string) => String(property.displayName) === wanted,
       File,
     })));
   };

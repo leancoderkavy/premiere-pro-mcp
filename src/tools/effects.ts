@@ -359,7 +359,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
         const setters = controls
           .map(
             (c) => `
-              if (!taken.${c.key} && name === "${c.label}") {
+              if (!taken.${c.key} && __lumetriNameMatches(name, "${c.label}")) {
                 try {
                   writeAttempted = true;
                   prop.setValue(${c.value}, true);
@@ -392,7 +392,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           var hasLumetri = false;
           var lumetri = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "Lumetri Color") {
+            if (__componentIs(clip.components[i], "Lumetri Color", "AE.ADBE Lumetri")) {
               hasLumetri = true;
               lumetri = clip.components[i];
               break;
@@ -411,7 +411,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             var effects = effectCatalog.effects;
             var qeEffect = null;
             for (var i = 0; i < effects.numItems; i++) {
-              if (effects[i].name === "Lumetri Color") {
+              if (__effectNameMatches(effects[i].name, "Lumetri Color")) {
                 qeEffect = __qeEffectObject("video", effects[i]);
                 break;
               }
@@ -420,7 +420,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             qeAttempted = true;
             try { qeClip.addVideoEffect(qeEffect); } catch (eAdd) { qeAddError = String(eAdd); }
             for (var li = 0; li < clip.components.numItems; li++) {
-              if (clip.components[li].displayName === "Lumetri Color") { lumetri = clip.components[li]; break; }
+              if (__componentIs(clip.components[li], "Lumetri Color", "AE.ADBE Lumetri")) { lumetri = clip.components[li]; break; }
             }
             if (!lumetri) {
               return __jsonStringify({ success: false,
@@ -435,7 +435,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           var correctionStart = -1;
           var correctionEnd = lumetri.properties.numItems;
           for (var sectionIndex = 0; sectionIndex < lumetri.properties.numItems; sectionIndex++) {
-            if (String(lumetri.properties[sectionIndex].displayName) === basicCorrectionHeaderName) { correctionStart = sectionIndex + 1; break; }
+            if (__lumetriNameMatches(lumetri.properties[sectionIndex].displayName, basicCorrectionHeaderName)) { correctionStart = sectionIndex + 1; break; }
           }
           // If Basic Correction is unavailable, retain the prior whole-component
           // lookup and ambiguity refusal instead of guessing a section boundary.
@@ -445,7 +445,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
               var nextHeaderName = String(lumetri.properties[nextHeaderIndex].displayName);
               var isSectionHeader = false;
               for (var headerIndex = 0; headerIndex < sectionHeaderNames.length; headerIndex++) {
-                if (nextHeaderName === sectionHeaderNames[headerIndex]) { isSectionHeader = true; break; }
+                if (__lumetriNameMatches(nextHeaderName, sectionHeaderNames[headerIndex])) { isSectionHeader = true; break; }
               }
               if (isSectionHeader) { correctionEnd = nextHeaderIndex; break; }
             }
@@ -456,7 +456,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             var control = [${controls.map((c) => `"${c.label}"`).join(",")}][controlIndex];
             var candidateIndices = [];
             for (var propertyIndex = controlStart; propertyIndex < correctionEnd; propertyIndex++) {
-              if (String(lumetri.properties[propertyIndex].displayName) === control) candidateIndices.push(propertyIndex);
+              if (__lumetriNameMatches(lumetri.properties[propertyIndex].displayName, control)) candidateIndices.push(propertyIndex);
             }
             if (candidateIndices.length > 1) ambiguousControls.push(control + " at property indices [" + candidateIndices.join(", ") + "]");
             else if (candidateIndices.length === 0) missingControls.push(control);
@@ -576,7 +576,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
               var componentName = String(component.displayName || "");
               var matchName = String(component.matchName || "");
               var identity = (componentName + " " + matchName).toLowerCase();
-              if (identity.indexOf("warp stabilizer") >= 0 || identity.indexOf("warp stabiliser") >= 0) {
+              if (identity.indexOf("warp stabilizer") >= 0 || identity.indexOf("warp stabiliser") >= 0 || identity.indexOf("estabilizador de distorção") >= 0 || identity.indexOf("estabilizador de deformación") >= 0) {
                 stabilizer = component;
                 break;
               }
@@ -669,7 +669,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           var effects = effectCatalog.effects;
           var found = false;
           for (var i = 0; i < effects.numItems; i++) {
-            if (effects[i].name === "Warp Stabilizer") {
+            if (__effectNameMatches(effects[i].name, "Warp Stabilizer")) {
               qeClip.addVideoEffect(__qeEffectObject("video", effects[i]));
               found = true;
               break;
@@ -686,7 +686,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             if (typeof afterCount !== "number" || !isFinite(afterCount)) afterCount = null;
             if (afterCount !== null) {
               for (var componentIndex = componentCountBefore; componentIndex < afterCount; componentIndex++) {
-                if (clip.components[componentIndex].displayName === "Warp Stabilizer") stabilizer = clip.components[componentIndex];
+                if (__effectNameMatches(clip.components[componentIndex].displayName, "Warp Stabilizer")) stabilizer = clip.components[componentIndex];
               }
             }
           } catch (componentReadError) { afterCount = null; }
