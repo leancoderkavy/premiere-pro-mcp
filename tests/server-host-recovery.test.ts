@@ -10,7 +10,8 @@ import { existsSync, readdirSync, readFileSync, watch, writeFileSync } from "nod
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/server.js";
-import { inspectHostRecovery } from "../src/bridge/host-lease.js";
+import { inspectHostRecovery, markHostRecovery } from "../src/bridge/host-lease.js";
+import { WORKFLOW_TOOL_PACK_NAMES } from "../src/workflows/tool-packs.js";
 import { cleanupTempDirs, makePrivateBridgeTempDir } from "./helpers/temp-dir.js";
 
 const controls = vi.hoisted(() => ({ afterWrite: undefined as (() => void) | undefined, afterCancellation: undefined as (() => void) | undefined }));
@@ -56,7 +57,7 @@ vi.mock("../src/tools/project.js", async () => {
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { controls.afterWrite = undefined; controls.afterCancellation = undefined; for (const cleanup of cleanups.splice(0)) await cleanup(); cleanupTempDirs(); });
-async function connected() {
+async function connected(toolPacks = "full") {
   const tempDir = makePrivateBridgeTempDir("premiere-server-recovery-");
   const accepted: string[] = [], replied = new Set<string>();
   // Exercise the real private-file transport and ownership lease. This simulated
@@ -100,7 +101,7 @@ async function connected() {
   // ACL checks, so a 500 ms response window can expire before it gets a turn on
   // a loaded machine and turn an accepted fixture write into "not_applied".
   const server = createServer({ tempDir, timeoutMs: 10_000 }, {
-    toolPacks: "full", telemetry: { enabled: false, capture() {}, async shutdown() {} },
+    toolPacks, telemetry: { enabled: false, capture() {}, async shutdown() {} },
   });
   const client = new Client({ name: "server-workflow-recovery-test", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -121,6 +122,22 @@ async function reviewedAcknowledge(client: Client) {
 }
 
 describe("server persists uncertain multi-command host workflows under their lease", () => {
+  it.each(WORKFLOW_TOOL_PACK_NAMES)("lets a session limited to the %s pack clear a lock left by an earlier one", async (pack) => {
+    const { client, tempDir } = await connected(pack);
+    markHostRecovery(tempDir, "unknown_command_outcome");
+    expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(true);
+    await reviewedAcknowledge(client);
+    expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(false);
+  });
+  it("withholds the acknowledgement, not the inspection, without edit authority", async () => {
+    vi.stubEnv("PREMIERE_MCP_CAPABILITIES", "inspect");
+    try {
+      const { client } = await connected("inspection");
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      expect(names).toContain("inspect_operation_recovery");
+      expect(names).not.toContain("acknowledge_operation_recovery");
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("does not lock the bridge when the host refuses before changing anything", async () => {
     const { client, tempDir, accepted } = await connected();
     const refused = await client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "refused" } });

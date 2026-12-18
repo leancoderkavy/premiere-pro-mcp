@@ -5,6 +5,7 @@ import {
   parseExplicitToolList,
   resolveToolPacks,
   unknownExplicitTools,
+  WORKFLOW_TOOL_PACK_NAMES,
 } from "../../src/workflows/tool-packs.js";
 
 describe("workflow tool packs", () => {
@@ -30,6 +31,14 @@ describe("workflow tool packs", () => {
     const report = buildToolPackReport(selection);
     expect(report.selected).toEqual(["essential", "delivery"]);
     expect(report.note).toContain("do not grant capabilities");
+  });
+
+  it.each([
+    ...WORKFLOW_TOOL_PACK_NAMES.map((name) => [name, resolveToolPacks(name, "explicit")] as const),
+    ["explicit list", resolveToolPacks(undefined, undefined, "create_bin")] as const,
+  ])("keeps the recovery pair available with %s", (_name, selection) => {
+    expect(isToolInSelectedPacks("inspect_operation_recovery", selection)).toBe(true);
+    expect(isToolInSelectedPacks("acknowledge_operation_recovery", selection)).toBe(true);
   });
 
   it("rejects ambiguous or unknown configuration", () => {

@@ -44,7 +44,14 @@ export interface ToolPackReport {
 
 // Match the capability layer's diagnostic guarantee. A narrowed list must
 // still let an operator discover the selected packs and diagnose authority.
-const ALWAYS_ADVERTISED_DIAGNOSTIC_TOOLS = new Set(["ping", "get_capabilities"]);
+// The recovery pair stays listed too: the lock it clears blocks every edit and
+// outlives the session, so a narrowed session must be able to clear it.
+const ALWAYS_ADVERTISED_TOOLS = new Set([
+  "ping",
+  "get_capabilities",
+  "inspect_operation_recovery",
+  "acknowledge_operation_recovery",
+]);
 
 /**
  * Each pack is deliberately a short, reviewable set of named tools. Keeping
@@ -319,7 +326,7 @@ export function isToolInSelectedPacks(
   selection: ToolPackSelection,
 ): boolean {
   if (selection.fullCatalog || toolName === "set_session_guard") return true;
-  if (ALWAYS_ADVERTISED_DIAGNOSTIC_TOOLS.has(toolName)) return true;
+  if (ALWAYS_ADVERTISED_TOOLS.has(toolName)) return true;
   if (selection.explicitTools?.includes(toolName)) return true;
   return selection.selected.some((name) => PACK_BY_NAME.get(name)?.tools.includes(toolName));
 }
