@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Every tool pack and `PREMIERE_MCP_TOOL_LIST` selection now includes `inspect_operation_recovery` and `acknowledge_operation_recovery`. Before, no pack included the acknowledgement and only `essential` included the inspection, so a session limited to packs could not clear `HOST_RECOVERY_REQUIRED`. Acknowledging still needs `edit` authority (#1064).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

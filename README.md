@@ -722,7 +722,9 @@ By default, the full permitted catalog remains available. Set
 or a comma-separated combination such as `inspection,captions` to reduce the
 tool discovery and registered session surface for a focused client. `full` is the explicit
 full-catalog mode and cannot be combined with another pack. `ping` and
-`get_capabilities` remain listed for diagnosis, and every registered call still
+`get_capabilities` remain listed for diagnosis. `inspect_operation_recovery` and
+`acknowledge_operation_recovery` also remain listed, so `HOST_RECOVERY_REQUIRED`
+can be cleared from any pack; acknowledging needs `edit` authority. Every registered call still
 passes through the same capability guard; a pack never grants authority.
 
 #### Opt-in fast client setup
@@ -760,8 +762,8 @@ profile is a listing decision only: enforcement is unchanged under both.
 For a session that needs a handful of specific tools rather than a whole pack,
 set `PREMIERE_MCP_TOOL_LIST` to a comma-separated list of tool names, for
 example `PREMIERE_MCP_TOOL_LIST=get_project_info,get_bin_contents,save_project`.
-The list unions with `PREMIERE_MCP_TOOL_PACKS` when both are set, `ping` and
-`get_capabilities` stay listed, and a name that matches no registered tool is a
+The list unions with `PREMIERE_MCP_TOOL_PACKS` when both are set, `ping`,
+`get_capabilities` and the two operation-recovery tools stay listed, and a name that matches no registered tool is a
 startup error so a typo never silently drops a tool. UXP tool names are
 accepted without `PREMIERE_UXP_TOKEN`; they register once the UXP bridge is
 configured. `fork/packs/*.txt` hold reviewable one-name-per-line lists

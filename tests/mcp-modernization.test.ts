@@ -224,9 +224,9 @@ describe("modern MCP surface", () => {
         "verify_delivery_file",
       ]));
       expect(names).not.toContain("create_bin");
-      // Essential is a 20-tool focused path (including the two always-visible
-      // diagnostics), versus the full default catalog.
-      expect(names).toHaveLength(20);
+      // Essential is a 21-tool focused path (including the always-visible
+      // diagnostics and recovery pair), versus the full default catalog.
+      expect(names).toHaveLength(21);
 
       const capabilities = await client.callTool({
         name: "get_capabilities",
