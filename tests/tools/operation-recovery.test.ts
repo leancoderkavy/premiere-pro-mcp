@@ -42,6 +42,22 @@ describe("reviewed operation reconciliation tools", () => {
     mocks.sendCommand.mockResolvedValueOnce({ success: true, data: { sequenceId: "sequence-2" } });
     await expect(tools.acknowledge_operation_recovery.handler(args)).resolves.toMatchObject({ success: false, error: expect.stringContaining("current host state changed") });
   });
+  it("returns the current revisions when an acknowledgement is stale, so a client without the inspection can recover", async () => {
+    const tools = getOperationRecoveryTools(undefined);
+    const args = { backend: "cep" as const, expected_recovery_revision: "unknown", expected_host_state_revision: "unknown", reviewed: true };
+    const refused = await tools.acknowledge_operation_recovery.handler(args) as { success: boolean; error: string; data: { currentRecovery: { recoveryRevision: string; hostStateRevision: string } } };
+    expect(refused).toMatchObject({ success: false, error: expect.stringContaining("Nothing was acknowledged"), data: { mutationOutcome: "not_applied", currentRecovery: { backend: "cep", recoveryRequired: true, recoveryRevision: "cep-revision" } } });
+    expect(refused.data.currentRecovery).not.toHaveProperty("snapshot");
+    expect(mocks.acknowledgeHostRecovery).not.toHaveBeenCalled();
+    const { recoveryRevision, hostStateRevision } = refused.data.currentRecovery;
+    await expect(tools.acknowledge_operation_recovery.handler({ ...args, expected_recovery_revision: recoveryRevision, expected_host_state_revision: hostStateRevision })).resolves.toMatchObject({ success: true });
+  });
+  it("does not offer revisions when nothing needs recovery", async () => {
+    mocks.inspectHostRecovery.mockReturnValue({ version: 1, recoveryRequired: false, recoveryRevision: null });
+    const result = await getOperationRecoveryTools(undefined).acknowledge_operation_recovery.handler({ backend: "cep", expected_recovery_revision: "x", expected_host_state_revision: "x", reviewed: true });
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("HOST_STALE_RECOVERY") });
+    expect(result).not.toHaveProperty("data");
+  });
   it("requires matching UXP panel and transport revisions and inspected operation IDs", async () => {
     const panel = { recoveryRequired: true, recoveryRevision: "panel-revision", identityRevision: "host-state", operations: [{ id: "uncertain-1" }] };
     const bridge = { request: vi.fn(async (command: string) => command === "operations.recovery.inspect" ? panel : { acknowledged: true }), getOperationRecovery: vi.fn(() => ({ recoveryRequired: true, recoveryRevision: "transport-revision" })), acknowledgeOperationRecovery: vi.fn() };

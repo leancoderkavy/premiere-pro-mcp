@@ -69,6 +69,11 @@ interface PendingRequest {
   context?: InvocationContext;
 }
 
+/** Unknown commands count as mutating. */
+function mayMutate(command: string, capability: UxpCapability | undefined): boolean {
+  return capability?.readOnly !== true && !/^(?:capabilities\.get|state\.get|operations\.recovery\.|operation\.cancel)/.test(command);
+}
+
 export class UxpBridgeError extends Error {
   constructor(
     readonly code: string,
@@ -347,7 +352,8 @@ export class UxpWebSocketBridge extends EventEmitter {
   ): Promise<unknown> {
     if (!this.getState().connected) await this.claim();
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !this.hello) throw new UxpBridgeError("UXP_NOT_CONNECTED", "Premiere UXP bridge is not connected");
-    return withBridgeWorkflow(this.hostBridgeOptions, () => measureStage("host_wait", () => this.requestOwned(command, args, requestOptions)));
+    return withBridgeWorkflow(this.hostBridgeOptions, () => measureStage("host_wait", () => this.requestOwned(command, args, requestOptions)),
+      !mayMutate(command, this.hello.commands[command]));
   }
 
   private async requestOwned(command: string, args: Record<string, unknown>, requestOptions: UxpRequestOptions): Promise<unknown> {
@@ -380,7 +386,7 @@ export class UxpWebSocketBridge extends EventEmitter {
       );
     }
 
-    const mutating = hello.commands[command]?.readOnly !== true && !/^(?:capabilities\.get|state\.get|operations\.recovery\.|operation\.cancel)/.test(command);
+    const mutating = mayMutate(command, hello.commands[command]);
     if (mutating && inspectHostRecovery(getTempDir(this.hostBridgeOptions)).recoveryRequired) throw new UxpBridgeError("UXP_RECOVERY_REQUIRED", "Shared Premiere execution state is uncertain; inspect operation recovery before another backend writes");
     if (mutating && this.uncertainOperations.size > 0) throw new UxpBridgeError("UXP_RECOVERY_REQUIRED", "An earlier UXP reply was lost; inspect operation recovery and current host state before another mutation");
     if (mutating && (hello.commandSchemaVersion !== UXP_COMMAND_SCHEMA_VERSION || hello.receiptVersion !== UXP_RECEIPT_VERSION)) throw new UxpBridgeError("UXP_SCHEMA_INCOMPATIBLE", "Panel command/receipt schema is absent or incompatible; install the matching panel before editing");

@@ -87,9 +87,10 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
         reviewed: { type: "boolean", const: true, description: "True only after reviewing current host state and reconciling the uncertain operations." },
       }, required: ["backend", "expected_recovery_revision", "expected_host_state_revision", "reviewed"] },
       handler: async (args: { backend: "cep" | "uxp"; expected_recovery_revision: string; expected_host_state_revision: string; expected_panel_recovery_revision?: string; expected_shared_recovery_revision?: string; reviewed: boolean }) => {
+        let current: Awaited<ReturnType<typeof inspect>> | undefined;
         const work = async () => {
           if (args.reviewed !== true) throw new Error("reviewed must be true after reconciliation");
-          const view = await inspect(args.backend);
+          const view = current = await inspect(args.backend);
           if (view.hostStateRevision !== args.expected_host_state_revision) throw new Error("HOST_STALE_RECOVERY: current host state changed; inspect again");
           if (view.backend === "uxp" && "panel" in view) {
             if (!uxpBridge) throw new Error("UXP bridge is not configured");
@@ -101,7 +102,19 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
           } else acknowledgeHostRecovery(getTempDir(bridgeOptions), args.expected_recovery_revision, true);
           return { success: true, data: { acknowledged: true, replayAuthorized: false, boundary: "user_reviewed_current_host_state", outcome: "verified" } };
         };
-        try { return await withBridgeWorkflow(bridgeOptions, work); } catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
+        try { return await withBridgeWorkflow(bridgeOptions, work); } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const stale = /STALE_RECOVERY/.test(`${(error as { code?: unknown } | null)?.code ?? ""} ${message}`);
+          if (!stale || !current?.recoveryRequired) return { success: false, error: message };
+          // Some clients do not offer inspect_operation_recovery. Return what it
+          // would, so a refused acknowledgement is never a dead end.
+          const { snapshot: _snapshot, ...currentRecovery } = current as typeof current & { snapshot?: unknown };
+          return {
+            success: false,
+            error: `${message}. Nothing was acknowledged. data.currentRecovery holds the current revisions: review the Premiere project, then call again with them.`,
+            data: { mutationOutcome: "not_applied", currentRecovery },
+          };
+        }
       },
     },
   };

@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UxpWebSocketBridge } from "../../src/bridge/uxp-websocket-bridge.js";
@@ -32,6 +33,18 @@ describe("UXP lost-reply and compatibility boundaries", () => {
     client.send(JSON.stringify({ protocolVersion: 2, type: "result", requestId: frames[0].requestId, payload: { ok: true, result: { done: true } } }));
     await new Promise((resolve) => setTimeout(resolve, 10)); expect(bridge.getOperationRecovery().recoveryRequired).toBe(true);
     bridge.acknowledgeOperationRecovery(state.recoveryRevision, true); expect(bridge.getOperationRecovery().recoveryRequired).toBe(false);
+    client.close();
+  });
+  it("marks the shared lease read-only for panel reads but not for writes", async () => {
+    const { bridge, client, tempDir } = await connected(); const tokens: Record<string, string> = {};
+    client.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString());
+      tokens[frame.command] = JSON.parse(readFileSync(join(tempDir, ".host-owner-lease", "owner.json"), "utf8")).token;
+      client.send(JSON.stringify({ protocolVersion: 2, type: "result", requestId: frame.requestId, payload: { ok: true, result: { outcome: "verified" } } }));
+    });
+    await bridge.request("state.get"); await bridge.request("test.mutate");
+    expect(tokens["state.get"]).toMatch(/^read:/);
+    expect(tokens["test.mutate"]).not.toMatch(/^read:/);
     client.close();
   });
   it("fails known-incompatible command/receipt schemas before sending an edit", async () => {
