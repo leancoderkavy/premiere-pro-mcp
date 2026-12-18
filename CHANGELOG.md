@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- The `HOST_RECOVERY_REQUIRED` refusal names `inspect_operation_recovery` and `acknowledge_operation_recovery` and the two revisions that pass between them, so a locked session can be unlocked from the error alone (#1064).
+- Ten tools that only read Premiere but need file or export authority (`detect_silence`, `analyze_loudness`, `export_sequence_edl`, `get_encoder_presets`, `get_export_file_extension`, `get_project_scratch_disks`, `inspect_project_recovery`, `preview_scene_review_workflow`, `validate_export_preset`, `validate_project_for_export`) no longer count as edits. A missing item, preset or media file no longer sets the recovery lock, and these tools keep working while the lock is set (#1064).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

@@ -647,6 +647,34 @@ export function toolMayChangeState(toolName: string): boolean {
 }
 
 /**
+ * Tools that need export or filesystem authority for a file outside Premiere
+ * (media, a preset, an output artifact) but only read from Premiere. Their host
+ * commands must not count as edits: a failed lookup would set the recovery lock
+ * and block every later edit, and an existing lock would block the lookup.
+ *
+ * Add a tool only after checking that its host script changes nothing and that
+ * none of its results can stand for an unknown Premiere write or export.
+ */
+export const READS_PREMIERE_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "analyze_loudness",
+  "detect_silence",
+  "export_sequence_edl",
+  "get_encoder_presets",
+  "get_export_file_extension",
+  "get_project_scratch_disks",
+  "inspect_project_recovery",
+  "preview_scene_review_workflow",
+  "validate_export_preset",
+  "validate_project_for_export",
+]);
+
+/** Whether this call may change Premiere itself, not just files outside it. */
+export function mayChangePremiere(toolName: string, args: unknown): boolean {
+  return !READS_PREMIERE_ONLY_TOOL_NAMES.has(toolName)
+    && capabilitiesForToolInvocation(toolName, args).some((capability) => capability !== "inspect");
+}
+
+/**
  * Tools that stay advertised under every profile, because they are how an
  * operator diagnoses a profile that is too narrow: get_capabilities reports the
  * active authority, and ping proves the bridge is alive. Withholding them makes

@@ -60,7 +60,7 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
       },
     },
     inspect_operation_recovery: {
-      description: "Inspect unknown execution outcomes and a bounded current host-state revision. Inspection remains available while dependent mutations are blocked. No edit is replayed.",
+      description: "Use this when an edit fails with HOST_RECOVERY_REQUIRED: returns the recoveryRevision and hostStateRevision that acknowledge_operation_recovery needs. Inspect unknown execution outcomes and a bounded current host-state revision. Inspection remains available while dependent mutations are blocked. No edit is replayed.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       parameters: { type: "object", additionalProperties: false, properties: { ...properties, include_snapshot: { type: "boolean", description: "Include the bounded CEP clip snapshot (default true). Set false for compact status checks; host-state revision is still computed from the full snapshot. UXP diagnostics are unchanged." } }, required: ["backend"] },
       handler: async (args: { backend: "cep" | "uxp"; include_snapshot?: boolean }) => {
@@ -80,8 +80,8 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       parameters: { type: "object", additionalProperties: false, properties: {
         ...properties,
-        expected_recovery_revision: { type: "string", maxLength: 256, description: "CEP recoveryRevision or UXP transport.recoveryRevision returned by inspection." },
-        expected_host_state_revision: { type: "string", maxLength: 256, description: "Exact hostStateRevision returned by the latest inspected bounded host state." },
+        expected_recovery_revision: { type: "string", maxLength: 256, description: "CEP recoveryRevision or UXP transport.recoveryRevision returned by inspect_operation_recovery." },
+        expected_host_state_revision: { type: "string", maxLength: 256, description: "Exact hostStateRevision returned by the latest inspect_operation_recovery call." },
         expected_panel_recovery_revision: { type: "string", maxLength: 256, description: "UXP panel.recoveryRevision returned by inspection; required for UXP." },
         expected_shared_recovery_revision: { type: "string", maxLength: 256, description: "UXP shared.recoveryRevision when shared Premiere execution recovery is required." },
         reviewed: { type: "boolean", const: true, description: "True only after reviewing current host state and reconciling the uncertain operations." },
