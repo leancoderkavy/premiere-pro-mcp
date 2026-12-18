@@ -143,6 +143,9 @@ describe("server persists uncertain multi-command host workflows under their lea
     expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(true);
     const blocked = await client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "verified" } });
     expect(blocked).toMatchObject({ isError: true, structuredContent: { error: expect.stringContaining("HOST_RECOVERY_REQUIRED") } });
+    // The refusal is the only place a locked-out client learns how to unlock (#1064).
+    const refusal = (blocked.structuredContent as { error: string }).error;
+    for (const step of ["inspect_operation_recovery", "acknowledge_operation_recovery", "recoveryRevision", "hostStateRevision"]) expect(refusal).toContain(step);
     expect(accepted).toHaveLength(1);
     await reviewedAcknowledge(client);
     expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(false);
