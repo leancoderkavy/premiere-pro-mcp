@@ -137,11 +137,107 @@ describe("canonical operation binding and durable consumed receipts", () => {
     expect(() => unavailable.reserve("x", digest("x"), identity)).toThrow(/no new host mutation/);
     expect(unavailable.get("x", digest("x"))).toBeNull();
   });
-  it("keeps consumed tombstones until its explicit bounded capacity", () => {
-    const value = ledger();
-    for (let index = 0; index < Ledger.MAX_OPERATIONS; index++) { value.reserve("id-" + index, digest(String(index)), identity); value.finish("id-" + index, "verified"); }
-    expect(() => value.reserve("overflow", digest("overflow"), identity)).toThrow(/cannot be silently evicted/);
-    expect(value.get("id-0", digest("0"))).toMatchObject({ outcome: "verified" });
+  describe("when the ledger fills up", () => {
+    const record = (id: string, outcome = "verified") => ({ id, binding: digest(id), scope: digest("scope"), outcome });
+    function seeded(records: ReturnType<typeof record>[], extra: Record<string, unknown> = {}) {
+      const storage = stored();
+      storage.setItem(Ledger.STORAGE_KEY, JSON.stringify({ version: 1, sessionId: "session-1", records, ...extra }));
+      return storage;
+    }
+    const read = (storage: ReturnType<typeof stored>) => JSON.parse(storage.values.get(Ledger.STORAGE_KEY)!);
+    const named = (count: number) => Array.from({ length: count }, (_, index) => record("id-" + index));
+
+    it("opens a ledger an earlier version left full and still refuses every consumed ID", () => {
+      const storage = seeded(named(Ledger.MAX_OPERATIONS)), value = ledger(storage);
+      value.reserve("next", digest("next"), identity); value.finish("next", "verified");
+      const raw = read(storage);
+      expect(raw.version).toBe(2);
+      expect(raw.records.length).toBeLessThan(300);
+      for (const reopened of [value, ledger(storage)]) {
+        expect(reopened.inspect(identity)).toMatchObject({ ledgerCorrupt: false, recoveryRequired: false });
+        for (let index = 0; index < Ledger.MAX_OPERATIONS; index += 63) expect(() => reopened.reserve("id-" + index, digest("id-" + index), identity)).toThrow(/already reserved/);
+        expect(() => reopened.get("id-0", digest("id-0"))).toThrow(/already consumed/);
+        expect(() => reopened.get("id-0", digest("changed"))).toThrow(/already consumed/);
+        expect(reopened.get("id-4095", digest("id-4095"))).toMatchObject({ outcome: "verified" });
+        expect(reopened.get("never-used", digest("never-used"))).toBeNull();
+      }
+    });
+    it("works without durable storage too", () => {
+      const value = ledger();
+      for (let index = 0; index <= Ledger.MAX_OPERATIONS; index++) { value.reserve("id-" + index, digest(String(index)), identity); value.finish("id-" + index, "verified"); }
+      expect(() => value.reserve("id-0", digest("0"), identity)).toThrow(/already reserved/);
+      expect(value.get("id-4096", digest("4096"))).toMatchObject({ outcome: "verified" });
+    });
+    it("keeps unresolved operations and drops finished anonymous ones", () => {
+      const anonymous = Array.from({ length: Ledger.MAX_OPERATIONS - 2 }, (_, index) => record("anonymous:a:" + index));
+      const storage = seeded([record("uncertain", "unknown"), record("anonymous:uncertain", "unknown"), ...anonymous]);
+      const value = ledger(storage);
+      value.reserve("next", digest("next"), identity);
+      expect(read(storage)).toMatchObject({ version: 1, records: [{ id: "uncertain", outcome: "unknown" }, { id: "anonymous:uncertain", outcome: "unknown" }, { id: "next", outcome: "pending" }] });
+    });
+    it("compacts on size before the count limit", () => {
+      const long = (index: number) => ("long-" + index).padEnd(128, "x");
+      const storage = seeded(Array.from({ length: 3080 }, (_, index) => record(long(index), "committed_unverified"))), value = ledger(storage);
+      for (let index = 3080; index < 3140; index++) { value.reserve(long(index), digest(long(index)), identity); value.finish(long(index), "committed_unverified"); }
+      expect(read(storage).retired.length).toBeGreaterThan(0);
+      expect(() => value.reserve(long(0), digest(long(0)), identity)).toThrow(/already reserved/);
+    });
+    it("leaves room to record the longest outcome after the edit has run", () => {
+      const records = Array.from({ length: 4000 }, (_, index) => record("id-" + index)), next = record("next", "pending");
+      const size = () => JSON.stringify({ version: 1, sessionId: "session-1", records: [...records, next] }).length;
+      // Pad earlier IDs until the reservation itself fits with five characters to spare.
+      let spare = 1024 * 1024 - 5 - size();
+      for (const item of records) { const length = Math.min(512, item.id.length + spare); spare -= length - item.id.length; item.id = item.id.padEnd(length, "x"); }
+      expect(size()).toBe(1024 * 1024 - 5);
+      const storage = seeded(records), value = ledger(storage);
+      value.reserve("next", next.binding, identity);
+      expect(() => value.finish("next", "committed_unverified")).not.toThrow();
+      expect(read(storage).records.at(-1)).toMatchObject({ id: "next", outcome: "committed_unverified" });
+    });
+    it("refuses and keeps the stored ledger when nothing can be compacted", () => {
+      const storage = seeded(Array.from({ length: Ledger.MAX_OPERATIONS }, (_, index) => record("id-" + index, "unknown")));
+      const before = storage.values.get(Ledger.STORAGE_KEY), value = ledger(storage);
+      expect(() => value.reserve("next", digest("next"), identity)).toThrow(expect.objectContaining({ code: "UXP_OPERATION_LEDGER_FULL" }));
+      expect(storage.values.get(Ledger.STORAGE_KEY)).toBe(before);
+      expect(value.get("id-0", digest("id-0"))).toMatchObject({ outcome: "unknown" });
+      expect(value.get("next", digest("next"))).toBeNull();
+    });
+    it("refuses instead of forgetting once the fingerprint list is full", () => {
+      const retired = Array.from({ length: Ledger.MAX_RETIRED }, (_, index) => index.toString(16).padStart(12, "0")).join("");
+      const free = 1024 * 1024 - JSON.stringify({ version: 2, sessionId: "session-1", records: [], retired }).length;
+      const value = ledger(seeded(Array.from({ length: Math.floor(free / (JSON.stringify(record("id-1000")).length + 1)) }, (_, index) => record("id-" + (1000 + index))), { version: 2, retired }));
+      expect(() => value.reserve("next", digest("next"), identity)).toThrow(expect.objectContaining({ code: "UXP_OPERATION_LEDGER_FULL" }));
+      expect(value.get("id-1000", digest("id-1000"))).toMatchObject({ outcome: "verified" });
+    });
+    it("restores the in-memory ledger when the compacted copy cannot be stored", () => {
+      const storage = seeded(named(Ledger.MAX_OPERATIONS)), value = ledger(storage);
+      const write = storage.setItem;
+      storage.setItem = () => { throw new Error("quota"); };
+      expect(() => value.reserve("next", digest("next"), identity)).toThrow(/no new host mutation/);
+      storage.setItem = write;
+      expect(value.get("id-0", digest("id-0"))).toMatchObject({ outcome: "verified" });
+      expect(read(storage).records).toHaveLength(Ledger.MAX_OPERATIONS);
+    });
+    it("matches fingerprints only on entry boundaries", () => {
+      const target = digest("retired-operation:wanted").slice(7, 19);
+      const shifted = "0" + target + "0".repeat(11);
+      expect(ledger(seeded([], { version: 2, retired: shifted })).get("wanted", digest("wanted"))).toBeNull();
+      expect(() => ledger(seeded([], { version: 2, retired: shifted + target })).get("wanted", digest("wanted"))).toThrow(/already consumed/);
+    });
+    it.each([
+      ["a version 1 ledger with fingerprints", { version: 1, retired: "0".repeat(12) }],
+      ["a version 2 ledger without them", { version: 2 }],
+      ["a partial fingerprint", { version: 2, retired: "0".repeat(13) }],
+      ["non-hex fingerprints", { version: 2, retired: "z".repeat(12) }],
+      ["an unknown version", { version: 3, retired: "" }],
+    ])("blocks edits on %s", (_name, extra) => {
+      expect(ledger(seeded([], extra)).inspect(identity)).toMatchObject({ ledgerCorrupt: true });
+    });
+    it("treats a vanished compacted ledger as unreadable", () => {
+      const storage = seeded([], { version: 2, retired: "0".repeat(12) }), value = ledger(storage);
+      storage.values.clear();
+      expect(() => value.assertReady(identity)).toThrow(/unknown outcome/);
+    });
   });
   it("refreshes durable bindings across separate panel contexts without overwriting consumed IDs", () => {
     const storage = stored(), first = ledger(storage), second = ledger(storage);
@@ -162,6 +258,23 @@ describe("canonical operation binding and durable consumed receipts", () => {
   });
 });
 describe("registry transport fault behavior", () => {
+  it("edits again after a full ledger without rerunning an old operation", async () => {
+    const storage = stored(), first = host(storage);
+    await first.registry.dispatch("test.mutate", { operationId: "old", value: 1 });
+    const state = JSON.parse(storage.values.get(Ledger.STORAGE_KEY)!);
+    while (state.records.length < Ledger.MAX_OPERATIONS) state.records.push({ ...state.records[0], id: "filler-" + state.records.length });
+    storage.setItem(Ledger.STORAGE_KEY, JSON.stringify(state));
+    const restored = host(storage);
+    await expect(restored.registry.dispatch("test.mutate", { operationId: "new", value: 2 })).resolves.toMatchObject({ value: 2 });
+    await expect(restored.registry.dispatch("test.mutate", { value: 3 })).resolves.toMatchObject({ value: 3 });
+    await expect(restored.registry.dispatch("test.mutate", { operationId: "old", value: 1 })).rejects.toMatchObject({ code: "UXP_OPERATION_CONSUMED", noHostDispatch: true });
+    expect(restored.mutation).toHaveBeenCalledTimes(2);
+  });
+  it("refuses caller IDs in the panel's own anonymous namespace", async () => {
+    const value = host();
+    await expect(value.registry.dispatch("test.mutate", { operationId: "anonymous:panel:1" })).rejects.toMatchObject({ code: "UXP_INVALID_ARGUMENT", noHostDispatch: true });
+    expect(value.mutation).not.toHaveBeenCalled();
+  });
   it("keeps a write followed by a typed validation error unknown and consumed", async () => {
     const value = host(); let nativeWrites = 0;
     value.mutation.mockImplementationOnce(async () => {

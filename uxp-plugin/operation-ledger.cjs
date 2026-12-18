@@ -7,6 +7,16 @@
   const STORAGE_KEY = "premiere-mcp.operation-ledger.v1";
   const MAX_OPERATIONS = 4096;
   const MAX_STORAGE_CHARS = 1024 * 1024;
+  // Finished operations leave the record list when it fills up. Named IDs stay
+  // refused through a short fixed-width fingerprint; a chance fingerprint match
+  // can only refuse an unused ID, never allow a consumed one.
+  const ANONYMOUS_PREFIX = "anonymous:";
+  const RECENT_OPERATIONS = 256;
+  const FINGERPRINT_CHARS = 12;
+  const MAX_RETIRED = 65536;
+  // A reservation must leave room for its longest outcome, because the outcome
+  // is written after Premiere has already changed.
+  const OUTCOME_HEADROOM_CHARS = 32;
   function failure(code, message) { const error = new Error(message); error.code = code; return error; }
   function createSecureSessionId(prefix) {
     // These global UXP Crypto APIs are documented since UXP 6.2 (Premiere
@@ -51,7 +61,28 @@
     let sessionId = options.sessionId || null;
     if (sessionId && (typeof sessionId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(sessionId))) throw failure("UXP_INVALID_ARGUMENT", "Invalid injected operation session identity");
     const records = new Map();
+    let retired = "";
     let corrupt = false;
+    function fingerprint(id) { return digest("retired-operation:" + id).slice(7, 7 + FINGERPRINT_CHARS); }
+    function isRetired(id) {
+      if (!retired) return false;
+      const wanted = fingerprint(id);
+      for (let at = retired.indexOf(wanted); at !== -1; at = retired.indexOf(wanted, at + 1)) if (at % FINGERPRINT_CHARS === 0) return true;
+      return false;
+    }
+    // Nothing can replay a finished anonymous operation: its ID is unique to one
+    // panel load and callers cannot supply that prefix. Pending and unknown
+    // records always stay.
+    function compact() {
+      const finished = Array.from(records.values()).filter((item) => item.outcome !== "pending" && item.outcome !== "unknown");
+      for (const record of finished) if (record.id.startsWith(ANONYMOUS_PREFIX)) records.delete(record.id);
+      const named = finished.filter((item) => !item.id.startsWith(ANONYMOUS_PREFIX));
+      const room = MAX_RETIRED - retired.length / FINGERPRINT_CHARS;
+      for (const record of named.slice(0, Math.min(room, Math.max(0, named.length - RECENT_OPERATIONS)))) {
+        retired += fingerprint(record.id);
+        records.delete(record.id);
+      }
+    }
     function refresh(initial) {
       if (!durable) return;
       try {
@@ -59,7 +90,8 @@
         if (raw) {
           if (raw.length > MAX_STORAGE_CHARS) throw new Error("Oversized ledger");
           const value = JSON.parse(raw);
-          if (value.version !== 1 || typeof value.sessionId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(value.sessionId) || !Array.isArray(value.records) || value.records.length > MAX_OPERATIONS || Object.keys(value).some((key) => !["version", "sessionId", "records"].includes(key))) throw new Error("Invalid ledger");
+          const incomingRetired = value.version === 2 ? value.retired : "";
+          if (![1, 2].includes(value.version) || typeof incomingRetired !== "string" || incomingRetired.length % FINGERPRINT_CHARS !== 0 || incomingRetired.length > MAX_RETIRED * FINGERPRINT_CHARS || !/^[a-f0-9]*$/.test(incomingRetired) || typeof value.sessionId !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/.test(value.sessionId) || !Array.isArray(value.records) || value.records.length > MAX_OPERATIONS || Object.keys(value).some((key) => !(value.version === 2 ? ["version", "sessionId", "records", "retired"] : ["version", "sessionId", "records"]).includes(key))) throw new Error("Invalid ledger");
           sessionId = value.sessionId;
           const incoming = new Map();
           for (const record of value.records) {
@@ -70,7 +102,8 @@
           }
           records.clear();
           for (const [id, record] of incoming) records.set(id, record);
-        } else if (records.size > 0) corrupt = true;
+          retired = incomingRetired;
+        } else if (records.size > 0 || retired) corrupt = true;
       } catch (_) { corrupt = true; }
     }
     refresh(true);
@@ -78,11 +111,17 @@
     function assertSecureIdentity() {
       if (!sessionId) throw failure("UXP_SECURE_IDENTITY_UNAVAILABLE", "Documented UXP cryptographic entropy is unavailable; no host mutation was dispatched");
     }
+    function serialize() {
+      const value = { version: retired ? 2 : 1, sessionId, records: Array.from(records.values()) };
+      return JSON.stringify(retired ? { ...value, retired } : value);
+    }
+    function ledgerFull() { return failure("UXP_OPERATION_LEDGER_FULL", "Operation ledger is full and has no finished operations left to compact; consumed IDs are never forgotten, so no new host mutation was dispatched. Restarting or reconnecting does not free space"); }
+    function overCapacity() { return records.size > MAX_OPERATIONS || durable && serialize().length + OUTCOME_HEADROOM_CHARS > MAX_STORAGE_CHARS; }
     function persist() {
       assertSecureIdentity();
       if (!storage || typeof storage.setItem !== "function") return;
-      const raw = JSON.stringify({ version: 1, sessionId, records: Array.from(records.values()) });
-      if (raw.length > MAX_STORAGE_CHARS) throw failure("UXP_OPERATION_LEDGER_FULL", "Operation ledger is full; reconnect alone does not make retry safe");
+      const raw = serialize();
+      if (raw.length > MAX_STORAGE_CHARS) throw ledgerFull();
       try { storage.setItem(STORAGE_KEY, raw); } catch (_) { throw failure("UXP_OPERATION_LEDGER_UNAVAILABLE", "Cannot preserve operation reservation; no new host mutation was dispatched"); }
     }
     function scope(identity) { return digest(canonical({ backend: "uxp", sessionId, project: identity.projectGuid || null })); }
@@ -103,19 +142,29 @@
         refresh(false);
         const record = records.get(id);
         if (record && record.binding !== binding) throw failure("UXP_OPERATION_CONFLICT", "Operation ID is bound to different arguments, project, sequence, or command; inspect current state and use a new reviewed operation ID");
+        if (!record && isRetired(id)) throw failure("UXP_OPERATION_CONSUMED", "Operation ID was already consumed by an earlier operation. Inspect current state; replay is not authorized");
         return record || null;
       },
       assertReady(identity) { if (inspect(identity).recoveryRequired) throw failure("UXP_RECOVERY_REQUIRED", "An earlier mutation has unknown outcome. Inspect operation recovery and current project state before acknowledging reviewed reconciliation"); },
       reserve(id, binding, identity) {
         refresh(false);
         assertSecureIdentity();
-        if (records.has(id)) throw failure("UXP_OPERATION_CONSUMED", "Operation ID was already reserved by another panel context; inspect its outcome before proceeding");
+        if (records.has(id) || isRetired(id)) throw failure("UXP_OPERATION_CONSUMED", "Operation ID was already reserved by another panel context; inspect its outcome before proceeding");
         if (options.requireDurability === true && !durable) throw failure("UXP_OPERATION_LEDGER_UNAVAILABLE", "Persistent operation storage is unavailable; no host mutation was dispatched");
         if (corrupt) throw failure("UXP_RECOVERY_REQUIRED", "Stored operation ledger cannot be validated; mutations are blocked");
-        if (records.size >= MAX_OPERATIONS) throw failure("UXP_OPERATION_LEDGER_FULL", "Operation ledger reached its bounded capacity; consumed IDs cannot be silently evicted");
         const record = { id, binding, scope: scope(identity), outcome: "pending" };
+        const before = { records: Array.from(records), retired };
         records.set(id, record);
-        try { persist(); } catch (error) { records.delete(id); throw error; }
+        try {
+          if (overCapacity()) compact();
+          if (overCapacity()) throw ledgerFull();
+          persist();
+        } catch (error) {
+          records.clear();
+          for (const [key, value] of before.records) records.set(key, value);
+          retired = before.retired;
+          throw error;
+        }
       },
       finish(id, outcome) { refresh(false); const record = records.get(id); if (record) { record.outcome = ["verified", "committed", "committed_unverified", "failed", "not_applied"].includes(outcome) ? outcome : "unknown"; persist(); } },
       unknown(id) { refresh(false); const record = records.get(id); if (record) { record.outcome = "unknown"; persist(); } },
@@ -131,5 +180,5 @@
       }
     };
   }
-  return { createOperationLedger, createSecureSessionId, canonical, STORAGE_KEY, MAX_OPERATIONS };
+  return { createOperationLedger, createSecureSessionId, canonical, STORAGE_KEY, MAX_OPERATIONS, MAX_RETIRED, ANONYMOUS_PREFIX };
 });
