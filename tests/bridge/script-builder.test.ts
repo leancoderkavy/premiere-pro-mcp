@@ -531,3 +531,33 @@ describe("timeline usage fails closed", () => {
     expect(() => runInNewContext(getHelpersSource() + "\n__buildTimelineUsageIndex();", { app: { project: { sequences: { numSequences: 1 } } } })).toThrow();
   });
 });
+
+describe("__exportStillFrame path normalization", () => {
+  it("hands QE the native form of an absolute forward-slash Windows path", () => {
+    const seen: string[] = [];
+    class FakeFile {
+      constructor(public path: string) { seen.push(path); }
+      get fsName() { return /^[A-Za-z]:\//.test(this.path) ? this.path.replace(/\//g, "\\") : this.path; }
+      get exists() { return false; }
+      get parent() { return { exists: false, fsName: "C:\\out" }; }
+    }
+    const result = runInNewContext(
+      getHelpersSource() + '\n__exportStillFrame("C:/out/frame.png", "0");',
+      { app: { project: { activeSequence: {} } }, File: FakeFile },
+    ) as { ok: boolean; error: string };
+    expect(result.ok).toBe(false);
+    expect(seen).toContain("C:\\out\\frame.png");
+  });
+
+  it("leaves a relative path unchanged", () => {
+    const seen: string[] = [];
+    class FakeFile {
+      constructor(public path: string) { seen.push(path); }
+      get fsName() { return "C:\\cwd\\" + this.path; }
+      get exists() { return false; }
+      get parent() { return { exists: false, fsName: "C:\\cwd" }; }
+    }
+    runInNewContext(getHelpersSource() + '\n__exportStillFrame("out/frame.png", "0");', { app: { project: { activeSequence: {} } }, File: FakeFile });
+    expect(seen[0]).toBe("out/frame.png");
+  });
+});

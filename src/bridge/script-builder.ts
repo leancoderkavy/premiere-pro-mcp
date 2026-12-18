@@ -2082,6 +2082,11 @@ function __exportStillFrame(outputPath, ticks) {
   atTicks = __tickDigits(atTicks);
   if (!atTicks) return { ok: false, notApplied: true, error: "Still-frame export requires a finite non-negative time; nothing was exported", notes: notes };
 
+  // QE and Media Encoder on Windows fail with "Unknown error exception" on a path
+  // written with forward slashes (C:/Users/...), so hand them the native form.
+  if (/^([A-Za-z]:[\\\\\\/]|\\/)/.test(outputPath)) {
+    try { var nativePath = new File(outputPath).fsName; if (nativePath) outputPath = nativePath; } catch (eNative) {}
+  }
   var dot = outputPath.lastIndexOf(".");
   var slash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf("\\\\"));
   var ext = dot > slash ? outputPath.substring(dot).toLowerCase() : "";
