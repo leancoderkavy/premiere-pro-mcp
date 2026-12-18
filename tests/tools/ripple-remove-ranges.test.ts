@@ -1,8 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { runInNewContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { planRangeClip, rippleRemoveRangesScript, getRippleRemoveRangesTools, TimelineRange } from "../../src/tools/ripple-remove-ranges.js";
 import { resolveQeBatchSize } from "../../src/tools/qe-batch-size.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 import { BridgeOptions, sendCommand } from "../../src/bridge/file-bridge.js";
 
 vi.mock("../../src/bridge/file-bridge.js", () => ({ sendCommand: vi.fn(), getTempDir: vi.fn(() => "/tmp/test") }));
@@ -400,9 +402,13 @@ describe("ripple_remove_timeline_ranges", () => {
 
   it("refuses a locked participating track before razor, removal, or move", () => {
     const host = fakeTimeline({ clips: [{ id: "before", start: 0, end: 1 }, { id: "inside", start: 1, end: 2 }, { id: "after", start: 2, end: 3 }], locked: true });
-    const result = host.run(rippleRemoveRangesScript({ ranges: [{ start: 1, end: 2 }], scope: "sync_locked", range_content: "delete" }, false));
-    expect(result.success).toBe(false);
-    expect(result.error).toMatch(/must be readable, unlocked, and sync-locked/);
+    const result = host.run(runWithUndoTracking(true, () => rippleRemoveRangesScript({ ranges: [{ start: 1, end: 2 }], scope: "sync_locked", range_content: "delete" }, false)));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringMatching(/must be readable, unlocked, and sync-locked/),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "ripple_remove_timeline_ranges").outcome).toBe("not_applied");
     expect(host.list).toHaveLength(3);
     expect(host.moveCalls.size).toBe(0);
   });
