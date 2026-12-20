@@ -53,3 +53,28 @@ describe("bounded sequence reads", () => {
     expect(second.data.videoTracks[0].clips[0].nodeId).toBe(`clip-${returned}`);
   });
 });
+
+describe("timeline summary disabled clips", () => {
+  it.each([
+    { video: false, audio: 1, disabled: 1 },
+    { video: true, audio: 1, disabled: 2 },
+    { video: true, audio: 0, disabled: 1 },
+    { video: false, audio: 0, disabled: 0 },
+  ])("counts disabled items independently of muted tracks ($video, $audio)", async ({ video, audio, disabled }) => {
+    const tracks = (flag: boolean | number, muted: boolean) => Object.assign([{
+      name: muted ? "A1" : "V1",
+      isMuted: () => muted,
+      isLocked: () => false,
+      clips: Object.assign([{ disabled: flag, start: tick(0), end: tick(1), components: { numItems: 0 } }], { numItems: 1 }),
+    }], { numTracks: 1 });
+    const activeSequence = {
+      name: "Cut", sequenceID: "seq", end: tick(1).ticks,
+      videoTracks: tracks(video, false), audioTracks: tracks(audio, true),
+    };
+    vi.mocked(sendCommand).mockImplementationOnce(async script =>
+      JSON.parse(String(runInNewContext(getHelpersSource() + "\n" + script, { app: { project: { activeSequence } } }))));
+    expect(await tools.get_timeline_summary.handler({})).toMatchObject({
+      success: true, data: { totalClips: 2, totalVideoClips: 1, totalAudioClips: 1, disabledClips: disabled },
+    });
+  });
+});
