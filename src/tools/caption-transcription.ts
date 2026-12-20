@@ -85,7 +85,7 @@ export function buildSequenceAudioScript(sequenceId: string | null): string {
         var name = "";
         try { prop = component.properties[pi]; name = String(prop.displayName || ""); } catch (eProp) {}
         if (!name) { reasons.push("could not read " + label + " property " + pi); continue; }
-        if (name === "Bypass") continue;
+        if (__effectPropertyNameMatches(name, "Bypass")) continue;
         checked++;
         var varying = false;
         try { varying = !!prop.isTimeVarying(); } catch (eVarying) { reasons.push("could not read whether " + label + " " + name + " has keyframes"); continue; }
@@ -94,7 +94,7 @@ export function buildSequenceAudioScript(sequenceId: string | null): string {
         try { raw = prop.getValue(); } catch (eValue) {}
         if (typeof raw !== "number" || !isFinite(raw)) {
           reasons.push("could not read " + label + " " + name);
-        } else if (!isChannelVolume || name === "Balance" || name === "Pan") {
+        } else if (!isChannelVolume || __effectPropertyNameMatches(name, "Balance") || __effectPropertyNameMatches(name, "Pan")) {
           if (Math.abs(raw) > 0.001) reasons.push(label + " " + name + " is " + raw + ", not 0");
         } else if (Math.abs(raw - ${UNITY_LEVEL}) > 0.001) {
           if (raw > 0) {

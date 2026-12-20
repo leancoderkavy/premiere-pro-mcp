@@ -82,7 +82,7 @@ const STYLE_HELPER = `
       var found = null, count = 0;
       if (comp && comp.properties) for (var i = 0; i < comp.properties.numItems; i++) {
         var candidate = comp.properties[i];
-        if (candidate.displayName === "Fill Color" && typeof candidate.getColorValue === "function" && typeof candidate.setColorValue === "function") { found = candidate; count++; }
+        if (__effectPropertyNameMatches(candidate.displayName, "Fill Color") && typeof candidate.getColorValue === "function" && typeof candidate.setColorValue === "function") { found = candidate; count++; }
       }
       if (count !== 1) { entry.error = "Requires exactly one exposed Fill Color control"; return; }
       if (typeof found.isTimeVarying !== "function" || found.isTimeVarying()) { entry.error = "Static Fill Color required; animation state is unreadable or animated"; return; }

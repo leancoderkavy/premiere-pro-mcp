@@ -33,7 +33,7 @@ function propertyLookupScript(args: { node_id: string; effect_name: string; prop
           var clip = result.clip;
           var comp = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}" || clip.components[i].matchName === "${escapeForExtendScript(args.effect_name)}") {
+            if (__componentNameMatches(clip.components[i], "${escapeForExtendScript(args.effect_name)}")) {
               comp = clip.components[i];
               break;
             }
@@ -93,7 +93,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           var comp = null;
           
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === effectName || clip.components[i].matchName === effectName) {
+            if (__componentNameMatches(clip.components[i], effectName)) {
               comp = clip.components[i];
               break;
             }
@@ -206,7 +206,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           var clip = result.clip;
           var comp = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}" || clip.components[i].matchName === "${escapeForExtendScript(args.effect_name)}") {
+            if (__componentNameMatches(clip.components[i], "${escapeForExtendScript(args.effect_name)}")) {
               comp = clip.components[i];
               break;
             }
@@ -347,7 +347,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           var clip = result.clip;
           var comp = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}" || clip.components[i].matchName === "${escapeForExtendScript(args.effect_name)}") {
+            if (__componentNameMatches(clip.components[i], "${escapeForExtendScript(args.effect_name)}")) {
               comp = clip.components[i];
               break;
             }
@@ -455,7 +455,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
             : null;
           var comp = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}" || clip.components[i].matchName === "${escapeForExtendScript(args.effect_name)}") {
+            if (__componentNameMatches(clip.components[i], "${escapeForExtendScript(args.effect_name)}")) {
               comp = clip.components[i];
               break;
             }

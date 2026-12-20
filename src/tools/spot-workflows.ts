@@ -328,9 +328,7 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
         app.enableQE();
         var qeSequence = qe.project.getActiveSequence();
         qeTrack = qeSequence ? qeSequence.getVideoTrackAt(${plan.video_track_index}) : null;
-        if (qeTrack && qe.project.getVideoTransitionByName) {
-          transitionQE = qe.project.getVideoTransitionByName(transitionName);
-        }
+        if (qeTrack) transitionQE = __qeTransitionByLocalizedName("video", transitionName);
         transitionReady = !!qeTrack && !!transitionQE;
         transitionPreflight = transitionReady
           ? { requested: true, ready: true }
@@ -484,7 +482,15 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
       }
     }
     ${mogrtApplyScript}
-    return __result({
+    // A requested transition that was skipped or failed must not read as a
+    // clean success (pt-BR hosts resolved no English transition name).
+    var transitionsMissing = 0;
+    for (var tri = 0; tri < transitionResults.length; tri++) {
+      var tr = transitionResults[tri];
+      if (tr.applied || (tr.skipped && tr.reason === "No transition was requested")) continue;
+      transitionsMissing++;
+    }
+    var spotResult = {
       applied: true,
       workflow: "${plan.workflow}",
       targetSequenceId: String(seq.sequenceID),
@@ -495,7 +501,13 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
       mogrt: mogrtVerification,
       renderVerified: false,
       verificationScope: "Placement, transition-count, MOGRT track-count, and Motion keyframe readback only. Inspect the resulting sequence and verify playback or an exported frame before delivery."
-    });
+    };
+    if (transitionsMissing > 0) {
+      spotResult.outcome = "committed_unverified";
+      spotResult.transitionsMissing = transitionsMissing;
+      spotResult.warnings = [transitionsMissing + " requested transition(s) were not added: " + (transitionPreflight.reason || "see transitions for each cut") + ". Clips were placed; add the transitions manually or retry with an installed transition name."];
+    }
+    return __result(spotResult);
   `);
 }
 

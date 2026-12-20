@@ -21,6 +21,9 @@ function evaluate(script: string, extras: Record<string, unknown>) {
     __readColorValue: () => null,
     __isBuiltInComponent: () => false,
     __effectNameMatches: (actual: unknown, wanted: string) => String(actual) === wanted,
+    __componentNameMatches: (component: { displayName?: unknown; matchName?: unknown }, wanted: string) => String(component.displayName) === wanted || component.matchName === wanted,
+    __effectPropertyNameMatches: (actual: unknown, wanted: string) => String(actual) === wanted,
+    __qeEffectByLocalizedName: () => null,
     __componentMatchName: () => "",
     ...extras,
   }));

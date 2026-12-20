@@ -58,7 +58,7 @@ function clipParamScript(componentMatch: string, componentName: string, property
               for (var pi = 0; pi < component.properties.numItems; pi++) {
                 var property = component.properties[pi];
                 if ("${componentMatch}" === "Internal Volume") {
-                  if (String(property.displayName) === "Level" || String(property.displayName) === "Nivel") { matches.push(property); indices.push(pi); }
+                  if (__videoIntrinsicPropertyMatches(property, "Level")) { matches.push(property); indices.push(pi); }
                 } else if (__videoIntrinsicPropertyMatches(property, "${propertyName}")) { matches.push(property); indices.push(pi); }
               }
               if (matches.length > 1) { lookupError = "${componentName} ${propertyName} is ambiguous at property indices [" + indices.join(", ") + "]"; __clipParam.error = lookupError; return null; }
@@ -707,7 +707,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var typeMatch = typeof packet === "string" ? /<premierePrivateProjectMetaData:Column.Intrinsic.MediaType[^>]*>([\\s\\S]*?)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaType>/.exec(packet) : null;
             stillImage = !!typeMatch && typeMatch[1].replace(/<[^>]*>/g, "").replace(/^\\s+|\\s+$/g, "") === "Still Image";
             var durationMatch = typeof packet === "string" ? /<premierePrivateProjectMetaData:Column.Intrinsic.MediaDuration[^>]*>([^<]+)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaDuration>/.exec(packet) : null;
-            var timebaseMatch = typeof packet === "string" ? /<premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase[^>]*>([0-9]+(?:\\.[0-9]+)?)\\s+(Hz|fps)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase>/.exec(packet) : null;
+            var timebaseMatch = typeof packet === "string" ? /<premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase[^>]*>([0-9]+(?:[.,][0-9]+)?)\\s*(Hz|fps|qps)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase>/.exec(packet) : null;
+            // pt-BR hosts write "29,97 qps"; normalize to "29.97" / "fps".
+            if (timebaseMatch) { timebaseMatch[1] = timebaseMatch[1].replace(",", "."); if (timebaseMatch[2] === "qps") timebaseMatch[2] = "fps"; }
             // MediaTimebase remains useful frame-rate evidence even when its
             // companion MediaDuration is absent or malformed. XMP scale is a
             // time unit, not evidence of the source's frame duration.
@@ -1280,10 +1282,10 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var appliedLevel = null;
           for (var i = 0; i < clip.components.numItems; i++) {
             var __cm = String(clip.components[i].matchName || "");
-            if (clip.components[i].displayName === "Volume" || clip.components[i].displayName === "Volumen" || __cm.indexOf("Internal Volume") === 0) {
+            if (__effectNameMatches(clip.components[i].displayName, "Volume") || __cm.indexOf("Internal Volume") === 0) {
               for (var p = 0; p < clip.components[i].properties.numItems; p++) {
                 var __pn2 = String(clip.components[i].properties[p].displayName);
-                  if (__pn2 === "Level" || __pn2 === "Nivel") {
+                  if (__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Level")) {
                   // Capture the old value to distinguish silent no-ops from partial writes.
                   var beforeLevel = null;
                   try {
@@ -1347,10 +1349,10 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var level = null;
           for (var i = 0; i < clip.components.numItems; i++) {
             var __cm = String(clip.components[i].matchName || "");
-            if (clip.components[i].displayName === "Volume" || clip.components[i].displayName === "Volumen" || __cm.indexOf("Internal Volume") === 0) {
+            if (__effectNameMatches(clip.components[i].displayName, "Volume") || __cm.indexOf("Internal Volume") === 0) {
               for (var p = 0; p < clip.components[i].properties.numItems; p++) {
                 var __pn2 = String(clip.components[i].properties[p].displayName);
-                  if (__pn2 === "Level" || __pn2 === "Nivel") {
+                  if (__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Level")) {
                   level = clip.components[i].properties[p].getValue();
                   break;
                 }
@@ -1488,7 +1490,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var component = clip.components[i];
             for (var p = 0; p < component.properties.numItems; p++) {
               var property = component.properties[p];
-              if (property.displayName === "Balance" || property.displayName === "Pan") {
+              if (__effectPropertyNameMatches(property.displayName, "Balance") || __effectPropertyNameMatches(property.displayName, "Pan")) {
                 panProperty = property;
                 break;
               }

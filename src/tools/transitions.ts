@@ -187,18 +187,16 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
 
           // Resolution path 1: getVideoTransitionByName (works on PPro 2026 where
           // getVideoTransitionList() returns an empty list).
-          try {
-            if (qe.project.getVideoTransitionByName) {
-              transitionQE = qe.project.getVideoTransitionByName(transitionName);
-            }
-          } catch(e1) {}
+          // The by-name lookup takes the host-language name, so English names
+          // of built-in transitions also try their es/pt labels.
+          transitionQE = __qeTransitionByLocalizedName("video", transitionName);
 
           // Resolution path 2: scan getVideoTransitionList (legacy).
           if (!transitionQE) {
             try {
               var transitions = __qeCatalogFrom(qe.project.getVideoTransitionList());
               for (var i = 0; i < transitions.numItems; i++) {
-                if (transitions[i].name === transitionName) {
+                if (__transitionNameMatches(transitions[i].name, transitionName)) {
                   transitionQE = __qeTransitionObject("video", transitions[i]);
                   break;
                 }
@@ -313,12 +311,12 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
           
           var transitionName = "${escapeForExtendScript(args.transition_name)}";
           var transitionQE = null;
-          try { if (qe.project.getVideoTransitionByName) transitionQE = qe.project.getVideoTransitionByName(transitionName); } catch(e1) {}
+          transitionQE = __qeTransitionByLocalizedName("video", transitionName);
           if (!transitionQE) {
             try {
               var transitions = __qeCatalogFrom(qe.project.getVideoTransitionList());
               for (var i = 0; i < transitions.numItems; i++) {
-                if (transitions[i].name === transitionName) { transitionQE = __qeTransitionObject("video", transitions[i]); break; }
+                if (__transitionNameMatches(transitions[i].name, transitionName)) { transitionQE = __qeTransitionObject("video", transitions[i]); break; }
               }
             } catch(e2) {}
           }
@@ -458,12 +456,12 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
 
           var transitionName = "${escapeForExtendScript(args.transition_name)}";
           var transitionQE = null;
-          try { if (qe.project.getVideoTransitionByName) transitionQE = qe.project.getVideoTransitionByName(transitionName); } catch(e1) {}
+          transitionQE = __qeTransitionByLocalizedName("video", transitionName);
           if (!transitionQE) {
             try {
               var transitions = __qeCatalogFrom(qe.project.getVideoTransitionList());
               for (var i = 0; i < transitions.numItems; i++) {
-                if (transitions[i].name === transitionName) { transitionQE = __qeTransitionObject("video", transitions[i]); break; }
+                if (__transitionNameMatches(transitions[i].name, transitionName)) { transitionQE = __qeTransitionObject("video", transitions[i]); break; }
               }
             } catch(e2) {}
           }
@@ -567,7 +565,7 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
             var names = ["Cross Dissolve","Dip to Black","Dip to White","Film Dissolve","Additive Dissolve","Morph Cut","Push","Slide","Wipe","Iris Round","Iris Box"];
             for (var n = 0; n < names.length; n++) {
               try {
-                if (qe.project.getVideoTransitionByName(names[n])) {
+                if (__qeTransitionByLocalizedName("video", names[n])) {
                   list.push({ name: names[n], source: "byName" });
                 }
               } catch(e2) {}

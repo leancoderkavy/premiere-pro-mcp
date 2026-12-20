@@ -1919,7 +1919,7 @@ export function getAdvancedTools(
           var components = clip.components;
           var targetComp = null;
           for (var i = 0; i < components.numItems; i++) {
-            if (components[i].displayName === "${escapeForExtendScript(args.component_name)}") {
+            if (__componentNameMatches(components[i], "${escapeForExtendScript(args.component_name)}")) {
               targetComp = components[i];
               break;
             }

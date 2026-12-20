@@ -124,14 +124,14 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           // empty QE catalog. Probe the requested name before consulting the
           // catalog so a known installed effect remains usable.
           var qeEffect = null;
-          try { qeEffect = qe.project.getVideoEffectByName(effectName); } catch (byNameError) {}
+          qeEffect = __qeEffectByLocalizedName("video", effectName);
           var lookupSource = qeEffect ? "qe.byName" : "qe.catalog";
           if (!qeEffect) {
             var effectCatalog = __getQeEffectCatalog("video");
             if (!effectCatalog.ok) return __refuse(effectCatalog.error + " Direct QE lookup for \\"" + effectName + "\\" also did not resolve an effect.");
             var effects = effectCatalog.effects;
             for (var i = 0; i < effects.numItems; i++) {
-              if (effects[i].name === effectName) {
+              if (__localizedEquivalent(__LOCALIZED_EFFECT_NAMES, effects[i].name, effectName)) {
                 qeEffect = __qeEffectObject("video", effects[i]);
                 break;
               }
@@ -178,14 +178,14 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           if (!qeClip) return __refuse("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
           
           var qeEffect = null;
-          try { qeEffect = qe.project.getAudioEffectByName(effectName); } catch (byNameError) {}
+          qeEffect = __qeEffectByLocalizedName("audio", effectName);
           var lookupSource = qeEffect ? "qe.byName" : "qe.catalog";
           if (!qeEffect) {
             var effectCatalog = __getQeEffectCatalog("audio");
             if (!effectCatalog.ok) return __refuse(effectCatalog.error + " Direct QE lookup for \\"" + effectName + "\\" also did not resolve an effect.");
             var effects = effectCatalog.effects;
             for (var i = 0; i < effects.numItems; i++) {
-              if (effects[i].name === effectName) {
+              if (__localizedEquivalent(__LOCALIZED_EFFECT_NAMES, effects[i].name, effectName)) {
                 qeEffect = __qeEffectObject("audio", effects[i]);
                 break;
               }
@@ -235,7 +235,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           var effectName = "${escapeForExtendScript(args.effect_name || "")}";
           var chosen = -1;
           for (var i = clip.components.numItems - 1; i >= 0; i--) {
-            if (clip.components[i].displayName === effectName) { chosen = i; break; }
+            if (__componentNameMatches(clip.components[i], effectName)) { chosen = i; break; }
           }
           if (chosen < 0) return __error("Effect not found: " + effectName, { mutationOutcome: "not_applied", timelineChanged: false });
           `}
@@ -703,7 +703,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             var property = null;
             var matches = 0;
             for (var propertyIndex = 0; propertyIndex < stabilizer.properties.numItems; propertyIndex++) {
-              if (stabilizer.properties[propertyIndex].displayName === name) { property = stabilizer.properties[propertyIndex]; matches++; }
+              if (__effectPropertyNameMatches(stabilizer.properties[propertyIndex].displayName, name)) { property = stabilizer.properties[propertyIndex]; matches++; }
             }
             if (matches !== 1) { parameterVerified = false; warnings.push(name + " property is unavailable or ambiguous."); return; }
             try {

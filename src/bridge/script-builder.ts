@@ -238,7 +238,7 @@ function __itemMarksForRestore(item, mediaType) {
     var frameTicks = rateText !== null ? Number(rateText) : NaN;
     if (rateText !== null && (!isFinite(frameTicks) || frameTicks <= 0)) return null;
     if (!(frameTicks > 0)) {
-      var fps = timebase ? parseFloat(timebase) : NaN;
+      var fps = timebase ? __parseLocalizedRate(timebase) : NaN;
       if (!isFinite(fps) || fps <= 0 || fps > 240 || /Hz/i.test(timebase)) {
         try { fps = Number(item.getFootageInterpretation().frameRate); } catch (footageRateError) { fps = NaN; }
       }
@@ -753,6 +753,7 @@ function __propertyNameMatches(actual, wanted, component) {
   actual = String(actual);
   wanted = String(wanted);
   if (__localizedNameMatches(__LOCALIZED_INTRINSIC_PROPERTY_NAMES, actual, wanted)) return true;
+  if (__effectPropertyNameMatches(actual, wanted)) return true;
   var aliased = (wanted === "Scale" && __localizedNameMatches(__LOCALIZED_INTRINSIC_PROPERTY_NAMES, actual, "Scale Height")) ||
     (wanted === "Scale Height" && __localizedNameMatches(__LOCALIZED_INTRINSIC_PROPERTY_NAMES, actual, "Scale"));
   return aliased && __isUniformScale(component);
@@ -764,7 +765,13 @@ var __LOCALIZED_EFFECT_NAMES = {
   "Lumetri Color": ["Color de Lumetri", "Cor de Lumetri"],
   "Warp Stabilizer": ["Estabilizador de deformación", "Estabilizador de distorção"],
   "Motion": ["Movimiento", "Movimento"],
-  "Opacity": ["Opacidad", "Opacidade"]
+  "Opacity": ["Opacidad", "Opacidade"],
+  "Crop": ["Recortar", "Cortar"],
+  "Gaussian Blur": ["Desenfoque gaussiano", "Desfoque gaussiano"],
+  "Time Remapping": ["Tiempo de reconfiguración", "Reasignación del tiempo", "Remapeamento de tempo"],
+  "Volume": ["Volumen"],
+  "Channel Volume": ["Volumen del canal", "Volume do canal"],
+  "Panner": ["Panoramizador", "Panorâmica"]
 };
 function __effectNameMatches(actual, wanted) {
   return __localizedNameMatches(__LOCALIZED_EFFECT_NAMES, actual, wanted);
@@ -777,6 +784,120 @@ function __componentIs(component, wanted, matchName) {
   var name = "";
   try { name = String(component.displayName || ""); } catch (eName) {}
   return __effectNameMatches(name, wanted);
+}
+// English key for a localized label in one of the tables above, or the label.
+function __canonicalLocalizedName(table, name) {
+  name = String(name);
+  if (table.hasOwnProperty(name)) return name;
+  for (var key in table) {
+    if (!table.hasOwnProperty(key)) continue;
+    for (var i = 0; i < table[key].length; i++) if (table[key][i] === name) return key;
+  }
+  return name;
+}
+// True when two labels name the same entry in any listed language, so an
+// English request finds a pt-BR component and a pt-BR request an English one.
+function __localizedEquivalent(table, actual, wanted) {
+  actual = String(actual);
+  wanted = String(wanted);
+  if (actual === wanted) return true;
+  return __canonicalLocalizedName(table, actual) === __canonicalLocalizedName(table, wanted);
+}
+// The requested label first, then the same entry's other-language labels.
+// QE's get*ByName lookups take the host-language name only.
+function __localizedNameCandidates(table, name) {
+  name = String(name);
+  var out = [name];
+  var key = __canonicalLocalizedName(table, name);
+  if (key !== name) out.push(key);
+  if (!table.hasOwnProperty(key)) return out;
+  for (var i = 0; i < table[key].length; i++) if (table[key][i] !== name) out.push(table[key][i]);
+  return out;
+}
+// Match names of built-in components that do not change with the host language.
+var __COMPONENT_MATCH_NAMES = { "Motion": "AE.ADBE Motion", "Opacity": "AE.ADBE Opacity", "Lumetri Color": "AE.ADBE Lumetri", "Time Remapping": "AE.ADBE Time Remapping" };
+// Find a clip component by the name a caller passed: its display or match
+// name, or the same effect's label in another language (Motion finds
+// Movimento on a pt-BR host).
+function __componentNameMatches(component, wanted) {
+  if (!component) return false;
+  wanted = String(wanted);
+  var match = "", name = "";
+  try { match = String(component.matchName || ""); } catch (eMatch) {}
+  try { name = String(component.displayName || ""); } catch (eName) {}
+  if (name === wanted || (match && match === wanted)) return true;
+  var key = __canonicalLocalizedName(__LOCALIZED_EFFECT_NAMES, wanted);
+  if (__COMPONENT_MATCH_NAMES.hasOwnProperty(key) && match === __COMPONENT_MATCH_NAMES[key]) return true;
+  return __localizedEquivalent(__LOCALIZED_EFFECT_NAMES, name, wanted);
+}
+// Effect parameter labels outside Motion/Opacity, keyed by English, with
+// es-ES and pt-BR labels from Premiere 2027's string dictionaries (Crop
+// AECrop, Warp Stabilizer, audio pan processors, Basic Text, audio filter).
+var __LOCALIZED_EFFECT_PROPERTY_NAMES = {
+  "Left": ["Izquierda", "Esquerda"],
+  "Right": ["Derecha", "Direita"],
+  "Top": ["Arriba", "Superior"],
+  "Bottom": ["Abajo", "Inferior"],
+  "Edge Feather": ["Pluma de borde", "Difusão de borda"],
+  "Smoothness": ["Suavidad", "Suavidade"],
+  "Method": ["Método"],
+  "Balance": ["Equilibrio", "Equilíbrio"],
+  "Pan": ["Panorámica", "Panorâmica"],
+  "Fill Color": ["Color de relleno", "Cor de preenchimento"],
+  "Bypass": ["Derivar", "Omitir", "Desvio"]
+};
+function __effectPropertyNameMatches(actual, wanted) {
+  return __localizedEquivalent(__LOCALIZED_EFFECT_PROPERTY_NAMES, actual, wanted);
+}
+// Transition names, keyed by English. Audio crossfades are in the es/pt
+// dictionaries as-is; the video dissolve names come from their "(Legacy)"
+// dictionary entries with the suffix removed.
+var __LOCALIZED_TRANSITION_NAMES = {
+  "Constant Power": ["Potencia constante", "Potência constante"],
+  "Constant Gain": ["Ganancia constante", "Ganho constante"],
+  "Exponential Fade": ["Fundido exponencial", "Atenuação exponencial"],
+  "Cross Dissolve": ["Disolución cruzada", "Dissolução cruzada"],
+  "Film Dissolve": ["Disolución de película", "Dissolução de filme"],
+  "Additive Dissolve": ["Disolver aditivo", "Dissolução aditiva"],
+  "Dip to Black": ["Pasar a negro", "Para preto"],
+  "Dip to White": ["Pasar a blanco", "Para branco"]
+};
+function __transitionNameMatches(actual, wanted) {
+  return __localizedEquivalent(__LOCALIZED_TRANSITION_NAMES, actual, wanted);
+}
+function __transitionNameCandidates(name) {
+  return __localizedNameCandidates(__LOCALIZED_TRANSITION_NAMES, name);
+}
+function __effectNameCandidates(name) {
+  return __localizedNameCandidates(__LOCALIZED_EFFECT_NAMES, name);
+}
+// QE lookups by name accept only the host-language label, so try the
+// requested name, then its English key and other-language labels.
+function __qeEffectByLocalizedName(kind, name) {
+  var names = __effectNameCandidates(name);
+  for (var i = 0; i < names.length; i++) {
+    var effect = null;
+    try { effect = kind === "audio" ? qe.project.getAudioEffectByName(names[i]) : qe.project.getVideoEffectByName(names[i]); } catch (eByName) {}
+    if (effect) return effect;
+  }
+  return null;
+}
+function __qeTransitionByLocalizedName(kind, name) {
+  var names = __transitionNameCandidates(name);
+  for (var i = 0; i < names.length; i++) {
+    var transition = null;
+    try {
+      if (kind === "audio") { if (qe.project.getAudioTransitionByName) transition = qe.project.getAudioTransitionByName(names[i]); }
+      else if (qe.project.getVideoTransitionByName) transition = qe.project.getVideoTransitionByName(names[i]);
+    } catch (eByName) {}
+    if (transition) return transition;
+  }
+  return null;
+}
+// Frame-rate text from project metadata: pt-BR writes "29,97 qps".
+function __parseLocalizedRate(text) {
+  if (text === null || text === undefined) return NaN;
+  return parseFloat(String(text).replace(/^\\s+/, "").replace(/^(\\d+),(\\d)/, "$1.$2"));
 }
 // Lumetri Color section headers and Basic Correction controls, keyed by the
 // English label, with es-ES and pt-BR labels from Premiere 2027's

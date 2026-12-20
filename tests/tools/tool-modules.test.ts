@@ -686,7 +686,7 @@ describe("Tool Handler Behavior", () => {
       const script = mockedSendCommand.mock.calls[0][0];
       expect(script).toContain('result.trackType !== "audio"');
       expect(script).toContain("component.properties");
-      expect(script).toContain('property.displayName === "Balance"');
+      expect(script).toContain('__effectPropertyNameMatches(property.displayName, "Balance")');
       expect(script).toContain("panProperty.getValue()");
       expect(script).toContain("Premiere did not apply the requested pan");
 

@@ -96,8 +96,11 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
     }
     function isIntrinsic(name) { return inList(INTRINSIC, name); }
     function isWanted(comp) {
-      if (componentFilter) return inList(componentFilter, comp.displayName) || inList(componentFilter, comp.matchName);
-      return comp.displayName !== "Time Remapping";
+      if (componentFilter) {
+        for (var fi = 0; fi < componentFilter.length; fi++) if (__componentNameMatches(comp, componentFilter[fi])) return true;
+        return false;
+      }
+      return !__componentNameMatches(comp, "Time Remapping");
     }
     function sameValue(actual, expected) {
       var actualIsArray = actual instanceof Array;
@@ -188,15 +191,12 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
       return qeClip;
     }
     function lookupQeEffect(name) {
-      var effect = null;
-      try {
-        effect = trackType === "video" ? qe.project.getVideoEffectByName(name) : qe.project.getAudioEffectByName(name);
-      } catch (eByName) {}
+      var effect = __qeEffectByLocalizedName(trackType, name);
       if (effect) return effect;
       var catalog = __getQeEffectCatalog(trackType);
       if (!catalog.ok) return null;
       for (var ei = 0; ei < catalog.effects.numItems; ei++) {
-        if (catalog.effects[ei].name === name) return __qeEffectObject(trackType, catalog.effects[ei]);
+        if (__localizedEquivalent(__LOCALIZED_EFFECT_NAMES, catalog.effects[ei].name, name)) return __qeEffectObject(trackType, catalog.effects[ei]);
       }
       return null;
     }
@@ -543,9 +543,9 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
           var names = [], seen = {};
           for (var i = 0; i < srcResult.clip.components.numItems; i++) {
             var name = srcResult.clip.components[i].displayName;
-            if (effectFilter && name !== effectFilter) continue;
+            if (effectFilter && !__componentNameMatches(srcResult.clip.components[i], effectFilter)) continue;
             if (!effectFilter) {
-              var skip = false;
+              var skip = __isBuiltInComponentForClip(srcResult.clip.components[i], srcResult.trackType);
               for (var k = 0; k < intrinsic.length; k++) if (name === intrinsic[k]) { skip = true; break; }
               for (var im = 0; im < intrinsicMatches.length; im++) if (srcResult.clip.components[i].matchName === intrinsicMatches[im]) skip = true;
               if (skip) continue;
@@ -694,7 +694,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
           var srcComp = null;
           var tgtComp = null;
           for (var i = 0; i < srcResult.clip.components.numItems; i++) {
-            if (srcResult.clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}") {
+            if (__componentNameMatches(srcResult.clip.components[i], "${escapeForExtendScript(args.effect_name)}")) {
               srcComp = srcResult.clip.components[i];
               break;
             }
@@ -702,7 +702,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
           if (!srcComp) return __refuse("Effect not found on source clip: ${escapeForExtendScript(args.effect_name)}");
 
           for (var i = 0; i < tgtResult.clip.components.numItems; i++) {
-            if (tgtResult.clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}") {
+            if (__componentNameMatches(tgtResult.clip.components[i], "${escapeForExtendScript(args.effect_name)}")) {
               tgtComp = tgtResult.clip.components[i];
               break;
             }
@@ -902,10 +902,10 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
           if (!qeSeq) return __refuse("No active sequence (QE)");
 
           var effectName = "${escapeForExtendScript(args.effect_name)}";
-          var qeEffect = qe.project.getVideoEffectByName(effectName);
+          var qeEffect = __qeEffectByLocalizedName("video", effectName);
           var effectType = "video";
           if (!qeEffect) {
-            qeEffect = qe.project.getAudioEffectByName(effectName);
+            qeEffect = __qeEffectByLocalizedName("audio", effectName);
             effectType = "audio";
           }
           if (!qeEffect) return __refuse("Effect not found: " + effectName);
@@ -969,7 +969,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
             var count = 0;
             for (var ci = 0; ci < clip.components.numItems; ci++) {
               var component = clip.components[ci];
-              if (component.displayName === effectName || component.matchName === effectName) count++;
+              if (__componentNameMatches(component, effectName)) count++;
             }
             return count;
           }

@@ -119,6 +119,11 @@ describe("spot workflow plans", () => {
     expect(script).toContain("Math.abs(((transitionStartTicks + transitionEndTicks) / 2) - expectedCutTicks) <= frameTicks / 2");
     expect(script).not.toContain("qeTrack.addTransition(");
     expect(script).toContain("renderVerified: false");
+    // Transition names resolve through the es/pt alias table, and a requested
+    // transition that was not added downgrades the receipt.
+    expect(script).toContain('__qeTransitionByLocalizedName("video", transitionName)');
+    expect(script).toContain('spotResult.outcome = "committed_unverified"');
+    expect(script).toContain("requested transition(s) were not added");
     expect(script).not.toContain("importMedia");
     expect(script).not.toContain("createNewSequence");
   });

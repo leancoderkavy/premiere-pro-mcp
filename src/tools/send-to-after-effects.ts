@@ -128,7 +128,9 @@ function premiereClipScript(nodeId: string, plan?: Plan): string {
         var changed = false;
         for (var mp = 0; mp < component.properties.numItems; mp++) {
           var motionProp = component.properties[mp];
-          var label = String(motionProp.displayName);
+          var label = "";
+          var motionLabels = ["Position", "Anchor Point", "Scale", "Scale Width", "Rotation"];
+          for (var ml = 0; ml < motionLabels.length; ml++) if (__videoIntrinsicPropertyMatches(motionProp, motionLabels[ml])) { label = motionLabels[ml]; break; }
           var value = null;
           try { if (motionProp.isTimeVarying()) { changed = true; continue; } value = motionProp.getValue(); } catch (motionError) { continue; }
           if ((label === "Position" || label === "Anchor Point") && value && value.length === 2 && (Math.abs(value[0] - 0.5) > 0.0001 || Math.abs(value[1] - 0.5) > 0.0001)) changed = true;

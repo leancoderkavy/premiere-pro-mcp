@@ -485,7 +485,7 @@ export function getCompetitorGapTools(
           var i;
           for (i = 0; i < clip.components.numItems; i++) {
             var component = clip.components[i];
-            if (component && (component.displayName === "Crop" || component.matchName === "AE.ADBE AECrop")) {
+            if (component && (component.matchName === "AE.ADBE AECrop" || __componentNameMatches(component, "Crop"))) {
               crop = component;
               componentIndex = i;
               break;
@@ -494,11 +494,14 @@ export function getCompetitorGapTools(
 
           var effectAdded = false;
           if (!crop) {
-            var catalog = __getQeEffectCatalog("video");
-            if (!catalog.ok) return __error(catalog.error + " Crop was not added.");
-            var cropEffect = null;
-            for (i = 0; i < catalog.effects.numItems; i++) {
-              if (catalog.effects[i].name === "Crop") { cropEffect = __qeEffectObject("video", catalog.effects[i]); break; }
+            // By-name lookup takes the host-language label (pt-BR "Cortar").
+            var cropEffect = __qeEffectByLocalizedName("video", "Crop");
+            if (!cropEffect) {
+              var catalog = __getQeEffectCatalog("video");
+              if (!catalog.ok) return __error(catalog.error + " Crop was not added.");
+              for (i = 0; i < catalog.effects.numItems; i++) {
+                if (__effectNameMatches(String(catalog.effects[i].name), "Crop")) { cropEffect = __qeEffectObject("video", catalog.effects[i]); break; }
+              }
             }
             if (!cropEffect) return __error("The legacy QE video-effect catalog does not contain Crop. No effect was added.");
             var qeSeq = qe.project.getActiveSequence();
@@ -518,7 +521,7 @@ export function getCompetitorGapTools(
             try { qeClip.addVideoEffect(cropEffect); } catch (addError) { return __error("Premiere rejected the Crop effect addition: " + addError.toString()); }
             for (i = 0; i < clip.components.numItems; i++) {
               component = clip.components[i];
-              if (component && (component.displayName === "Crop" || component.matchName === "AE.ADBE AECrop")) {
+              if (component && (component.matchName === "AE.ADBE AECrop" || __componentNameMatches(component, "Crop"))) {
                 crop = component;
                 componentIndex = i;
                 break;
@@ -535,7 +538,7 @@ export function getCompetitorGapTools(
             var property = null;
             var candidates = [];
             for (var p = 0; p < crop.properties.numItems; p++) {
-              if (String(crop.properties[p].displayName) === request.name) { property = crop.properties[p]; candidates.push(p); }
+              if (__propertyNameMatches(crop.properties[p].displayName, request.name, crop)) { property = crop.properties[p]; candidates.push(p); }
             }
             if (candidates.length > 1) return __error("Crop property '" + request.name + "' is ambiguous at property indices [" + candidates.join(", ") + "]; no crop values were written.");
             if (!property) return __error("Crop does not expose the '" + request.name + "' property on this host. No requested crop value was written.");

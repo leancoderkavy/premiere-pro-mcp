@@ -596,7 +596,8 @@ describe("issue #196 — empty Premiere 26.x QE effect catalogs", () => {
       effect_name: "Transform",
     });
 
-    expect(script).toContain("qe.project.getVideoEffectByName(effectName)");
+    expect(script).toContain('__qeEffectByLocalizedName("video", effectName)');
+    expect(getHelpersSource()).toContain("qe.project.getVideoEffectByName(names[i])");
     expect(script).toContain('var effectCatalog = __getQeEffectCatalog("video")');
     expect(script).toContain("Direct QE lookup for");
     expect(script).toContain('lookupSource: lookupSource');
@@ -1098,12 +1099,14 @@ describe("issue #235 — CEP tool calls use the host's documented argument types
   // matched English names and failed with "is this an audio clip?".
   it("set_clip_volume and get_clip_volume recognize localized Volume components", async () => {
     const setScript = await scriptFor(tracks.set_clip_volume, { node_id: "clip-1", volume_db: -3 });
-    expect(setScript).toContain("Volumen");
+    expect(setScript).toContain('__effectNameMatches(clip.components[i].displayName, "Volume")');
     expect(setScript).toContain("Internal Volume");
-    expect(setScript).toContain("Nivel");
+    expect(setScript).toContain('__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Level")');
     const getScript = await scriptFor(tracks.get_clip_volume, { node_id: "clip-1" });
-    expect(getScript).toContain("Volumen");
-    expect(getScript).toContain("Nivel");
+    expect(getScript).toContain('__effectNameMatches(clip.components[i].displayName, "Volume")');
+    expect(getScript).toContain('__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Level")');
+    const helpers = getHelpersSource();
+    for (const label of ["Volumen", "Nivel", "Nível"]) expect(helpers).toContain(label);
   });
 
   it.each([
