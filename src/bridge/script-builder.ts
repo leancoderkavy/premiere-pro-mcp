@@ -3318,6 +3318,51 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     shiftPlan.push({ type: t.type, index: t.index, domTrack: t.domTrack, movers: movers, straddlers: straddlers });
   }
 
+  // Sequence.insertClip uses up a gap at the insert point before it ripples a
+  // target track (live 26.5.2: a 5 s insert into an 8 s gap moved nothing), so
+  // that track's later clips fall out of sync with every track shifted by the
+  // full length. Find those tracks here; their clips are moved after the insert.
+  var targetPlan = [];
+  for (pi = 0; pi < parts.length; pi++) {
+    if (!parts[pi].isTarget) continue;
+    var firstLater = NaN;
+    var spansInsert = false;
+    for (ci = 0; ci < parts[pi].domTrack.clips.numItems; ci++) {
+      var lc = parts[pi].domTrack.clips[ci];
+      var lcs = parseFloat(lc.start.ticks);
+      if (lcs >= insertTicks - edgeTol) { if (!(firstLater <= lcs)) firstLater = lcs; }
+      else if (parseFloat(lc.end.ticks) > insertTicks + edgeTol) spansInsert = true;
+    }
+    targetPlan.push({ type: parts[pi].type, index: parts[pi].index, domTrack: parts[pi].domTrack, movers: [], isTarget: true, hasGap: !spansInsert && firstLater > insertTicks + edgeTol });
+  }
+
+  // Premiere carries transitions along on the tracks it ripples itself, but a
+  // clip moved by writing its start and end leaves them at their old time.
+  var transitionScopes = [];
+  var movedPlan = targetPlan.concat(shiftPlan);
+  for (pi = 0; pi < movedPlan.length; pi++) {
+    var mp = movedPlan[pi];
+    if (mp.isTarget ? mp.hasGap : mp.movers.length || mp.straddlers.length) {
+      transitionScopes.push({ type: mp.type, index: mp.index, start: insertTicks + edgeTol, end: Number.MAX_VALUE });
+    }
+  }
+  var transitionRefusal = __transitionEditGuard(seq, transitionScopes, function (message, details) {
+    var where = [];
+    var onTarget = false;
+    for (var ai = 0; details.transitionsAffected && ai < details.transitionsAffected.length; ai++) {
+      var at = details.transitionsAffected[ai];
+      where.push(at.trackType + " track " + at.trackIndex + " index " + at.index);
+      if ((at.trackType === "video" && at.trackIndex === vTrackIndex && videoReceives) || (at.trackType === "audio" && at.trackIndex === aTrackIndex && audioReceives)) onTarget = true;
+    }
+    return {
+      ok: false, refusedBeforeChange: true, refusalData: { transitionsAffected: details.transitionsAffected },
+      error: where.length
+        ? "Insert refused; nothing was changed. Later clips on these tracks must move, and their transitions would be left behind: " + where.join(", ") + ". Remove them with remove_transition and add them again after the insert" + (targetOnly || onTarget ? "." : ", or use scope 'target_tracks' (which will desync other tracks).")
+        : "Insert refused; nothing was changed. " + message
+    };
+  });
+  if (transitionRefusal) return transitionRefusal;
+
   var razorPlan = [];
   if (needsTargetRazor) {
     if (videoReceives) {
@@ -3389,6 +3434,15 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     var insertRelink = __relinkRazoredPieces(seq, insertTicks, insertLinkGroups);
     if (insertRelink.failures.length) {
       return { ok: false, changed: true, error: "QE razored tracks but did not keep " + insertRelink.failures.length + " linked video/audio group(s) linked (" + insertRelink.failures.join("; ") + "), so the timeline is partially changed. Relink them with link_selection or use Undo." };
+    }
+  }
+
+  // Read the target tracks' later clips after any razor, so split tails count.
+  for (pi = 0; pi < targetPlan.length; pi++) {
+    for (var tmi = 0; tmi < targetPlan[pi].domTrack.clips.numItems; tmi++) {
+      var tm = targetPlan[pi].domTrack.clips[tmi];
+      var tms = parseFloat(tm.start.ticks);
+      if (tms >= insertTicks - edgeTol) targetPlan[pi].movers.push({ nodeId: String(tm.nodeId), start: tms, end: parseFloat(tm.end.ticks) });
     }
   }
 
@@ -3544,46 +3598,54 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
 
   var moved = 0;
   var failures = [];
-  if (!targetOnly) {
-    for (pi = 0; pi < shiftPlan.length; pi++) {
-      var tp = shiftPlan[pi];
-      tp.movers.sort(function (a, b) { return b.start - a.start; });
-      for (var mi = 0; mi < tp.movers.length; mi++) {
-        var want = tp.movers[mi];
-        var found = null;
-        for (var fi = 0; fi < tp.domTrack.clips.numItems; fi++) {
-          if (String(tp.domTrack.clips[fi].nodeId) === want.nodeId) { found = tp.domTrack.clips[fi]; break; }
-        }
-        if (!found) { failures.push(tp.type + " " + tp.index + ": clip " + want.nodeId + " vanished before it could be shifted"); continue; }
-        try {
-          __writeClipSpan(found, want.start + actualDuration, want.end + actualDuration);
-          moved++;
-        } catch (shiftErr) {
-          failures.push(tp.type + " " + tp.index + ": " + want.nodeId + " -> " + shiftErr.toString());
-        }
+  var ripplePlan = targetPlan.concat(shiftPlan);
+  function findMover(part, mover) {
+    var track = part.domTrack;
+    var fi;
+    for (fi = 0; fi < track.clips.numItems; fi++) {
+      if (String(track.clips[fi].nodeId) === mover.nodeId) return track.clips[fi];
+    }
+    // Premiere can give a target-track clip a new ID while inserting. Accept
+    // one only where the moved clip belongs.
+    for (fi = 0; part.isTarget && fi < track.clips.numItems; fi++) {
+      var other = track.clips[fi];
+      if (Math.abs(parseFloat(other.start.ticks) - (mover.start + actualDuration)) <= edgeTol &&
+          Math.abs(parseFloat(other.end.ticks) - (mover.end + actualDuration)) <= edgeTol) return other;
+    }
+    return null;
+  }
+  for (pi = 0; pi < ripplePlan.length; pi++) {
+    var tp = ripplePlan[pi];
+    tp.movers.sort(function (a, b) { return b.start - a.start; });
+    for (var mi = 0; mi < tp.movers.length; mi++) {
+      var want = tp.movers[mi];
+      var found = findMover(tp, want);
+      if (!found) { failures.push(tp.type + " " + tp.index + ": clip " + want.nodeId + " vanished before it could be shifted"); continue; }
+      // Premiere moves target tracks itself; only a gap makes it stop short.
+      if (tp.isTarget && (!tp.hasGap || Math.abs(want.start + actualDuration - parseFloat(found.start.ticks)) <= edgeTol)) continue;
+      try {
+        __writeClipSpan(found, want.start + actualDuration, want.end + actualDuration);
+        moved++;
+      } catch (shiftErr) {
+        failures.push(tp.type + " " + tp.index + ": " + want.nodeId + " -> " + shiftErr.toString());
       }
     }
   }
 
   var verifyProblems = [];
-  if (!targetOnly) {
-    for (pi = 0; pi < shiftPlan.length; pi++) {
-      var tv = shiftPlan[pi];
-      for (var vi = 0; vi < tv.movers.length; vi++) {
-        var w = tv.movers[vi];
-        var got = null;
-        for (var gi = 0; gi < tv.domTrack.clips.numItems; gi++) {
-          if (String(tv.domTrack.clips[gi].nodeId) === w.nodeId) { got = tv.domTrack.clips[gi]; break; }
-        }
-        if (!got) { verifyProblems.push(tv.type + " " + tv.index + ": " + w.nodeId + " not found after shifting"); continue; }
-        var gs = parseFloat(got.start.ticks);
-        var gd = parseFloat(got.end.ticks) - gs;
-        if (Math.abs(gs - (w.start + actualDuration)) > tol) {
-          verifyProblems.push(tv.type + " " + tv.index + ": expected start " + __ticksToSeconds(w.start + actualDuration) + "s, got " + __ticksToSeconds(gs) + "s");
-        }
-        if (Math.abs(gd - (w.end - w.start)) > tol) {
-          verifyProblems.push(tv.type + " " + tv.index + ": duration changed from " + __ticksToSeconds(w.end - w.start) + "s to " + __ticksToSeconds(gd) + "s");
-        }
+  for (pi = 0; pi < ripplePlan.length; pi++) {
+    var tv = ripplePlan[pi];
+    for (var vi = 0; vi < tv.movers.length; vi++) {
+      var w = tv.movers[vi];
+      var got = findMover(tv, w);
+      if (!got) { verifyProblems.push(tv.type + " " + tv.index + ": " + w.nodeId + " not found after shifting"); continue; }
+      var gs = parseFloat(got.start.ticks);
+      var gd = parseFloat(got.end.ticks) - gs;
+      if (Math.abs(gs - (w.start + actualDuration)) > tol) {
+        verifyProblems.push(tv.type + " " + tv.index + ": expected start " + __ticksToSeconds(w.start + actualDuration) + "s, got " + __ticksToSeconds(gs) + "s");
+      }
+      if (Math.abs(gd - (w.end - w.start)) > tol) {
+        verifyProblems.push(tv.type + " " + tv.index + ": duration changed from " + __ticksToSeconds(w.end - w.start) + "s to " + __ticksToSeconds(gd) + "s");
       }
     }
   }

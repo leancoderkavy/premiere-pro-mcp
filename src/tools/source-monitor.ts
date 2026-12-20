@@ -185,7 +185,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
 
     insert_from_source: {
       description:
-        "Insert the clip from the Source Monitor at the playhead (insert edit). Experimental: a target clip spanning the playhead is QE-razored before insertion to attempt to preserve its split tail. By default the tool also razors and shifts every QE sync-locked track, then reads the placement and target tails back; a displaced tail is reported as committed_unverified. Pass scope 'target_tracks' to ripple only the named pair (this will desync other tracks).",
+        "Insert the clip from the Source Monitor at the playhead (insert edit). Experimental: a target clip spanning the playhead is QE-razored before insertion to attempt to preserve its split tail. By default the tool also razors and shifts every QE sync-locked track, then reads the placement and target tails back; a displaced tail is reported as committed_unverified. Later clips move by the full inserted length even across a gap, and the insert is refused if that would leave a transition behind (see transitionsAffected). Pass scope 'target_tracks' to ripple only the named pair (this will desync other tracks).",
       parameters: {
         type: "object" as const,
         properties: {
@@ -228,6 +228,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
 
           var pos = seq.getPlayerPosition().ticks;
           var outcome = __insertClipHonoringSyncLock(seq, item, pos, ${vTrack}, ${aTrack}, "${scope}");
+          if (!outcome.ok && outcome.refusedBeforeChange) return __refuse(outcome.error, outcome.refusalData);
           if (!outcome.ok) return __error(outcome.error, outcome.changed ? { timelineChanged: true, outcome: "committed_unverified", verified: false, displacedTails: outcome.displacedTails, placedOn: outcome.placedOn } : null);
           return __result(outcome.data);
         `);
