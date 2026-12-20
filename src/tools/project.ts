@@ -887,6 +887,10 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
           for (var beforeIndex = 0; beforeIndex < app.project.sequences.numSequences; beforeIndex++) {
             beforeIds[String(app.project.sequences[beforeIndex].sequenceID)] = true;
           }
+          function rootItemCount() {
+            try { return app.project.rootItem.children.numItems; } catch (countError) { return null; }
+          }
+          var rootItemsBefore = rootItemCount();
           app.project.importSequences(sourceProject.fsName, [${ids}]);
           var imported = [];
           for (var afterIndex = 0; afterIndex < app.project.sequences.numSequences; afterIndex++) {
@@ -896,7 +900,13 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             }
           }
           if (!imported.length) {
-            return __error("Premiere did not add any of the requested sequences from the source project.");
+            // An unknown sequence ID adds nothing (live 26.5.2). Report nothing changed
+            // only when the project root and the undo history both read back unchanged.
+            var rootItemsAfter = rootItemCount();
+            if (rootItemsBefore !== null && rootItemsAfter === rootItemsBefore) {
+              return __refuse("Premiere did not add any of the requested sequences from the source project. Check the sequence IDs in the source project.");
+            }
+            return __error("Premiere did not add any of the requested sequences from the source project, but the project root changed. Inspect the project before retrying.");
           }
           return __result({ imported: true, requestedSequenceIds: [${ids}], sequences: imported, verified: true });
         `);

@@ -108,13 +108,13 @@ export function getPlayheadTools(bridgeOptions: BridgeOptions) {
           if (!(requestedOut > requestedIn)) return __refuse("out_seconds must be greater than in_seconds.");
           if (typeof seq.setWorkAreaInPoint !== "function" || typeof seq.setWorkAreaOutPoint !== "function" ||
               typeof seq.getWorkAreaInPoint !== "function" || typeof seq.getWorkAreaOutPoint !== "function") {
-            return __error("Work-area point APIs are unavailable; no points were changed.", { outcome: "failed", verified: false });
+            return __refuse("Work-area point APIs are unavailable; no points were changed.", { outcome: "failed", verified: false });
           }
           var enabledBefore = __workAreaEnabled(seq);
           var enableAttempted = false;
-          if (enabledBefore === null) return __error("Work-area enabled state could not be read. Turn on Work Area Bar in the Timeline panel menu and retry on a host with readable state.", { outcome: "failed", verified: false });
+          if (enabledBefore === null) return __refuse("Work-area enabled state could not be read. Turn on Work Area Bar in the Timeline panel menu and retry on a host with readable state.", { outcome: "failed", verified: false });
           if (!enabledBefore) {
-            if (typeof seq.setWorkAreaEnabled !== "function") return __error("Work Area Bar is disabled and this host cannot enable it through the public API. Turn on Work Area Bar in the Timeline panel menu, then retry.", { outcome: "failed", verified: false, workAreaEnabled: false });
+            if (typeof seq.setWorkAreaEnabled !== "function") return __refuse("Work Area Bar is disabled and this host cannot enable it through the public API. Turn on Work Area Bar in the Timeline panel menu, then retry.", { outcome: "failed", verified: false, workAreaEnabled: false });
             enableAttempted = true;
             try { seq.setWorkAreaEnabled(true); } catch (enableError) {
               return __result({ outcome: "committed_unverified", verified: false, workAreaEnabled: __workAreaEnabled(seq), warning: "Enabling Work Area Bar threw; its state may have changed. No point writes were attempted. Inspect the bar before retrying." });
@@ -122,7 +122,8 @@ export function getPlayheadTools(bridgeOptions: BridgeOptions) {
             var enabledAfter = __workAreaEnabled(seq);
             if (enabledAfter !== true) {
               if (enabledAfter === null) return __result({ outcome: "committed_unverified", verified: false, workAreaEnabled: null, warning: "Work Area Bar enable was attempted but its state is unreadable. No point writes were attempted." });
-              return __error("Work Area Bar remained disabled. Turn on Work Area Bar in the Timeline panel menu, then retry; no points were changed.", { outcome: "failed", verified: false, workAreaEnabled: false });
+              // The bar reads back off, as before the call, and no point was written.
+              return __error("Work Area Bar remained disabled. Turn on Work Area Bar in the Timeline panel menu, then retry; no points were changed.", { outcome: "failed", verified: false, workAreaEnabled: false, mutationOutcome: "not_applied", timelineChanged: false });
             }
           }
           var beforeIn = null, beforeOut = null;
@@ -156,6 +157,12 @@ export function getPlayheadTools(bridgeOptions: BridgeOptions) {
               failure.barRestored = !restoreError && restoredState === false;
             } else {
               failure.workAreaEnabled = enabledReadback;
+            }
+            // Points read back unchanged and the bar is as it was, so nothing changed;
+            // only a bar that stayed on leaves the sequence different.
+            if (!enableAttempted || failure.barRestored) {
+              failure.mutationOutcome = "not_applied";
+              failure.timelineChanged = false;
             }
             return __error("Premiere ignored the work-area point writes; the stored points are unchanged." +
               (enableAttempted ? (failure.barRestored ? " Work Area Bar was turned back off." : " Work Area Bar was turned on and could not be turned back off; turn it off in the Timeline panel menu if needed.") : "") +

@@ -176,7 +176,7 @@ describe("work area", () => {
     const result = await playhead.set_work_area.handler({ in_seconds: 10, out_seconds: 30 }) as Result;
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/ignored the work-area point writes.*turned back off.*UXP/);
-    expect(result.data).toMatchObject({ outcome: "failed", verified: false, workAreaIn: 0, enabledByTool: false, workAreaEnabled: false, barRestored: true });
+    expect(result.data).toMatchObject({ outcome: "failed", verified: false, workAreaIn: 0, enabledByTool: false, workAreaEnabled: false, barRestored: true, mutationOutcome: "not_applied", timelineChanged: false });
     expect(seq.isWorkAreaEnabled()).toBe(false);
   });
 
@@ -186,7 +186,7 @@ describe("work area", () => {
     host(seq);
     const result = await playhead.set_work_area.handler({ in_seconds: 10, out_seconds: 30 }) as Result;
     expect(result.success).toBe(false);
-    expect(result.data).toMatchObject({ outcome: "failed", workAreaEnabled: true });
+    expect(result.data).toMatchObject({ outcome: "failed", workAreaEnabled: true, mutationOutcome: "not_applied", timelineChanged: false });
     expect(result.data).not.toHaveProperty("barRestored");
     expect(disable).not.toHaveBeenCalled();
   });
@@ -201,6 +201,8 @@ describe("work area", () => {
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/could not be turned back off/);
     expect(result.data).toMatchObject({ outcome: "failed", workAreaEnabled: true, barRestored: false });
+    // The bar it turned on stayed on, so the sequence did change.
+    expect(result.data?.mutationOutcome).not.toBe("not_applied");
   });
 
   it("set_work_area writes seconds and verifies them when Premiere accepts the write", async () => {
@@ -225,9 +227,9 @@ describe("work area", () => {
       else seq.setWorkAreaEnabled = () => {};
       const write = vi.spyOn(seq, "setWorkAreaInPoint");
       host(seq);
-      const result = await playhead.set_work_area.handler({ in_seconds: 10, out_seconds: 30 }) as Result;
+      const result = await runWithUndoTracking(true, () => playhead.set_work_area.handler({ in_seconds: 10, out_seconds: 30 })) as Result;
       expect(result.success).toBe(false);
-      expect(result.data).toMatchObject({ outcome: "failed", workAreaEnabled: false });
+      expect(result.data).toMatchObject({ outcome: "failed", workAreaEnabled: false, mutationOutcome: "not_applied", timelineChanged: false });
       expect(result.error).toContain("Work Area Bar");
       expect(write).not.toHaveBeenCalled();
     }
@@ -241,7 +243,7 @@ describe("work area", () => {
     await expect(playhead.get_work_area.handler()).resolves.toMatchObject({ data: { enabled: null, inSeconds: null } });
     const { getSequenceTools } = await import("../../src/tools/sequence.js");
     await expect(getSequenceTools(bridgeOptions).is_work_area_enabled.handler()).resolves.toMatchObject({ success: false });
-    await expect(playhead.set_work_area.handler({ in_seconds: 10, out_seconds: 30 })).resolves.toMatchObject({ success: false, data: { outcome: "failed" } });
+    await expect(runWithUndoTracking(true, () => playhead.set_work_area.handler({ in_seconds: 10, out_seconds: 30 }))).resolves.toMatchObject({ success: false, data: { outcome: "failed", mutationOutcome: "not_applied" } });
   });
 
   it("does not claim verification for a throwing write or one-frame readback drift", async () => {
