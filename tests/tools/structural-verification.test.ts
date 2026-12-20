@@ -790,21 +790,27 @@ describe("overwrite_clip verification", () => {
       .resolves.toMatchObject({ success: false, error: expect.stringContaining("auto_empty") });
   });
 
-  // A soft subclip of source seconds 10-15 reads as its whole 30 s source until its marks change.
+  // Items use source seconds 10-15 of a 30 s file. An untouched soft subclip reads as the whole file.
   it.each([
-    ["with picture", true, 17, 0], ["sound only", false, 17, 0], ["one frame too long for the space", true, 16.96, 1],
-    ["with an unreadable range", "unreadable", 17, 1], ["not a subclip", "ordinary", 17, 1],
-  ] as const)("auto_empty measures a soft subclip by its own range (%s)", async (_label, kind, busyFrom, expectedTrack) => {
+    ["subclip with picture", {}, 17, 0], ["subclip with sound only", { picture: false }, 17, 0],
+    ["subclip one frame too long for the space", {}, 16.96, 1], ["subclip with an unreadable range", { unreadable: true }, 17, 1],
+    ["ordinary file", { subclip: false, dom: [10, 30] }, 17, 1],
+    ["subclip with longer sound", { sound: [10, 20] }, 17, 1], ["subclip with longer sound and room for it", { sound: [10, 20] }, 22, 0],
+    ["subclip with shorter sound", { sound: [10, 12] }, 14, 0], ["subclip with sound that starts later", { sound: [12, 15] }, 16, 1],
+    ["ordinary file with sound that starts later", { subclip: false, dom: [12, 15] }, 16, 1],
+    ["ordinary file with sound that starts earlier", { subclip: false, dom: [5, 15] }, 22, 0],
+  ] as Array<[string, { picture?: boolean; subclip?: boolean; unreadable?: boolean; sound?: number[]; dom?: number[] }, number, number]>)("auto_empty measures where the sound will really land (%s)", async (_label, options, busyFrom, expectedTrack) => {
     const t = (seconds: number) => String(Math.round(seconds * 254016000000));
-    const picture = kind !== false;
-    const field = (name: string, value: string) => `<p:Column.Intrinsic.${name}>${value}</p:Column.Intrinsic.${name}>`;
-    const point = (name: string, value: string, rate: number) => field(name, `<rdf:value>${value}</rdf:value><p:frame_rate>${rate}</p:frame_rate>`);
-    const metadata = (kind === "ordinary" ? "" : field("SubclipStart", "00:00:10:00")) + (picture
-      ? field("MediaTimebase", "25.00 fps") + point("VideoInPoint", kind === "unreadable" ? "?" : "00:00:10:00", 10160640000) + point("VideoOutPoint", "00:00:14:24", 10160640000)
-      : field("MediaTimebase", "48000 Hz") + point("AudioInPoint", "00:00:10:00000", 5292000) + point("AudioOutPoint", "00:00:14:47999", 5292000));
+    const { picture = true, subclip = true, unreadable = false, sound = [10, 15], dom } = options;
+    const field = (name: string, value: string) => `<p:Column.Intrinsic.${name} rdf:parseType="Resource">${value}</p:Column.Intrinsic.${name}>`;
+    // Shape read live on 26.5.2.
+    const step = picture ? 0.04 : 1 / 48000;
+    const marks = (kind: string, [from, to]: number[]) => ([["In", 0, to - step], ["Out", from + step, 30]] as const).map(([edge, min, max]) =>
+      field(`${kind}${edge}Point`, `<rdf:value>?</rdf:value><p:min>${unreadable ? "" : t(min)}</p:min><p:max>${t(max)}</p:max><p:offset>0</p:offset><p:frame_rate>${t(step)}</p:frame_rate>`)).join("");
+    const metadata = (subclip ? field("SubclipStart", "00:00:10:00") : "") + (picture ? marks("Video", [10, 15]) : field("VideoInPoint", "<rdf:value/>") + field("VideoOutPoint", "<rdf:value/>")) + marks("Audio", sound);
+    const read = (edge: number) => (mediaType: number) => ({ ticks: t(mediaType === 1 ? (picture ? (subclip ? [0, 30] : [10, 15])[edge] : 0) : (dom ?? [0, 30])[edge]) });
     const item = {
-      nodeId: "sub", name: "sub", getProjectMetadata: () => metadata, getInPoint: () => ({ ticks: "0" }),
-      getOutPoint: (mediaType: number) => ({ ticks: mediaType === 1 && !picture ? "0" : t(30) }),
+      nodeId: "sub", name: "sub", getProjectMetadata: () => metadata, getInPoint: read(0), getOutPoint: read(1),
       getFootageInterpretation: () => ({ frameRate: picture ? 25 : 2.75e-8 }),
     };
     type Clip = { projectItem: { nodeId: string }; start: { ticks: string }; end: { ticks: string } };

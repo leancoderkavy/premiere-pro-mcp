@@ -1111,6 +1111,18 @@ export function getAdvancedTools(
           function mediaSpan(mediaType) {
             try { return parseFloat(item.getOutPoint(mediaType).ticks) - parseFloat(item.getInPoint(mediaType).ticks); } catch (spanError) { return null; }
           }
+          // Each stored mark lists the ticks it may move between: the In stops one
+          // frame before the Out, and the Out starts one frame after the In.
+          function storedStreamRange(kind) {
+            function tickField(point, pattern) {
+              var found = pattern.exec(itemMetadata.split("Column.Intrinsic." + kind + point)[1] || "");
+              return found ? Number(found[1]) : NaN;
+            }
+            var step = tickField("InPoint", /\\bframe_rate>\\s*(\\d+)\\s*</);
+            var inTicks = tickField("OutPoint", /\\bmin>\\s*(\\d+)\\s*</) - step;
+            var outTicks = tickField("InPoint", /\\bmax>\\s*(\\d+)\\s*</) + step;
+            return step > 0 && inTicks >= 0 && outTicks > inTicks ? { inTicks: inTicks, outTicks: outTicks } : null;
+          }
           var videoSpan = mediaSpan(1);
           var audioSpan = mediaSpan(2);
           var videoReceives = !(videoSpan !== null && !isNaN(videoSpan) && !(videoSpan > 0));
@@ -1118,16 +1130,28 @@ export function getAdvancedTools(
           var audioTrackChosen = null;
           if (${autoEmptyAudio ? "true" : "false"}) {
             // Lowest audio track with no clip overlapping [start, start + span).
-            var placementSpan = (audioSpan !== null && audioSpan > 0) ? audioSpan : videoSpan;
-            // An untouched soft subclip reads its whole source through getIn/OutPoint
-            // (live 26.5.2), so measure a subclip by its stored range. If that is
-            // unreadable, the longer source span can only skip a free track.
-            var itemMetadata = "";
-            try { itemMetadata = String(item.getProjectMetadata() || ""); } catch (metadataError) {}
-            if (/Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(itemMetadata)) {
-              // With picture, only the video range is stored in a readable form.
-              var subclipRange = __itemMarksForRestore(item, videoReceives ? 1 : 2);
-              if (subclipRange) placementSpan = Number(subclipRange.outTicks) - Number(subclipRange.inTicks);
+            var placementSpan = videoSpan;
+            if (audioSpan !== null && audioSpan > 0) {
+              // Sound marked later than the picture is placed that much later
+              // (live 26.5.2), so the span runs from the earlier In to the sound's Out.
+              var audioIn = parseFloat(item.getInPoint(2).ticks);
+              var audioOut = audioIn + audioSpan;
+              var videoIn = videoReceives && videoSpan !== null && !isNaN(videoSpan) ? parseFloat(item.getInPoint(1).ticks) : audioIn;
+              // An untouched soft subclip reads its whole source through getIn/OutPoint
+              // (live 26.5.2), so use its stored ranges. If they are unreadable, the
+              // longer source span can only skip a free track.
+              var itemMetadata = "";
+              try { itemMetadata = String(item.getProjectMetadata() || ""); } catch (metadataError) {}
+              if (/Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(itemMetadata)) {
+                var storedAudio = storedStreamRange("Audio");
+                var storedVideo = videoReceives ? storedStreamRange("Video") : storedAudio;
+                if (storedAudio && storedVideo) {
+                  audioIn = storedAudio.inTicks;
+                  audioOut = storedAudio.outTicks;
+                  videoIn = storedVideo.inTicks;
+                }
+              }
+              placementSpan = audioOut - Math.min(audioIn, videoIn);
             }
             if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
               return __error("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
