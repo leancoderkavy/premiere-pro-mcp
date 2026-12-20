@@ -788,6 +788,26 @@ describe("overwrite_clip verification", () => {
     });
     await expect(advanced.overwrite_clip.handler({ item_id: "nest", audio_track_index: "nearest" as never }))
       .resolves.toMatchObject({ success: false, error: expect.stringContaining("auto_empty") });
+
+    // A clip whose bounds cannot be read may sit in the range, so its track is never picked.
+    const unreadable = { projectItem: { nodeId: "x" }, start: { ticks: undefined as unknown as string }, end: { ticks: t(8) } };
+    const skipped = host([[unreadable], []]);
+    await expect(advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 2, audio_track_index: "auto_empty" }))
+      .resolves.toMatchObject({ success: true, data: { audioTrackIndex: 1 } });
+    expect(skipped.overwriteClip).toHaveBeenCalledWith(item, expect.any(String), 0, 1);
+
+    // Both refusals come before any write, so they report not_applied and set no recovery lock.
+    const full = host([[unreadable]]);
+    const refused = await runWithUndoTracking(true, () => advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 2, audio_track_index: "auto_empty" }));
+    expect(refused).toMatchObject({ success: false, data: { code: "NO_EMPTY_AUDIO_TRACK", mutationOutcome: "not_applied" } });
+    expect(full.overwriteClip).not.toHaveBeenCalled();
+    const noLength = { ...item, getOutPoint: () => ({ ticks: "0" }), getInPoint: () => ({ ticks: "0" }) };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      Time: class { ticks = "0"; },
+      app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [noLength]) }, activeSequence: { timebase: String(254016000000 / 25), videoTracks: Object.assign({ numTracks: 1 }, [track([])]), audioTracks: Object.assign({ numTracks: 1 }, [track([])]) } } },
+    }))));
+    await expect(runWithUndoTracking(true, () => advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 2, audio_track_index: "auto_empty" })))
+      .resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
   });
 
   // Items use source seconds 10-15 of a 30 s file. An untouched soft subclip reads as the whole file.
