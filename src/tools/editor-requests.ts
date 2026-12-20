@@ -11,6 +11,7 @@ import {
   MAX_EDL_TITLE_LENGTH,
   REEL_MODES,
 } from "../ai/edl-export.js";
+import { SELECTION_READBACK } from "./selection.js";
 
 /**
  * Editor-request tools: the concrete asks that come up repeatedly in editor
@@ -406,6 +407,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
         const trackType = args.track_type ?? "video";
         const scope = args.count_scope ?? "per_track";
         const script = buildToolScript(`
+          ${SELECTION_READBACK}
           var seq = __getCurrentActiveSequence();
           if (!seq) return __refuse("No active sequence");
           var everyNth = ${everyNth};
@@ -460,8 +462,8 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
 
           if (!addToSelection) {
             var tt, cc;
-            for (tt = 0; tt < seq.videoTracks.numTracks; tt++) for (cc = 0; cc < seq.videoTracks[tt].clips.numItems; cc++) seq.videoTracks[tt].clips[cc].setSelected(false, true);
-            for (tt = 0; tt < seq.audioTracks.numTracks; tt++) for (cc = 0; cc < seq.audioTracks[tt].clips.numItems; cc++) seq.audioTracks[tt].clips[cc].setSelected(false, true);
+            for (tt = 0; tt < seq.videoTracks.numTracks; tt++) for (cc = 0; cc < seq.videoTracks[tt].clips.numItems; cc++) selectionWrite(seq.videoTracks[tt].clips[cc], false);
+            for (tt = 0; tt < seq.audioTracks.numTracks; tt++) for (cc = 0; cc < seq.audioTracks[tt].clips.numItems; cc++) selectionWrite(seq.audioTracks[tt].clips[cc], false);
           }
 
           var chosen = [];
@@ -473,24 +475,21 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
             if (perTrack && trackKey !== lastTrackKey) { counter = 0; lastTrackKey = trackKey; }
             var ordinal = counter++;
             if (ordinal < offset || (ordinal - offset) % everyNth !== 0) continue;
-            candidate.clip.setSelected(true, true);
+            selectionWrite(candidate.clip, true);
             chosen.push(candidate);
           }
 
-          var verifiedSelected = 0;
+          // Every write goes through selectionWrite, so the receipt also catches a
+          // clip that stayed selected when the selection was replaced.
+          function __clipSelectedState(clip) {
+            try { var state = clip.isSelected(); return state === true || state === 1 ? true : (state === false || state === 0 ? false : null); } catch (readError) { return null; }
+          }
           var readback = [];
-          for (var v = 0; v < chosen.length; v++) {
-            var isSelected = false;
-            try { isSelected = chosen[v].clip.isSelected(); } catch (selectedError) {}
-            if (isSelected) verifiedSelected++;
-            if (readback.length < 50) readback.push({ nodeId: chosen[v].nodeId, name: chosen[v].name, trackType: chosen[v].trackType, trackIndex: chosen[v].trackIndex, startSeconds: chosen[v].start, endSeconds: chosen[v].end, selected: isSelected });
+          for (var v = 0; v < chosen.length && readback.length < 50; v++) {
+            readback.push({ nodeId: chosen[v].nodeId, name: chosen[v].name, trackType: chosen[v].trackType, trackIndex: chosen[v].trackIndex, startSeconds: chosen[v].start, endSeconds: chosen[v].end, selected: __clipSelectedState(chosen[v].clip) });
           }
-          if (verifiedSelected !== chosen.length) {
-            return __error("Requested " + chosen.length + " selection(s) but Premiere reports " + verifiedSelected + " selected; the selection is not reported as verified.");
-          }
-          return __result({
+          return selectionReceipt({
             selected: chosen.length,
-            verified: true,
             candidates: candidates.length,
             everyNth: everyNth,
             offset: offset,

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `select_clips_by_pattern` reads back every clip it selects or deselects, the way the other selection tools do. It checked only the clips it chose, so a clip that stayed selected when the selection was replaced still gave a verified result. The receipt now has the same `requestedSelected`, `appliedSelected`, `requestedDeselected` and `appliedDeselected` counts as `select_clips_by_name`.
+- `batch_rename_clips` no longer counts a clip that already has the wanted name as renamed. With a pattern such as `{name}`, or a second run of the same pattern, it called `setName` anyway (Premiere 26.5.2 recorded an undo step for each) and reported every clip renamed. Those clips are now skipped and counted as `unchanged`. When no clip takes its new name, the failure reports nothing applied instead of setting the recovery lock.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
