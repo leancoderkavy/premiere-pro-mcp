@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `delete_marker` and `update_marker` find a sequence marker by the time it was added at. `add_marker` and `add_markers_batch` snap a sequence marker to the frame grid, so at 25 fps a marker added at 10.5 s sits at 10.52 s, and deleting or updating it at 10.5 s reported "No marker found". When no marker sits exactly at the requested time, they now match the frame that time rounds to.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
