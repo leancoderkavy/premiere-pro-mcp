@@ -594,6 +594,61 @@ describe("physical evidence stays bound to project and sequence context", () => 
   });
 });
 
+describe("roll and slide do not strand a transition on a moved cut (live 26.5.2)", () => {
+  const put = (track: { transitions: unknown }, start: number, end: number) => {
+    const at = (seconds: number) => ({ ticks: String(Math.round(seconds * TICKS)) });
+    track.transitions = { numItems: 1, 0: { start: at(start), end: at(end), nodeId: "t0" } };
+  };
+  const positions = (h: ReturnType<typeof host>) => [...h.video, ...h.audio].map((clip) => clip.snapshot());
+
+  it.each([
+    ["roll_edit", "video", -1, 29.8, 30.2],
+    ["roll_edit", "audio", -1, 29.8, 30.2],
+    ["roll_edit", "video", 2, 31, 31.4],
+    ["slide_edit", "video", -0.8, 29.8, 30.2],
+    ["slide_edit", "video", 0.8, 9.8, 10.2],
+    ["slide_edit", "audio", 0.8, 9.8, 10.2],
+  ] as const)("%s refuses a %s transition when moving %ss (transition %s-%s)", async (tool, type, offset, start, end) => {
+    const h = host();
+    put(type === "video" ? h.seq.videoTracks[0] : h.seq.audioTracks[0], start, end);
+    const before = positions(h);
+    await expect(tools[tool].handler({ node_id: "v1", offset_seconds: offset })).resolves.toMatchObject({
+      success: false, error: expect.stringContaining("strand an attached transition"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, transitionsAffected: [{ trackType: type, trackIndex: 0, index: 0 }] },
+    });
+    expect(positions(h)).toEqual(before);
+  });
+
+  it("roll_edit leaves a transition on the incoming cut alone", async () => {
+    const h = host();
+    put(h.seq.videoTracks[0], 9.8, 10.2);
+    await expect(tools.roll_edit.handler({ node_id: "v1", offset_seconds: -1 })).resolves.toMatchObject({ success: true, data: { verified: true, transitionsAffected: [] } });
+    expect(h.video[1].snapshot().slice(0, 2)).toEqual([10, 29]);
+  });
+
+  it("roll_edit refuses when the cut would land inside a transition on the incoming cut", async () => {
+    const h = host();
+    put(h.seq.videoTracks[0], 9.5, 11);
+    const before = positions(h);
+    await expect(tools.roll_edit.handler({ node_id: "v1", offset_seconds: -19.52 })).resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    expect(positions(h)).toEqual(before);
+  });
+
+  it.each(["roll_edit", "slide_edit"] as const)("%s refuses unreadable transitions before any write", async (tool) => {
+    const h = host();
+    h.seq.audioTracks[0].transitions = { numItems: NaN };
+    const before = positions(h);
+    await expect(tools[tool].handler({ node_id: "v1", offset_seconds: 0.52 })).resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    expect(positions(h)).toEqual(before);
+  });
+
+  it("ignores transitions on a linked partner's track when include_linked is false", async () => {
+    const h = host();
+    put(h.seq.audioTracks[0], 29.8, 30.2);
+    await expect(tools.roll_edit.handler({ node_id: "v1", offset_seconds: -1, include_linked: false })).resolves.toMatchObject({ success: true });
+  });
+});
+
 describe("slide edge write order (#719)", () => {
   it("extends the center end before moving its start past the old end", async () => {
     const { video, audio } = host();

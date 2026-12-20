@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `roll_edit` and `slide_edit` no longer leave a transition behind when they move the cut it sits on. Premiere kept the dissolve or audio fade at its old time, inside a neighbouring clip, and the edit was still reported as verified. Both tools now refuse before any change and list the transitions, as `trim_clip` and `set_clip_duration` already do. A transition on a cut that does not move is left alone.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

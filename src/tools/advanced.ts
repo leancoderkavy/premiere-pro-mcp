@@ -108,7 +108,7 @@ export function getAdvancedTools(
 
     roll_edit: {
       description:
-        "Perform a verified roll edit at the outgoing cut of a clip using the public timeline DOM, moving both visible edges and their source in/out points and verifying all four. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation. Existing host Out padding below one sequence frame may be preserved or reduced, but never used to create additional padding.",
+        "Refuses when a transition sits on the cut being moved, or transitions are unreadable; inspect transitionsAffected and use remove_transition first. Perform a verified roll edit at the outgoing cut of a clip using the public timeline DOM, moving both visible edges and their source in/out points and verifying all four. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation. Existing host Out padding below one sequence frame may be preserved or reduced, but never used to create additional padding.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -166,7 +166,8 @@ export function getAdvancedTools(
             if (!sourceEnds[String(result.clip.nodeId)] || !sourceEnds[String(outgoing.nodeId)]) return __editFail("Adjacent edit target changed after source inspection; nothing was changed.");
             var rollWindowError = __sourceWindowError(result.clip, sourcePhysicalEnds[String(result.clip.nodeId)], parseFloat(result.clip.inPoint.ticks), parseFloat(expectedOut), "roll target") || __sourceWindowError(outgoing, sourcePhysicalEnds[String(outgoing.nodeId)], parseFloat(expectedIncomingIn), parseFloat(outgoing.outPoint.ticks), "roll neighbour");
             if (rollWindowError) return __editFail(rollWindowError);
-            if (checkOnly) return __editOk({ checked: true, affectedNodeIds: [String(result.clip.nodeId), String(outgoing.nodeId)] });
+            if (checkOnly) return __editOk({ checked: true, affectedNodeIds: [String(result.clip.nodeId), String(outgoing.nodeId)],
+              transitionScopes: [{ type: result.trackType, index: result.trackIndex, start: Math.min(parseFloat(beforeEnd), newCutTicks), end: Math.max(parseFloat(beforeEnd), newCutTicks) }] });
 
             var newCut = new Time();
             if (!__setTimeTicks(newCut, newCutTicks)) return __editFail("The requested roll cut is not a valid tick value.");
@@ -221,7 +222,7 @@ export function getAdvancedTools(
 
     slide_edit: {
       description:
-        "Perform a verified slide edit on a clip using adjacent clips from the public timeline DOM. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation. Existing host Out padding below one sequence frame may be preserved or reduced, but never used to create additional padding.",
+        "Refuses when a transition sits on either cut being moved, or transitions are unreadable; inspect transitionsAffected and use remove_transition first. Perform a verified slide edit on a clip using adjacent clips from the public timeline DOM. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation. Existing host Out padding below one sequence frame may be preserved or reduced, but never used to create additional padding.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -287,6 +288,9 @@ export function getAdvancedTools(
             }
             return __editOk({ previous: previous, following: following, beforeStart: beforeStart, beforeEnd: beforeEnd, deltaTicks: deltaTicks, requestedOffsetTicks: requestedOffsetTicks, frameTicks: frameTicks, newStartTicks: newStartTicks, newEndTicks: newEndTicks,
               affectedNodeIds: [String(result.clip.nodeId), String(previous.nodeId), String(following.nodeId)],
+              transitionScopes: [
+                { type: result.trackType, index: result.trackIndex, start: Math.min(parseFloat(beforeStart), newStartTicks), end: Math.max(parseFloat(beforeStart), newStartTicks) },
+                { type: result.trackType, index: result.trackIndex, start: Math.min(parseFloat(beforeEnd), newEndTicks), end: Math.max(parseFloat(beforeEnd), newEndTicks) }],
               centerIn: centerIn, centerOut: centerOut, previousIn: previousIn, followingOut: followingOut,
               previousStart: String(previous.start.ticks), followingEnd: String(following.end.ticks) });
           }
