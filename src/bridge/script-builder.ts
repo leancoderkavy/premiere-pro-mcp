@@ -3101,6 +3101,10 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
   if (!seq) return { ok: false, error: "No active sequence" };
   if (!item) return { ok: false, error: "No clip to insert" };
 
+  function __moverItemId(clip) {
+    try { return clip.projectItem && clip.projectItem.nodeId ? String(clip.projectItem.nodeId) : ""; } catch (e) { return ""; }
+  }
+
   var targetOnly = scope === "target_tracks";
   var vTrackIndex = parseInt(videoTrackIndex, 10);
   var aTrackIndex = parseInt(audioTrackIndex, 10);
@@ -3442,7 +3446,11 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     for (var tmi = 0; tmi < targetPlan[pi].domTrack.clips.numItems; tmi++) {
       var tm = targetPlan[pi].domTrack.clips[tmi];
       var tms = parseFloat(tm.start.ticks);
-      if (tms >= insertTicks - edgeTol) targetPlan[pi].movers.push({ nodeId: String(tm.nodeId), start: tms, end: parseFloat(tm.end.ticks) });
+      if (tms >= insertTicks - edgeTol) {
+        targetPlan[pi].movers.push({ nodeId: String(tm.nodeId), itemId: __moverItemId(tm), start: tms, end: parseFloat(tm.end.ticks) });
+        if (!targetPlan[pi].moverIds) targetPlan[pi].moverIds = {};
+        targetPlan[pi].moverIds[String(tm.nodeId)] = true;
+      }
     }
   }
 
@@ -3606,13 +3614,26 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
       if (String(track.clips[fi].nodeId) === mover.nodeId) return track.clips[fi];
     }
     // Premiere can give a target-track clip a new ID while inserting. Accept
-    // one only where the moved clip belongs.
+    // one only where the moved clip belongs, within the tolerance the
+    // readback allows, from the same source when both sources are readable,
+    // and not another planned clip that kept its ID. Take the nearest.
+    var best = null;
+    var bestDistance = 0;
     for (fi = 0; part.isTarget && fi < track.clips.numItems; fi++) {
       var other = track.clips[fi];
-      if (Math.abs(parseFloat(other.start.ticks) - (mover.start + actualDuration)) <= edgeTol &&
-          Math.abs(parseFloat(other.end.ticks) - (mover.end + actualDuration)) <= edgeTol) return other;
+      var otherId = String(other.nodeId);
+      if (part.moverIds && part.moverIds[otherId] && otherId !== mover.nodeId) continue;
+      var otherItem = __moverItemId(other);
+      if (mover.itemId && otherItem && otherItem !== mover.itemId) continue;
+      var startDistance = Math.abs(parseFloat(other.start.ticks) - (mover.start + actualDuration));
+      var endDistance = Math.abs(parseFloat(other.end.ticks) - (mover.end + actualDuration));
+      if (startDistance > tol || endDistance > tol) continue;
+      if (!best || startDistance + endDistance < bestDistance) {
+        best = other;
+        bestDistance = startDistance + endDistance;
+      }
     }
-    return null;
+    return best;
   }
   for (pi = 0; pi < ripplePlan.length; pi++) {
     var tp = ripplePlan[pi];

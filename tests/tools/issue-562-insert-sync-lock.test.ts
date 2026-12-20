@@ -659,6 +659,34 @@ describe("issue #562 — insert_from_source honors sync lock", () => {
     expect(runHelper(sandbox, seq, source, 6)).toMatchObject({ ok: true, data: { insertedTrackItems: 2, splitRemainders: 1 } });
   });
 
+  // Premiere can give a moved target clip a new ID and land it inside a frame of its spot.
+  it.each([
+    ["the same source", "c", 123, true],
+    ["the same source a frame away", "c", TICKS / 24 + 123, false],
+    ["another source", "other", 0, false],
+  ] as const)("matches a renumbered target clip from %s only within the readback tolerance", (_label, itemId, offset, ok) => {
+    const { sandbox, seq, source } = issue562Host();
+    const insert = seq.insertClip;
+    seq.insertClip = (...args: Parameters<typeof insert>) => {
+      const result = insert(...args);
+      const track = seq.videoTracks[0];
+      const moved = track._arr.find((clip) => clip.nodeId === "v1c")!;
+      moved.nodeId = "v1c-new";
+      moved.projectItem = { nodeId: itemId, name: itemId };
+      moved.end = String(Number(moved.end.ticks) + offset);
+      moved.start = String(Number(moved.start.ticks) + offset);
+      track._reindex();
+      return result;
+    };
+    const result = runHelper(sandbox, seq, source, 8);
+    if (ok) {
+      expect(result).toMatchObject({ ok: true, data: { verified: true } });
+    } else {
+      expect(result).toMatchObject({ ok: false, changed: true });
+      expect(result.error).toContain("v1c not found after shifting");
+    }
+  });
+
   it.each([2, 1 / 24])("matches the inserted clip rather than a same-source split tail at duration %s", async (duration) => {
     const script = await scriptFor(getCompetitorGapTools(bridgeOptions).add_to_timeline_batch, {
       clips: [{ item_id: "src", track_index: 0, start_seconds: 6 }],
