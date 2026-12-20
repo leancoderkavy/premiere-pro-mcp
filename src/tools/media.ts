@@ -541,16 +541,20 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
           if (!item) return __refuse("Item not found: ${escapeForExtendScript(args.item_id)}");
+          var offlineBefore = null;
+          try { offlineBefore = !!item.isOffline(); } catch (eOfflineBefore) {}
           ${offline
             ? `item.setOffline();`
             : `item.refreshMedia();`
           }
           var observedOffline = !!item.isOffline();
           if (observedOffline !== ${offline}) {
-            return __error(${offline
+            var offlineMessage = ${offline
               ? `"Premiere did not take the project item offline."`
-              : `"Premiere could not refresh this item online. Use relink_media with the known media path if the source has moved."`
-            });
+              : `"Premiere could not refresh this item online; it is still offline. Relink it to its media file with relink_offline_media_uxp, or with Link Media in Premiere."`
+            };
+            // The same state before and after: nothing changed, so later edits stay available.
+            return offlineBefore === observedOffline ? __refuse(offlineMessage) : __error(offlineMessage);
           }
           return __result({ offline: observedOffline, item: item.name, verified: true });
         `);
