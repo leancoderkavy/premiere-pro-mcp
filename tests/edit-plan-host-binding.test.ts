@@ -10,6 +10,7 @@ vi.mock("../src/bridge/file-bridge.js", async (importOriginal) => ({
 }));
 import { sendCommand } from "../src/bridge/file-bridge.js";
 import { getHelpersSource } from "../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../src/bridge/undo-tracking.js";
 import { getEditPlanTools } from "../src/tools/edit-plans.js";
 const directories: string[] = [];
 beforeEach(() => { vi.mocked(sendCommand).mockReset(); });
@@ -126,6 +127,15 @@ describe("persisted preview host-target binding", () => {
     const sequence = f.sequence as unknown as { videoTracks: unknown; audioTracks: unknown };
     const video = sequence.videoTracks; sequence.videoTracks = sequence.audioTracks; sequence.audioTracks = video;
     expect(await f.tools.apply_edit_plan.handler({ plan: removal, confirmation_token: token })).toMatchObject({ success: false, error: expect.stringContaining("host targets changed") });
+    expect(f.remove).not.toHaveBeenCalled(); expect(f.activation).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("reports a stale target as not applied, so later edits stay unlocked (ripple:%s)", async (ripple) => {
+    // The binding checks and the ripple preflight run before any write, in the
+    // first command of the apply (the preflight is a read-only dry run).
+    const f = fixture(); const plan = { operations: [{ ...removal.operations[0], ripple }] }; const token = await preview(f.tools, plan);
+    f.clip.start.ticks = "10";
+    const result = await runWithUndoTracking(true, () => f.tools.apply_edit_plan.handler({ plan, confirmation_token: token }));
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("host targets changed"), data: { mutationOutcome: "not_applied", timelineChanged: false } });
     expect(f.remove).not.toHaveBeenCalled(); expect(f.activation).not.toHaveBeenCalled();
   });
   it("activates a still-bound named sequence only after all target checks", async () => {
