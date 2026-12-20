@@ -1119,6 +1119,16 @@ export function getAdvancedTools(
           if (${autoEmptyAudio ? "true" : "false"}) {
             // Lowest audio track with no clip overlapping [start, start + span).
             var placementSpan = (audioSpan !== null && audioSpan > 0) ? audioSpan : videoSpan;
+            // An untouched soft subclip reads its whole source through getIn/OutPoint
+            // (live 26.5.2), so measure a subclip by its stored range. If that is
+            // unreadable, the longer source span can only skip a free track.
+            var itemMetadata = "";
+            try { itemMetadata = String(item.getProjectMetadata() || ""); } catch (metadataError) {}
+            if (/Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(itemMetadata)) {
+              // With picture, only the video range is stored in a readable form.
+              var subclipRange = __itemMarksForRestore(item, videoReceives ? 1 : 2);
+              if (subclipRange) placementSpan = Number(subclipRange.outTicks) - Number(subclipRange.inTicks);
+            }
             if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
               return __error("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
             }

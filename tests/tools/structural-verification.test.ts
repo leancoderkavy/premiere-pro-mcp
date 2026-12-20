@@ -790,6 +790,39 @@ describe("overwrite_clip verification", () => {
       .resolves.toMatchObject({ success: false, error: expect.stringContaining("auto_empty") });
   });
 
+  // A soft subclip of source seconds 10-15 reads as its whole 30 s source until its marks change.
+  it.each([
+    ["with picture", true, 17, 0], ["sound only", false, 17, 0], ["one frame too long for the space", true, 16.96, 1],
+    ["with an unreadable range", "unreadable", 17, 1], ["not a subclip", "ordinary", 17, 1],
+  ] as const)("auto_empty measures a soft subclip by its own range (%s)", async (_label, kind, busyFrom, expectedTrack) => {
+    const t = (seconds: number) => String(Math.round(seconds * 254016000000));
+    const picture = kind !== false;
+    const field = (name: string, value: string) => `<p:Column.Intrinsic.${name}>${value}</p:Column.Intrinsic.${name}>`;
+    const point = (name: string, value: string, rate: number) => field(name, `<rdf:value>${value}</rdf:value><p:frame_rate>${rate}</p:frame_rate>`);
+    const metadata = (kind === "ordinary" ? "" : field("SubclipStart", "00:00:10:00")) + (picture
+      ? field("MediaTimebase", "25.00 fps") + point("VideoInPoint", kind === "unreadable" ? "?" : "00:00:10:00", 10160640000) + point("VideoOutPoint", "00:00:14:24", 10160640000)
+      : field("MediaTimebase", "48000 Hz") + point("AudioInPoint", "00:00:10:00000", 5292000) + point("AudioOutPoint", "00:00:14:47999", 5292000));
+    const item = {
+      nodeId: "sub", name: "sub", getProjectMetadata: () => metadata, getInPoint: () => ({ ticks: "0" }),
+      getOutPoint: (mediaType: number) => ({ ticks: mediaType === 1 && !picture ? "0" : t(30) }),
+      getFootageInterpretation: () => ({ frameRate: picture ? 25 : 2.75e-8 }),
+    };
+    type Clip = { projectItem: { nodeId: string }; start: { ticks: string }; end: { ticks: string } };
+    const track = (clips: Clip[]) => ({ clips: new Proxy({}, { get: (_t, key) => key === "numItems" ? clips.length : clips[Number(key)] }) });
+    const video: Clip[] = [], audio: Clip[][] = [[{ projectItem: { nodeId: "bgm" }, start: { ticks: t(busyFrom) }, end: { ticks: t(60) } }], []];
+    const place = (list: Clip[], startTicks: string) => list.push({ projectItem: item, start: { ticks: startTicks }, end: { ticks: String(Number(startTicks) + Number(t(5))) } });
+    const audioTracks = audio.map((clips) => ({ ...track(clips), overwriteClip: (_item: unknown, at: { ticks: string }) => place(clips, at.ticks) }));
+    const seq = {
+      timebase: t(1 / 25), videoTracks: Object.assign({ numTracks: 1 }, [track(video)]), audioTracks: Object.assign({ numTracks: 2 }, audioTracks),
+      overwriteClip: (_item: unknown, startTicks: string, _v: number, a: number) => { place(video, startTicks); place(audio[a], startTicks); },
+    };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      Time: class { ticks = "0"; }, app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [item]) }, activeSequence: seq } },
+    }))));
+    expect(await advanced.overwrite_clip.handler({ item_id: "sub", start_seconds: 12, audio_track_index: "auto_empty" }))
+      .toMatchObject({ success: true, data: { audioTrackIndex: expectedTrack, audioTrackAutoSelected: true } });
+  });
+
   const ticks = (seconds: number) => String(seconds * 254016000000);
   function overwriteHost(options: { videoSpan: number; audioSpan: number; dropAudio?: boolean; dropVideo?: boolean; metadata?: string; placedInSeconds?: number }) {
     const item: Record<string, unknown> = {
