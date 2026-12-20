@@ -156,7 +156,7 @@ export function getTextTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           ${MOGRT_DURATION_HELPER}
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var mogrtPath = "${escapeForExtendScript(args.mogrt_path)}";
           var startTicks = __secondsToTickDigits(${startSeconds});

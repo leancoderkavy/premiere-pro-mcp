@@ -68,8 +68,8 @@ function isInteger(value: unknown, minimum: number, maximum: number): value is n
 
 function sequenceLookup(sequenceId: string | undefined): string {
   return sequenceId
-    ? `var seq = __findSequence("${escapeForExtendScript(sequenceId)}"); if (!seq) return __error("Sequence not found: ${escapeForExtendScript(sequenceId)}");`
-    : `var seq = __getCurrentActiveSequence(); if (!seq) return __error("No active sequence");`;
+    ? `var seq = __findSequence("${escapeForExtendScript(sequenceId)}"); if (!seq) return __refuse("Sequence not found: ${escapeForExtendScript(sequenceId)}");`
+    : `var seq = __getCurrentActiveSequence(); if (!seq) return __refuse("No active sequence");`;
 }
 
 function jsString(value: string | undefined): string {
@@ -200,9 +200,9 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
         prepared.sort((left, right) => left.time_seconds - right.time_seconds);
         const emitted = prepared.map((marker) => `{ t: ${marker.time_seconds}, d: ${marker.duration_seconds}, n: ${jsString(marker.name ?? undefined)}, c: ${jsString(marker.comments ?? undefined)}, k: ${marker.color === null ? "null" : marker.color} }`).join(",\n");
         const target = args.node_id
-          ? `var seq = __getCurrentActiveSequence(); if (!seq) return __error("No active sequence");
+          ? `var seq = __getCurrentActiveSequence(); if (!seq) return __refuse("No active sequence");
              var clipResult = __findClip("${escapeForExtendScript(args.node_id)}");
-             if (!clipResult) return __error("Clip not found: ${escapeForExtendScript(args.node_id)}");
+             if (!clipResult) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
              var markers = clipResult.clip.markers;
              if (!markers || typeof markers.createMarker !== "function") {
                var sourceIn = NaN, sourceSpeed = null, sourceReverse = null;
@@ -211,8 +211,8 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
                  sourceSpeed = clipResult.clip.getSpeed();
                  sourceReverse = clipResult.clip.isSpeedReversed();
                } catch (eIn) {}
-               if (!isFinite(sourceIn) || (sourceSpeed !== 1 && sourceSpeed !== 100) || (sourceReverse !== false && sourceReverse !== 0)) return __error("Timeline clips have no marker collection on this Premiere host. Nothing was changed. Use add_marker_to_project_item after inspecting the source clock; this clip's timing or speed cannot establish a simple clip-to-source time conversion.");
-               return __error("Timeline clips have no marker collection on this Premiere host; clip markers belong to the source project item and appear on every use of that media. Nothing was changed. Use add_marker_to_project_item with the source time instead: this clip's in-point is " + sourceIn + "s, so clip time t is source time t + " + sourceIn + "s.");
+               if (!isFinite(sourceIn) || (sourceSpeed !== 1 && sourceSpeed !== 100) || (sourceReverse !== false && sourceReverse !== 0)) return __refuse("Timeline clips have no marker collection on this Premiere host. Nothing was changed. Use add_marker_to_project_item after inspecting the source clock; this clip's timing or speed cannot establish a simple clip-to-source time conversion.");
+               return __refuse("Timeline clips have no marker collection on this Premiere host; clip markers belong to the source project item and appear on every use of that media. Nothing was changed. Use add_marker_to_project_item with the source time instead: this clip's in-point is " + sourceIn + "s, so clip time t is source time t + " + sourceIn + "s.");
              }
              var limitSeconds = __ticksToSeconds(clipResult.clip.duration.ticks);
              var targetKind = "clip";`
@@ -224,7 +224,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           ${target}
           var requested = [${emitted}];
           var frameTicks = parseFloat(seq.timebase);
-          if (!frameTicks || isNaN(frameTicks) || frameTicks <= 0) return __error("The active sequence frame grid could not be read; no markers were created.");
+          if (!frameTicks || isNaN(frameTicks) || frameTicks <= 0) return __refuse("The active sequence frame grid could not be read; no markers were created.");
           var frameSeconds = frameTicks / TICKS_PER_SECOND;
           for (var snapIndex = 0; snapIndex < requested.length; snapIndex++) {
             var snapSpec = requested[snapIndex];
@@ -252,7 +252,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           // Preflight range before any write so a bad late entry cannot leave a partial batch.
           for (i = 0; i < requested.length; i++) {
             if (!allowBeyondEnd && requested[i].t > limitSeconds + frameSeconds) {
-              return __error("markers[" + i + "] at " + requested[i].t + "s is beyond the " + targetKind + " end (" + limitSeconds + "s). No marker was written; pass allow_beyond_end to override.");
+              return __refuse("markers[" + i + "] at " + requested[i].t + "s is beyond the " + targetKind + " end (" + limitSeconds + "s). No marker was written; pass allow_beyond_end to override.");
             }
           }
           var skipWithinSeconds = ${skipWithin} * frameSeconds;
@@ -580,11 +580,11 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           else if (action === "previous_marker") { target = previousBefore(collectMarkers()); if (target === null) detail = "No marker before the playhead"; }
           else if (action === "step_forward") target = currentTicks + frames * frameTicks;
           else if (action === "step_backward") target = currentTicks - frames * frameTicks;
-          if (target === null || isNaN(target)) return __error((detail || "Premiere did not provide a target position for " + action) + "; the playhead was not moved.");
+          if (target === null || isNaN(target)) return __refuse((detail || "Premiere did not provide a target position for " + action) + "; the playhead was not moved.");
           if (target < 0) target = 0;
           if (isFinite(endTicks) && endTicks > 0 && target > endTicks) target = endTicks;
           var targetDigits = __tickDigits(target);
-          if (!targetDigits) return __error("The target position for " + action + " is not a valid non-negative tick value; the playhead was not moved.");
+          if (!targetDigits) return __refuse("The target position for " + action + " is not a valid non-negative tick value; the playhead was not moved.");
           seq.setPlayerPosition(targetDigits);
           var observed = parseFloat(seq.getPlayerPosition().ticks);
           if (Math.abs(observed - target) > frameTicks) {

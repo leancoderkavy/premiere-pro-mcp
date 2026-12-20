@@ -107,7 +107,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           var markMediaType = __markMediaTypeForItem(item, 4);
 
           var originalMarks = __itemMarksForRestore(item, markMediaType);
-          if (!originalMarks) return __error("Project-item marks could not be read reliably for restoration; nothing was changed.");
+          if (!originalMarks) return __refuse("Project-item marks could not be read reliably for restoration; nothing was changed.");
           var hadOriginalIn = true, hadOriginalOut = true;
           var originalInSeconds = originalMarks.inSeconds, originalOutSeconds = originalMarks.outSeconds;
           var originalInTicks = originalMarks.inTicks, originalOutTicks = originalMarks.outTicks;

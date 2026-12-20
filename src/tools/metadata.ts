@@ -263,23 +263,23 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
           if (!item) return __refuse("Item not found");
           ${CEP_XMP_FIELD_HELPERS}
           var loadError = __loadAdobeXmp();
-          if (loadError) return __error(loadError);
+          if (loadError) return __refuse(loadError);
           var packet = "${escapeForExtendScript(packet)}";
           var name = "${escapeForExtendScript(args.field_name!)}";
           var requestedValue = "${escapeForExtendScript(args.value ?? "")}";
           var expectedValue = ${expectedLiteral};
           var ns = __xmpNamespace(${namespaceLiteral}, packet);
-          if (!ns) return __error("field_namespace is required for xmp packet updates");
+          if (!ns) return __refuse("field_namespace is required for xmp packet updates");
           var packetXml = "";
           try {
             packetXml = String(packet === "xmp" ? item.getXMPMetadata() : item.getProjectMetadata() || "");
           } catch (eRead) {
-            return __error("The project item has no readable metadata packet: " + eRead.toString());
+            return __refuse("The project item has no readable metadata packet: " + eRead.toString());
           }
           var meta = new XMPMeta(packetXml || "");
           var current = __xmpPropertyString(meta.getProperty(ns, name));
           if (expectedValue !== null && current !== expectedValue) {
-            return __error("The field value changed before it was updated; inspect and retry.");
+            return __refuse("The field value changed before it was updated; inspect and retry.");
           }
           meta.setProperty(ns, name, requestedValue);
           var serialized = String(meta.serialize() || "");
