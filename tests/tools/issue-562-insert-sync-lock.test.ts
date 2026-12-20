@@ -664,7 +664,8 @@ describe("issue #562 — insert_from_source honors sync lock", () => {
     ["the same source", "c", 123, true],
     ["the same source a frame away", "c", TICKS / 24 + 123, false],
     ["another source", "other", 0, false],
-  ] as const)("matches a renumbered target clip from %s only within the readback tolerance", (_label, itemId, offset, ok) => {
+    ["another cut of the same source", "c", 0, false, 3],
+  ] as const)("matches a renumbered target clip from %s only within the readback tolerance", (_label, itemId, offset, ok, sourceInSeconds = 0) => {
     const { sandbox, seq, source } = issue562Host();
     const insert = seq.insertClip;
     seq.insertClip = (...args: Parameters<typeof insert>) => {
@@ -673,6 +674,7 @@ describe("issue #562 — insert_from_source honors sync lock", () => {
       const moved = track._arr.find((clip) => clip.nodeId === "v1c")!;
       moved.nodeId = "v1c-new";
       moved.projectItem = { nodeId: itemId, name: itemId };
+      if (sourceInSeconds) moved.inPoint = { ticks: String(sourceInSeconds * TICKS) };
       moved.end = String(Number(moved.end.ticks) + offset);
       moved.start = String(Number(moved.start.ticks) + offset);
       track._reindex();

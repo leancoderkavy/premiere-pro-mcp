@@ -3104,6 +3104,9 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
   function __moverItemId(clip) {
     try { return clip.projectItem && clip.projectItem.nodeId ? String(clip.projectItem.nodeId) : ""; } catch (e) { return ""; }
   }
+  function __moverSourceIn(clip) {
+    try { var inTicks = parseFloat(clip.inPoint.ticks); return isFinite(inTicks) ? inTicks : null; } catch (e) { return null; }
+  }
 
   var targetOnly = scope === "target_tracks";
   var vTrackIndex = parseInt(videoTrackIndex, 10);
@@ -3447,7 +3450,7 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
       var tm = targetPlan[pi].domTrack.clips[tmi];
       var tms = parseFloat(tm.start.ticks);
       if (tms >= insertTicks - edgeTol) {
-        targetPlan[pi].movers.push({ nodeId: String(tm.nodeId), itemId: __moverItemId(tm), start: tms, end: parseFloat(tm.end.ticks) });
+        targetPlan[pi].movers.push({ nodeId: String(tm.nodeId), itemId: __moverItemId(tm), sourceIn: __moverSourceIn(tm), start: tms, end: parseFloat(tm.end.ticks) });
         if (!targetPlan[pi].moverIds) targetPlan[pi].moverIds = {};
         targetPlan[pi].moverIds[String(tm.nodeId)] = true;
       }
@@ -3615,8 +3618,8 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     }
     // Premiere can give a target-track clip a new ID while inserting. Accept
     // one only where the moved clip belongs, within the tolerance the
-    // readback allows, from the same source when both sources are readable,
-    // and not another planned clip that kept its ID. Take the nearest.
+    // readback allows, from the same source and source In when both are
+    // readable, and not another planned clip that kept its ID. Take the nearest.
     var best = null;
     var bestDistance = 0;
     for (fi = 0; part.isTarget && fi < track.clips.numItems; fi++) {
@@ -3625,6 +3628,8 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
       if (part.moverIds && part.moverIds[otherId] && otherId !== mover.nodeId) continue;
       var otherItem = __moverItemId(other);
       if (mover.itemId && otherItem && otherItem !== mover.itemId) continue;
+      var otherIn = __moverSourceIn(other);
+      if (mover.sourceIn !== null && mover.sourceIn !== undefined && otherIn !== null && Math.abs(otherIn - mover.sourceIn) > tol) continue;
       var startDistance = Math.abs(parseFloat(other.start.ticks) - (mover.start + actualDuration));
       var endDistance = Math.abs(parseFloat(other.end.ticks) - (mover.end + actualDuration));
       if (startDistance > tol || endDistance > tol) continue;
