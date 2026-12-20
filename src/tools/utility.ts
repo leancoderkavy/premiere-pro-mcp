@@ -744,11 +744,11 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
           // Path 2 (PPro 2026): create a project-level adjustment layer, then
           // insert it at the playhead. The new item is found by node ID, not by
           // name, so an older adjustment layer in the project is never used.
-          if (!qe.project.newAdjustmentLayer) return __error("No supported adjustment-layer API found in this Premiere version (Premiere 25.2.3 has neither qeSeq.addAdjustmentLayer nor qe.project.newAdjustmentLayer).");
+          if (!qe.project.newAdjustmentLayer) return __refuse("No supported adjustment-layer API found in this Premiere version (Premiere 25.2.3 and 26.5.2 have neither qeSeq.addAdjustmentLayer nor qe.project.newAdjustmentLayer); nothing was added.");
           var qeTrack = qeSeq.getVideoTrackAt(${track});
-          if (!qeTrack) return __error("QE video track ${track} not found; nothing was added.");
+          if (!qeTrack) return __refuse("QE video track ${track} not found; nothing was added.");
           var insertMethod = typeof qeTrack.insert === "function" ? "insert" : (typeof qeTrack.insertClip === "function" ? "insertClip" : null);
-          if (!insertMethod) return __error("No QE insertion API is available; nothing was added.");
+          if (!insertMethod) return __refuse("No QE insertion API is available; nothing was added.");
           var root = app.project.rootItem;
           var before = {};
           for (var b = 0; b < __childCount(root); b++) { var existing = __childAt(root, b); if (existing) before[String(existing.nodeId)] = true; }
