@@ -12,8 +12,9 @@ const TICKS = 254016000000;
  * exporter that mimics Premiere 25.2: it cuts the output name at the first
  * dot, so "shot-12.5s" is written as "shot-12.png".
  */
-function run(requestedPath: string, options: { missingFolder?: boolean; ticksExpression?: string } = {}) {
+function run(requestedPath: string, options: { script?: string; existing?: boolean; missingFolder?: boolean; ticksExpression?: string } = {}) {
   const files = new Map<string, number>();
+  if (options.existing) files.set(requestedPath, 22);
   const qeCalls: string[] = [];
   class File {
     fsName: string;
@@ -52,6 +53,10 @@ function run(requestedPath: string, options: { missingFolder?: boolean; ticksExp
     this.getFormatted = () => "00:00:12:12";
   };
   const context = { app: { enableQE: () => {}, project: { activeSequence: seq } }, qe: { project: { getActiveSequence: () => qeSeq } }, File, Time };
+  if (options.script) {
+    const result = JSON.parse(String(runInNewContext(getHelpersSource() + "\n" + options.script, context)));
+    return { result, files: [...files.keys()], qeCalls };
+  }
   const result = runInNewContext(`${getHelpersSource()}\n__exportStillFrame(${JSON.stringify(requestedPath)}, ${options.ticksExpression ?? `"${Math.round(12.5 * TICKS)}"`})`, context);
   return { result, files: [...files.keys()], qeCalls };
 }
@@ -88,6 +93,30 @@ describe("still export time validation", () => {
 });
 
 describe("export_frame file names", () => {
+  it.each([
+    { existing: true, overwrite: undefined, replacedExisting: true },
+    { existing: true, overwrite: true, replacedExisting: true },
+    { existing: false, overwrite: false, replacedExisting: false },
+    { existing: true, overwrite: false, replacedExisting: false },
+  ])("checks the effective PNG destination before capture ($existing, $overwrite)", async ({ existing, overwrite, replacedExisting }) => {
+    const output_path = '/work/shot "01"';
+    let calls = 0;
+    vi.mocked(sendCommand).mockImplementationOnce(async script => {
+      const host = run(output_path + ".png", { existing, script });
+      calls = host.qeCalls.length;
+      expect(host.files).toEqual([output_path + ".png"]);
+      return host.result;
+    });
+    const result = await getExportTools({}).export_frame.handler({ output_path, overwrite });
+    if (existing && overwrite === false) {
+      expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+      expect(calls).toBe(0);
+    } else {
+      expect(result).toMatchObject({ success: true, data: { replacedExisting } });
+      expect(calls).toBe(1);
+    }
+  });
+
   it("writes exactly the requested name when it contains dots, via the QE fast path", () => {
     const { result, files } = run("/Users/me/frames/shot-12.5s.png");
     expect(result).toMatchObject({ ok: true, method: "qe", path: "/Users/me/frames/shot-12.5s.png" });
@@ -221,7 +250,7 @@ describe("__exportStillFrame keeps an existing destination until a replacement e
 });
 
 describe("__exportStillFrame does not steal a sibling still as the capture", () => {
-  function listingHost(options: { dest?: string; siblings?: Record<string, number>; qeWrites?: string; ameWrites?: string }) {
+  function listingHost(options: { overwrite?: boolean; concurrent?: boolean; dest?: string; siblings?: Record<string, number>; qeWrites?: string; ameWrites?: string }) {
     const dest = options.dest ?? "/renders/hero.tiff";
     const files = new Map<string, number>(Object.entries(options.siblings ?? {}));
     class File {
@@ -266,17 +295,37 @@ describe("__exportStillFrame does not steal a sibling still as the capture", () 
       getOutPointAsTime: () => ({ ticks: String(outTicks) }),
       setInPoint(seconds: number) { inTicks = Math.floor(seconds * 48000) * (TICKS / 48000); },
       setOutPoint(seconds: number) { outTicks = Math.floor(seconds * 48000) * (TICKS / 48000); },
-      exportAsMediaDirect(path: string) { if (options.ameWrites) files.set(path.replace(dest, options.ameWrites), 2048); },
+      exportAsMediaDirect(path: string) {
+        if (options.concurrent) files.set(dest, 17);
+        if (options.ameWrites) files.set(path.replace(dest, options.ameWrites), 2048);
+      },
     };
     const result = runInNewContext(`${getHelpersSource()}
       __findStillPreset = function () { return options.ameWrites ? "/tmp/still.epr" : ""; };
-      __exportStillFrame(${JSON.stringify(dest)}, "0");`, {
+      __exportStillFrame(${JSON.stringify(dest)}, "0", options.overwrite);`, {
       File, Time, Folder: function Folder() { return {}; }, options,
       app: { enableQE() { throw new Error("QE unavailable"); }, encoder: { ENCODE_IN_TO_OUT: 1 }, project: { activeSequence: seq } },
       qe: { project: { getActiveSequence: () => qeSeq } },
     });
     return { dest, result, files };
   }
+
+  it("promotes a protected Media Encoder still only while the destination stays free", () => {
+    const options = { overwrite: false, ameWrites: "/renders/hero.tiff" };
+    const fresh = listingHost(options);
+    expect(fresh.result).toMatchObject({ ok: true, method: "ame", replacedExisting: false });
+    expect(fresh.files.get(fresh.dest)).toBe(2048);
+    const concurrent = listingHost({ ...options, concurrent: true });
+    expect(concurrent.result.ok).toBe(false);
+    expect(concurrent.files.get(concurrent.dest)).toBe(17);
+  });
+
+  it("reports a replacement after Media Encoder promotion", () => {
+    const dest = "/renders/hero.tiff";
+    const host = listingHost({ dest, siblings: { [dest]: 15 }, ameWrites: dest });
+    expect(host.result).toMatchObject({ ok: true, method: "ame", replacedExisting: true });
+    expect(host.files.get(dest)).toBe(2048);
+  });
 
   it("leaves hero-v2.tiff alone when hero.tiff was never written", () => {
     const sibling = "/renders/hero-v2.tiff";

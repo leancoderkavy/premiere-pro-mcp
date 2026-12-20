@@ -1324,13 +1324,17 @@ ${sequenceRangeGuardScript(range)}
     },
 
     export_frame: {
-      description: "Export a file-verified still image. PNG stills keep the sequence's transparency (straight alpha, reported as hasAlpha); composite them over black before measuring brightness or comparing with a video render. A single still does not verify motion over time, playback or audio. After a linked After Effects composition changes, Premiere can return its cached frame for a time it already rendered; to check the change, export a time not exported since the change.",
+      description: "Export a file-verified still image. Replaces an existing file by default and reports replacedExisting. Set overwrite to false to protect an existing file. PNG stills keep the sequence's transparency (straight alpha, reported as hasAlpha); composite them over black before measuring brightness or comparing with a video render. A single still does not verify motion over time, playback or audio. After a linked After Effects composition changes, Premiere can return its cached frame for a time it already rendered; to check the change, export a time not exported since the change.",
       parameters: {
         type: "object" as const,
         properties: {
           output_path: {
             type: "string",
             description: "Full output file path (e.g., '/Users/me/frame.png'). Extension determines format.",
+          },
+          overwrite: {
+            type: "boolean",
+            description: "Replace an existing destination (default true). Set false to refuse before export. The result reports replacedExisting.",
           },
           time_seconds: {
             type: "number",
@@ -1340,7 +1344,7 @@ ${sequenceRangeGuardScript(range)}
         },
         required: ["output_path"],
       },
-      handler: async (args: { output_path: string; time_seconds?: number }) => {
+      handler: async (args: { output_path: string; overwrite?: boolean; time_seconds?: number }) => {
         // A given time that is invalid must never fall back to the playhead frame.
         if (args.time_seconds !== undefined && (typeof args.time_seconds !== "number" || !Number.isFinite(args.time_seconds) || args.time_seconds < 0)) {
           return { success: false, error: "time_seconds must be a finite non-negative number; omit it to use the playhead. Nothing was exported.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
@@ -1351,11 +1355,11 @@ ${sequenceRangeGuardScript(range)}
             ? `__requestedTickDigits(${args.time_seconds})`
             : "null"};
 
-          var res = __exportStillFrame(outputPath, ticks);
+          var res = __exportStillFrame(outputPath, ticks, ${args.overwrite !== false});
           if (!res.ok && res.notApplied) return __error(res.error, { mutationOutcome: "not_applied", timelineChanged: false });
           if (!res.ok) return __error(res.error + " [" + res.notes.join("; ") + "]");
 
-          return __result({ exported: true, outputPath: res.path, method: res.method, renderVerified: false, verificationScope: "Output file exists only; a single still does not establish motion over time, playback or audio." });
+          return __result({ exported: true, outputPath: res.path, replacedExisting: res.replacedExisting, method: res.method, renderVerified: false, verificationScope: "Output file exists only; a single still does not establish motion over time, playback or audio." });
         `);
         const result = await sendCommand(script, { ...bridgeOptions, timeoutMs: 60000 });
         const data = result.success ? (result.data as { outputPath?: string } | undefined) : undefined;
@@ -1661,7 +1665,7 @@ ${sequenceRangeGuardScript(range)}
     },
 
     export_as_fcp_xml: {
-      description: "Export the active sequence as a Final Cut Pro XML file. Sequences with effects FCP XML cannot represent can make Premiere show a Translation Report modal after writing the XML; dismiss it in Premiere before any queued command can run. Detects the written XML and fresh report if the modal blocks the host. Default wait is 60 minutes for long sequences.",
+      description: "Export the active sequence as a Final Cut Pro XML file. Replaces an existing file by default and reports replacedExisting. Set overwrite to false to protect an existing file. Sequences with effects FCP XML cannot represent can make Premiere show a Translation Report modal after writing the XML; dismiss it in Premiere before any queued command can run. Detects the written XML and fresh report if the modal blocks the host. Default wait is 60 minutes for long sequences.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1669,16 +1673,23 @@ ${sequenceRangeGuardScript(range)}
             type: "string",
             description: "Full output file path (e.g., '/Users/me/export.xml')",
           },
+          overwrite: {
+            type: "boolean",
+            description: "Replace an existing destination (default true). Set false to refuse before export. The result reports replacedExisting.",
+          },
           timeout_minutes: { type: "number", minimum: 1, maximum: 240, description: "Maximum wait for the host (default: 60 minutes for long sequences)." },
         },
         required: ["output_path"],
       },
-      handler: async (args: { output_path: string; timeout_minutes?: number }) => {
+      handler: async (args: { output_path: string; overwrite?: boolean; timeout_minutes?: number }) => {
         const timeoutMinutes = args.timeout_minutes ?? 60;
         if (!Number.isFinite(timeoutMinutes) || timeoutMinutes < 1 || timeoutMinutes > 240) {
           return { success: false, error: "timeout_minutes must be between 1 and 240" };
         }
         const outputBefore = fileSnapshot(args.output_path);
+        if (args.overwrite === false && outputBefore.exists) {
+          return { success: false, error: "The FCP XML destination already exists. Nothing was exported.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
         const startedAt = Date.now();
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
@@ -1688,6 +1699,7 @@ ${sequenceRangeGuardScript(range)}
             return __refuse("The FCP XML export directory does not exist: " + outputFile.parent);
           }
           var existedBefore = !!outputFile.exists;
+          if (existedBefore && ${args.overwrite === false}) return __refuse("The FCP XML destination already exists. Nothing was exported.");
           var lengthBefore = existedBefore ? Number(outputFile.length) : -1;
           var modifiedBefore = "";
           try { if (existedBefore) modifiedBefore = String(outputFile.modified); } catch (eSnap) {}
@@ -1699,7 +1711,7 @@ ${sequenceRangeGuardScript(range)}
           if (existedBefore && Number(outputFile.length) === lengthBefore && modifiedAfter === modifiedBefore) {
             return __error("Premiere did not write a new FCP XML file (the existing output was unchanged).");
           }
-          return __result({ exported: true, verified: true, outputPath: outputFile.fsName, format: "FCP XML" });
+          return __result({ exported: true, verified: true, outputPath: outputFile.fsName, replacedExisting: existedBefore, format: "FCP XML" });
         `);
         let commandPending = true;
         const command = sendCommand(script, { ...bridgeOptions, timeoutMs: timeoutMinutes * 60_000 })
@@ -1713,7 +1725,7 @@ ${sequenceRangeGuardScript(range)}
           return { success: true, data: {
             outcome: "committed_unverified",
             verified: false,
-            xmlWritten: true,
+            xmlWritten: true, replacedExisting: outputBefore.exists,
             xmlSizeBytes: first.details.output.size,
             translationReportPath: first.details.reportPath,
             translationReportLines: first.details.parsed.lines,
@@ -1730,7 +1742,7 @@ ${sequenceRangeGuardScript(range)}
         if (!first.result.success && isBridgeTimeout(first.result.error)) {
           const output = changedOutput(args.output_path, outputBefore);
           if (output) return { success: true, data: {
-            outcome: "committed_unverified", verified: false, xmlWritten: true, xmlSizeBytes: output.size,
+            outcome: "committed_unverified", verified: false, xmlWritten: true, replacedExisting: outputBefore.exists, xmlSizeBytes: output.size,
             hostBlockedByModal: false,
             message: "Premiere wrote the XML, but the host did not return a verified export receipt before timeout. Inspect the file before relying on it.",
           } };
