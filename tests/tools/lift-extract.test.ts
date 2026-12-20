@@ -35,7 +35,7 @@ function run(context: Record<string, unknown>) {
  */
 type FakeClip = { nodeId: string; name: string; start: { ticks: string }; end: { ticks: string } };
 function inOutHost(options: {
-  inSeconds: number; outSeconds: number; lift?: "left" | "lift" | "noop";
+  inSeconds: number; outSeconds: number; lift?: "left" | "lift" | "noop" | "missing";
   lockedAudio?: boolean; untargetedAudio?: boolean; extractNoShift?: boolean; extractTouchesUntargeted?: boolean;
   dropVideoFrameBeforeIn?: boolean; videoUsesMarkFrames?: boolean; qeMarks?: boolean;
 }) {
@@ -142,6 +142,13 @@ describe("lift_selection and extract_selection", () => {
     expect(result.error).toMatch(/^The timeline changed, but /);
     expect(result.error).toMatch(message);
     expect(host.spans(host.video[0])[0]).toEqual([0, 29.96]);
+  });
+
+  it("retains a verified mark rewrite when Lift is unavailable", async () => {
+    const host = inOutHost({ inSeconds: 30 - 1 / 48000, outSeconds: 35 - 1 / 48000, qeMarks: true, lift: "missing" });
+    const result = await utility.lift_selection.handler();
+    expect(host.marks).toEqual({ in: 30, out: 35 });
+    expect(result).toMatchObject({ success: false, data: { marksRewritten: true, mutationOutcome: "changed" } });
   });
 
   // Live 26.5.2 stores marks floored to 48 kHz samples, so a mark on a frame can read just before it.

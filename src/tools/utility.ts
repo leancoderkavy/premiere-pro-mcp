@@ -1458,7 +1458,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
         const script = buildToolScript(`
           ${IN_OUT_EDIT_PREAMBLE}
           var liftName = qeSeq.lift ? "lift" : (qeSeq.left ? "left" : null);
-          if (!liftName) return __refuse("This Premiere host exposes no QE lift command. No clips were changed.");
+          if (!liftName) return refuseBeforeEdit("This Premiere host exposes no QE lift command. No clips were changed.");
           try {
             qeSeq[liftName]();
           } catch (eLift) {
