@@ -1127,32 +1127,44 @@ export function getAdvancedTools(
           var audioSpan = mediaSpan(2);
           var videoReceives = !(videoSpan !== null && !isNaN(videoSpan) && !(videoSpan > 0));
           var audioReceives = !(audioSpan !== null && !isNaN(audioSpan) && !(audioSpan > 0));
+          // Sound marked later than the picture is placed that much later, and
+          // picture marked later than the sound likewise (live 26.5.2): Premiere
+          // starts the earlier In at the requested time.
+          var audioIn = NaN, audioOut = NaN, videoIn = NaN;
+          if (audioSpan !== null && audioSpan > 0) {
+            try { audioIn = parseFloat(item.getInPoint(2).ticks); } catch (audioInError) {}
+            audioOut = audioIn + audioSpan;
+            videoIn = audioIn;
+            if (videoReceives && videoSpan !== null && !isNaN(videoSpan)) {
+              try { videoIn = parseFloat(item.getInPoint(1).ticks); } catch (videoInError) { videoIn = audioIn; }
+            }
+            // An untouched soft subclip reads its whole source through getIn/OutPoint
+            // (live 26.5.2), so use its stored ranges. If they are unreadable, the
+            // longer source span can only skip a free track.
+            var itemMetadata = "";
+            try { itemMetadata = String(item.getProjectMetadata() || ""); } catch (metadataError) {}
+            if (/Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(itemMetadata)) {
+              var storedAudio = storedStreamRange("Audio");
+              var storedVideo = videoReceives ? storedStreamRange("Video") : storedAudio;
+              if (storedAudio && storedVideo) {
+                audioIn = storedAudio.inTicks;
+                audioOut = storedAudio.outTicks;
+                videoIn = storedVideo.inTicks;
+              }
+            }
+          }
+          var marksReadable = !isNaN(audioIn) && !isNaN(videoIn) && !isNaN(audioOut);
+          var videoOffset = 0;
+          var audioOffset = 0;
+          if (marksReadable && videoReceives && audioReceives) {
+            videoOffset = Math.max(0, videoIn - audioIn);
+            audioOffset = Math.max(0, audioIn - videoIn);
+          }
           var audioTrackChosen = null;
           if (${autoEmptyAudio ? "true" : "false"}) {
-            // Lowest audio track with no clip overlapping [start, start + span).
-            var placementSpan = videoSpan;
-            if (audioSpan !== null && audioSpan > 0) {
-              // Sound marked later than the picture is placed that much later
-              // (live 26.5.2), so the span runs from the earlier In to the sound's Out.
-              var audioIn = parseFloat(item.getInPoint(2).ticks);
-              var audioOut = audioIn + audioSpan;
-              var videoIn = videoReceives && videoSpan !== null && !isNaN(videoSpan) ? parseFloat(item.getInPoint(1).ticks) : audioIn;
-              // An untouched soft subclip reads its whole source through getIn/OutPoint
-              // (live 26.5.2), so use its stored ranges. If they are unreadable, the
-              // longer source span can only skip a free track.
-              var itemMetadata = "";
-              try { itemMetadata = String(item.getProjectMetadata() || ""); } catch (metadataError) {}
-              if (/Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(itemMetadata)) {
-                var storedAudio = storedStreamRange("Audio");
-                var storedVideo = videoReceives ? storedStreamRange("Video") : storedAudio;
-                if (storedAudio && storedVideo) {
-                  audioIn = storedAudio.inTicks;
-                  audioOut = storedAudio.outTicks;
-                  videoIn = storedVideo.inTicks;
-                }
-              }
-              placementSpan = audioOut - Math.min(audioIn, videoIn);
-            }
+            // Lowest audio track with no clip overlapping the range the sound will
+            // take, from the earlier In to the sound's Out.
+            var placementSpan = marksReadable ? audioOut - Math.min(audioIn, videoIn) : (audioSpan !== null && audioSpan > 0 ? NaN : videoSpan);
             if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
               return __error("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
             }
@@ -1175,7 +1187,7 @@ export function getAdvancedTools(
             audioTrackIndex = audioTrackChosen;
           }
 
-          function __placedClipOn(track) {
+          function __placedClipOn(track, offsetTicks) {
             for (var clipIndex = 0; clipIndex < track.clips.numItems; clipIndex++) {
               var clip = track.clips[clipIndex];
               var sourceId = "";
@@ -1183,14 +1195,14 @@ export function getAdvancedTools(
               if (sourceId !== wantedItemId) continue;
               var actualStartTicks = NaN;
               try { actualStartTicks = parseFloat(clip.start.ticks); } catch (startError) {}
-              if (!isNaN(actualStartTicks) && Math.abs(actualStartTicks - wantedStartTicks) <= frameTicks) return clip;
+              if (!isNaN(actualStartTicks) && Math.abs(actualStartTicks - (wantedStartTicks + offsetTicks)) <= frameTicks) return clip;
             }
             return null;
           }
-          function __isPlacedOn(track) { return __placedClipOn(track) !== null; }
+          function __isPlacedOn(track, offsetTicks) { return __placedClipOn(track, offsetTicks) !== null; }
 
-          var videoWasPlaced = __isPlacedOn(seq.videoTracks[${trackIndex}]);
-          var audioWasPlaced = __isPlacedOn(seq.audioTracks[audioTrackIndex]);
+          var videoWasPlaced = __isPlacedOn(seq.videoTracks[${trackIndex}], videoOffset);
+          var audioWasPlaced = __isPlacedOn(seq.audioTracks[audioTrackIndex], audioOffset);
           var placed = __overwriteItemOnRequestedTracks(seq, item, startTicks, ${trackIndex}, audioTrackIndex, videoReceives, audioReceives);
           if (!placed.ok) {
             if (placed.attempted) return __error(placed.error + " Inspect the timeline before retrying.", { outcome: "committed_unverified", verified: false, timelineChanged: null });
@@ -1200,8 +1212,8 @@ export function getAdvancedTools(
           // The call can return without adding anything on Premiere 26.x. Read
           // the target tracks back by source node ID and frame-snapped position
           // instead of trusting the method's return value or a clip-count delta.
-          var videoPlaced = __isPlacedOn(seq.videoTracks[${trackIndex}]);
-          var audioPlaced = __isPlacedOn(seq.audioTracks[audioTrackIndex]);
+          var videoPlaced = __isPlacedOn(seq.videoTracks[${trackIndex}], videoOffset);
+          var audioPlaced = __isPlacedOn(seq.audioTracks[audioTrackIndex], audioOffset);
           if (!videoPlaced && !audioPlaced) {
             return __error("overwrite_clip did not place project item " + item.name + " on either requested track at ${startSeconds}s. Premiere reported no verifiable timeline change.");
           }
@@ -1237,10 +1249,10 @@ export function getAdvancedTools(
           var storedRange = null;
           try { storedRange = item.getProjectMetadata ? __subclipStoredRange(String(item.getProjectMetadata())) : null; } catch (storedRangeError) {}
           if (storedRange) {
-            var shiftChecks = [[audioPlaced, seq.audioTracks[audioTrackIndex], "audio"], [videoPlaced, seq.videoTracks[${trackIndex}], "video"]];
+            var shiftChecks = [[audioPlaced, seq.audioTracks[audioTrackIndex], "audio", audioOffset], [videoPlaced, seq.videoTracks[${trackIndex}], "video", videoOffset]];
             for (var sc = 0; sc < shiftChecks.length; sc++) {
               if (!shiftChecks[sc][0]) continue;
-              var placedClip = __placedClipOn(shiftChecks[sc][1]);
+              var placedClip = __placedClipOn(shiftChecks[sc][1], shiftChecks[sc][3]);
               var placedInTicks = NaN;
               try { placedInTicks = placedClip ? parseFloat(placedClip.inPoint.ticks) : NaN; } catch (placedInError) {}
               if (isNaN(placedInTicks)) continue;

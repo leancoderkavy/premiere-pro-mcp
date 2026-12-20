@@ -738,7 +738,7 @@ describe("overwrite_clip verification", () => {
     const script = mockedSendCommand.mock.calls.at(-1)[0];
 
     expect(script).toContain("clip.projectItem ? String(clip.projectItem.nodeId)");
-    expect(script).toContain("Math.abs(actualStartTicks - wantedStartTicks) <= frameTicks");
+    expect(script).toContain("Math.abs(actualStartTicks - (wantedStartTicks + offsetTicks)) <= frameTicks");
     expect(script).toContain("if (!videoPlaced && !audioPlaced)");
     expect(script).toContain("missingVideo = videoReceives && !videoPlaced");
     expect(script).toContain("produced no verifiable new placement");
@@ -799,9 +799,11 @@ describe("overwrite_clip verification", () => {
     ["subclip with shorter sound", { sound: [10, 12] }, 14, 0], ["subclip with sound that starts later", { sound: [12, 15] }, 16, 1],
     ["ordinary file with sound that starts later", { subclip: false, dom: [12, 15] }, 16, 1],
     ["ordinary file with sound that starts earlier", { subclip: false, dom: [5, 15] }, 22, 0],
-  ] as Array<[string, { picture?: boolean; subclip?: boolean; unreadable?: boolean; sound?: number[]; dom?: number[] }, number, number]>)("auto_empty measures where the sound will really land (%s)", async (_label, options, busyFrom, expectedTrack) => {
+    ["ordinary file with sound that starts later, track named", { subclip: false, dom: [12, 15], named: true }, 60, 1],
+    ["ordinary file with sound that starts earlier, track named", { subclip: false, dom: [5, 15], named: true }, 60, 1],
+  ] as Array<[string, { picture?: boolean; subclip?: boolean; unreadable?: boolean; sound?: number[]; dom?: number[]; named?: boolean }, number, number]>)("auto_empty measures where the sound will really land (%s)", async (_label, options, busyFrom, expectedTrack) => {
     const t = (seconds: number) => String(Math.round(seconds * 254016000000));
-    const { picture = true, subclip = true, unreadable = false, sound = [10, 15], dom } = options;
+    const { picture = true, subclip = true, unreadable = false, sound = [10, 15], dom, named = false } = options;
     const field = (name: string, value: string) => `<p:Column.Intrinsic.${name} rdf:parseType="Resource">${value}</p:Column.Intrinsic.${name}>`;
     // Shape read live on 26.5.2.
     const step = picture ? 0.04 : 1 / 48000;
@@ -816,17 +818,20 @@ describe("overwrite_clip verification", () => {
     type Clip = { projectItem: { nodeId: string }; start: { ticks: string }; end: { ticks: string } };
     const track = (clips: Clip[]) => ({ clips: new Proxy({}, { get: (_t, key) => key === "numItems" ? clips.length : clips[Number(key)] }) });
     const video: Clip[] = [], audio: Clip[][] = [[{ projectItem: { nodeId: "bgm" }, start: { ticks: t(busyFrom) }, end: { ticks: t(60) } }], []];
-    const place = (list: Clip[], startTicks: string) => list.push({ projectItem: item, start: { ticks: startTicks }, end: { ticks: String(Number(startTicks) + Number(t(5))) } });
+    const place = (list: Clip[], startTicks: string, offset = 0) => list.push({ projectItem: item, start: { ticks: String(Number(startTicks) + Number(t(offset))) }, end: { ticks: String(Number(startTicks) + Number(t(offset + 5))) } });
+    // Like Premiere 26.5.2, the earlier In starts at the requested time and the other stream that much later.
+    const soundIn = (subclip ? sound : dom ?? [0, 30])[0];
+    const earlier = picture ? Math.min(10, soundIn) : soundIn;
     const audioTracks = audio.map((clips) => ({ ...track(clips), overwriteClip: (_item: unknown, at: { ticks: string }) => place(clips, at.ticks) }));
     const seq = {
       timebase: t(1 / 25), videoTracks: Object.assign({ numTracks: 1 }, [track(video)]), audioTracks: Object.assign({ numTracks: 2 }, audioTracks),
-      overwriteClip: (_item: unknown, startTicks: string, _v: number, a: number) => { place(video, startTicks); place(audio[a], startTicks); },
+      overwriteClip: (_item: unknown, startTicks: string, _v: number, a: number) => { place(video, startTicks, 10 - earlier); place(audio[a], startTicks, soundIn - earlier); },
     };
     mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
       Time: class { ticks = "0"; }, app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [item]) }, activeSequence: seq } },
     }))));
-    expect(await advanced.overwrite_clip.handler({ item_id: "sub", start_seconds: 12, audio_track_index: "auto_empty" }))
-      .toMatchObject({ success: true, data: { audioTrackIndex: expectedTrack, audioTrackAutoSelected: true } });
+    expect(await advanced.overwrite_clip.handler({ item_id: "sub", start_seconds: 12, audio_track_index: named ? expectedTrack : "auto_empty" }))
+      .toMatchObject({ success: true, data: { verified: true, audioTrackIndex: expectedTrack, audioTrackAutoSelected: !named, placedOnAudioTrack: true, placedOnVideoTrack: picture } });
   });
 
   const ticks = (seconds: number) => String(seconds * 254016000000);

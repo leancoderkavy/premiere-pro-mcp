@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `overwrite_clip` with `audio_track_index: "auto_empty"` measures a subclip by its own length. Premiere reports an untouched subclip as its whole source file, so a 5-second subclip could skip a free audio track, or be refused when there was room for it. It also allows for sound marked longer than the picture or starting later, which could overwrite existing sound on the chosen track.
+- `overwrite_clip` no longer reports a placed clip as missing when its picture and sound are marked to start at different times. Premiere starts the earlier stream at the requested time and the other one later, and the readback now looks for each stream where it lands.
 
 ## [1.33.0] - 2026-12-06
 
