@@ -295,7 +295,16 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             before[String(app.project.sequences[i].sequenceID)] = true;
           }
           var newSeq = seq.createSubsequence(${args.ignore_track_targeting ? "true" : "false"});
-          if (!newSeq) return __error("Failed to create subsequence");
+          if (!newSeq) {
+            var appeared = [];
+            for (var n = 0; n < app.project.sequences.numSequences; n++) {
+              if (before[String(app.project.sequences[n].sequenceID)] !== true) appeared.push(String(app.project.sequences[n].sequenceID));
+            }
+            if (appeared.length === 0) {
+              return __refuse("Premiere created no subsequence${args.ignore_track_targeting ? "" : ". With track targeting respected this happens when no track is targeted; target the tracks to include or pass ignore_track_targeting: true"}. Nothing was changed.");
+            }
+            return __error("Premiere returned no subsequence but a new sequence appeared in the project; inspect it before retrying.", { appearedSequenceIds: appeared });
+          }
           var newId = String(newSeq.sequenceID);
           var exists = false;
           for (var j = 0; j < app.project.sequences.numSequences; j++) {

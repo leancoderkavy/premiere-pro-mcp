@@ -7,6 +7,7 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 }));
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getClipboardTools } from "../../src/tools/clipboard.js";
 import { getDiscoveryTools } from "../../src/tools/discovery.js";
 import { getHealthTools } from "../../src/tools/health.js";
@@ -534,6 +535,30 @@ describe("issue #240 — legacy structural tools verify or refuse the operation"
     expect(result.success).toBe(outcome === "new");
     if (outcome === "new") expect(result.data).toMatchObject({ created: true, verified: true, id: "created" });
     else expect(result.error).toContain("newly created subsequence");
+  });
+
+  it.each([
+    [false, "none", "not_applied", "no track is targeted"],
+    [true, "none", "not_applied", "Premiere created no subsequence. Nothing"],
+    [false, "appeared", undefined, "a new sequence appeared"],
+  ] as const)("reports a null createSubsequence (ignore targeting %s, %s new sequence)", async (ignore, appeared, mutationOutcome, message) => {
+    const script = await runWithUndoTracking(true, () => scriptFor(sequence.create_subsequence, { ignore_track_targeting: ignore }));
+    const original = { sequenceID: "original", name: "Original" };
+    const sequences: any = { 0: original, numSequences: 1 };
+    const activeSequence = Object.assign(original, {
+      createSubsequence: () => {
+        if (appeared === "appeared") {
+          sequences[1] = { sequenceID: "stray", name: "Stray" };
+          sequences.numSequences = 2;
+        }
+        return null;
+      },
+    });
+    const result = JSON.parse(runInNewContext(getHelpersSource() + "\n" + script, { app: { project: { activeSequence, sequences } } }));
+    expect(result.success).toBe(false);
+    expect(result.error).toContain(message);
+    expect(result.data?.mutationOutcome).toBe(mutationOutcome);
+    if (appeared === "appeared") expect(result.data).toMatchObject({ appearedSequenceIds: ["stray"] });
   });
 
   it("refuses a linked A/V unnest before it can leave an audio reference behind", async () => {

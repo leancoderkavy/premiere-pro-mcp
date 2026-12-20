@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `create_subsequence` no longer sets the recovery lock when Premiere creates nothing. With track targeting respected and no track targeted, Premiere returns no sequence; the tool now checks that no sequence appeared and refuses with `not_applied`, saying to target tracks or pass `ignore_track_targeting: true`. If a sequence does appear without being returned, the result stays uncertain and lists its ID.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
