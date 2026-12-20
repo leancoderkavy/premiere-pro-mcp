@@ -626,9 +626,14 @@
     return out;
   }
 
+  // List entries by chat ID. The list refreshes after every message, and
+  // reading every saved chat each time blocks the panel once there are many.
+  var listed = {};
+
   var History = {
     save: function (chat, touch) {
       if (touch !== false) chat.updated = new Date().toISOString();
+      delete listed[chat.id];
       writeAtomic(historyPath(chat.id), JSON.stringify(chat));
     },
     load: function (id) {
@@ -673,18 +678,32 @@
         return [];
       }
       var list = [];
+      var known = listed;
+      listed = {};
       files.forEach(function (f) {
         var id = f.replace(/\.json$/, "");
         if (!validId(id)) return;
+        var stamp;
+        try {
+          var stat = fs.statSync(historyPath(id));
+          stamp = stat.mtime.getTime() + ":" + stat.size;
+        } catch (e) { return; }
+        if (known[id] && known[id].stamp === stamp) {
+          listed[id] = known[id];
+          list.push(known[id].item);
+          return;
+        }
         var c = History.load(id);
         if (!c) return;
         var messages = c.events.filter(function (e) { return e.type === "user" || e.type === "assistant"; });
         var preview = messages.length ? String(messages[messages.length - 1].text || "").replace(/[\r\n]+/g, " ") : "";
-        list.push({
+        var item = {
           id: c.id, title: c.title, backend: c.backend, model: c.model, updated: c.updated, pinned: !!c.pinned,
           messages: messages.length, preview: preview.length > 120 ? preview.slice(0, 120) + "…" : preview,
           searchText: recap(c, false),
-        });
+        };
+        listed[id] = { stamp: stamp, item: item };
+        list.push(item);
       });
       return list.sort(function (a, b) {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;

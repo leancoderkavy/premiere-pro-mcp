@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The CEP panel's chat history is wider, groups chats by date, and shows the matching message text while you search. Refreshing the list rereads only chats that changed, so the panel no longer stalls after each message once many chats are saved (#1040).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
