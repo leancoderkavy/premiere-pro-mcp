@@ -87,6 +87,31 @@ describe("Adobe Premiere Pro 26.3 UXP commands", () => {
     );
   });
 
+  it("refuses an unreadable baseline instead of verifying an existing subclip", async () => {
+    const value = adobe263Host();
+    const root = await value.project.getRootItem();
+    const items = await root.getItems();
+    items.push({ name: "Select", isClip: true, getId: () => "old" });
+    root.getItems.mockResolvedValueOnce(items).mockResolvedValueOnce(null as never);
+    value.source.createSubClipAction.mockReturnValueOnce({ apply: () => {} });
+    await expect(value.registry.dispatch("subclip.create", {
+      projectItemId: "source-1", name: "Select", startSeconds: 3, endSeconds: 9,
+    })).rejects.toMatchObject({ code: "UXP_VERIFICATION_FAILED", noHostDispatch: true });
+    expect(value.project.executeTransaction).not.toHaveBeenCalled();
+  });
+
+  it("does not choose between two new subclips with the requested name", async () => {
+    const value = adobe263Host();
+    const items = await (await value.project.getRootItem()).getItems();
+    value.source.createSubClipAction.mockReturnValueOnce({ apply: () => {
+      for (const id of ["a", "b"]) items.push({ name: "Select", isClip: true, getId: () => id });
+    } });
+    await expect(value.registry.dispatch("subclip.create", {
+      projectItemId: "source-1", name: "Select", startSeconds: 3, endSeconds: 9,
+    })).rejects.toMatchObject({ code: "UXP_VERIFICATION_FAILED" });
+    expect(value.project.executeTransaction).toHaveBeenCalledOnce();
+  });
+
   it("resolves subclip sources inside nested bins by id and name through FolderItem.cast (#613)", async () => {
     const nestedHost = async () => {
       const value = adobe263Host();

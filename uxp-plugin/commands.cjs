@@ -279,6 +279,8 @@
       if (record && completedOperations.has(operationKey)) return { ...completedOperations.get(operationKey), replayed: true };
       if (inFlightOperations.has(operationKey)) {
         if (inFlightBindings.get(operationKey) !== binding) throw commandError("UXP_OPERATION_CONFLICT", "In-flight operation ID is bound to a different invocation");
+        // A shared failure carries the original invocation's dispatch evidence.
+        invocation.handlerEntered = true;
         return { ...await inFlightOperations.get(operationKey), replayed: true };
       }
       if (record) throw commandError("UXP_OPERATION_CONSUMED", "Operation ID was consumed; its result is unavailable or unknown. Inspect current state; replay is not authorized");
@@ -442,17 +444,19 @@
       const presetPath = await allowedPath(args.presetPath, "presetPath", "file");
       const project = await ppro.Project.getActiveProject();
       if (!project) throw commandError("UXP_NO_ACTIVE_PROJECT", "No active project");
-      if (typeof project.createSequenceWithPresetPath !== "function") {
-        throw commandError("UXP_COMMAND_UNAVAILABLE", "This Premiere build does not expose documented preset sequence creation");
-      }
+      const before = await creationBaseline(async () => {
+        if (!supportsPresetSequence(project)) throw commandError("UXP_COMMAND_UNAVAILABLE", "Preset sequence creation requires project sequence readback");
+        return new Set((await presetInventory(project)).map((item) => item.guid));
+      });
       const sequence = await project.createSequenceWithPresetPath(name, presetPath);
-      if (!sequence) throw commandError("UXP_VERIFICATION_FAILED", "Premiere did not return the created sequence");
-      const verified = Array.from(await project.getSequences() || []).some((item) => String(item.guid || "") === String(sequence.guid || ""));
-      if (!verified) throw commandError("UXP_VERIFICATION_FAILED", "Created sequence was not present in the project");
+      const guid = String(sequence?.guid || "").trim();
+      if (!guid || before.has(guid)) throw commandError("UXP_VERIFICATION_FAILED", "Premiere did not return a new sequence identity");
+      const observed = (await presetInventory(project)).find((item) => item.guid === guid);
+      if (!observed || observed.name !== name) throw commandError("UXP_VERIFICATION_FAILED", "Created sequence identity and name could not be verified in the project");
       return {
         created: true,
         outcome: "verified",
-        sequence: { guid: String(sequence.guid || ""), name: String(sequence.name || name) },
+        sequence: observed,
         verificationBoundary: "create_sequence_with_preset_identity_readback"
       };
     }
@@ -934,7 +938,7 @@
       const context = await activeContext(true);
       const clip = await resolveClipProjectItem(context.project, input);
       if (typeof clip.createSubClipAction !== "function") throw commandError("UXP_COMMAND_UNAVAILABLE", "This Premiere build cannot create subclips through UXP");
-      const before = await projectItemInventory(context.project);
+      const before = await creationBaseline(() => projectItemInventory(context.project));
       const startTime = await tickTime(input.startSeconds, "startSeconds"), endTime = await tickTime(input.endSeconds, "endSeconds");
       let committed = false;
       context.project.lockedAccess(() => {
@@ -1711,16 +1715,33 @@
       try { id = await projectItem.getId(); } catch (_) { return ""; }
       return id == null ? "" : String(id);
     }
+    async function creationBaseline(read) {
+      try { return await read(); }
+      catch (error) {
+        throw Object.assign(commandError(error?.code || "UXP_VERIFICATION_FAILED", "Cannot verify the project inventory before creation"), {
+          noHostDispatch: true, dispatchEvidence: "panel_pre_dispatch", mutationOutcome: "not_applied"
+        });
+      }
+    }
+    function inventoryList(list) {
+      if (!list || typeof list !== "object" || (!Number.isSafeInteger(list.length) && typeof list[Symbol.iterator] !== "function") || list.length < 0) {
+        throw commandError("UXP_VERIFICATION_FAILED", "Project inventory is unreadable");
+      }
+      return Array.from(list);
+    }
     async function projectItemInventory(project) {
       if (typeof project.getRootItem !== "function") throw commandError("UXP_COMMAND_UNAVAILABLE", "This Premiere build cannot enumerate project items for subclip verification");
       const root = folderView(await project.getRootItem()), queue = root ? [root] : [], items = [];
+      if (!root) throw commandError("UXP_VERIFICATION_FAILED", "Project root is unreadable");
       while (queue.length) {
         const folder = queue.shift();
         if (!folder || typeof folder.getItems !== "function") continue;
-        const children = Array.from(await folder.getItems() || []);
+        const children = inventoryList(await folder.getItems());
         for (let i = 0; i < children.length; i += 1) {
           const item = children[i];
-          items.push({ id: await projectItemIdentifier(item), name: String(item.name || ""), item });
+          const id = await projectItemIdentifier(item);
+          if (!id.trim()) throw commandError("UXP_VERIFICATION_FAILED", "Project item identity is unreadable");
+          items.push({ id, name: String(item.name || ""), item });
           const folderItem = folderView(item);
           if (folderItem) queue.push(folderItem);
         }
@@ -1730,15 +1751,17 @@
     async function findCreatedSubclip(project, before, name) {
       const known = new Set(before.map((item) => item.id).filter(Boolean));
       const after = await projectItemInventory(project);
+      let match = null;
       for (let i = 0; i < after.length; i += 1) {
         const item = after[i];
         if (item.name !== name || !item.id || known.has(item.id)) continue;
         try {
           const clip = castClipProjectItem(item.item);
-          return { projectItemId: item.id, name: String(clip.name || item.name) };
+          if (match) return null;
+          match = { projectItemId: item.id, name: String(clip.name || item.name) };
         } catch (_) {}
       }
-      return null;
+      return match;
     }
     async function markerSnapshot(marker, includeWebLinks, includeColorValues) {
       const start = await marker.getStart(), duration = await marker.getDuration();
@@ -1844,7 +1867,24 @@
     function canInspectInstalledMogrtDirectory() {
       return !!(ppro.SequenceEditor && typeof ppro.SequenceEditor.getInstalledMogrtPath === "function");
     }
-    function canCreatePresetSequence() { return activeProjectHas("createSequenceWithPresetPath"); }
+    function supportsPresetSequence(project) {
+      return typeof project.createSequenceWithPresetPath === "function" && typeof project.getSequences === "function";
+    }
+    async function canCreatePresetSequence() {
+      if (!canInspectProject()) return false;
+      const project = await ppro.Project.getActiveProject();
+      return !project || supportsPresetSequence(project);
+    }
+    async function presetInventory(project) {
+      const list = inventoryList(await project.getSequences());
+      const seen = new Set();
+      return list.map((item) => {
+        const guid = String(item?.guid || "").trim();
+        if (!guid || seen.has(guid)) throw commandError("UXP_VERIFICATION_FAILED", "Project sequence identities are missing or ambiguous");
+        seen.add(guid);
+        return { guid, name: String(item.name || "") };
+      });
+    }
     function canInspectSequenceRange() {
       return activeSequenceHas(["getInPoint", "getOutPoint", "getZeroPoint", "getEndTime"]);
     }
