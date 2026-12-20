@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Still-frame exports refuse a time at or past the end of the sequence. On Premiere 26.5.2 the QE export there writes the last frame instead, so `export_frame`, `capture_frame` and `freeze_frame` at 900 s in a 6-second sequence returned the last frame as if it were the frame at 900 s, and `freeze_frame` reported it verified. The shared still export now reports `not_applied` before writing anything. The review-frame tools already list a refused frame under `failures`.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

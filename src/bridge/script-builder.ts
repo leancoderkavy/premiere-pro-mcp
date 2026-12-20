@@ -2022,6 +2022,13 @@ function __exportStillFrame(outputPath, ticks) {
   if (atTicks === "" || !isFinite(Number(atTicks)) || Number(atTicks) < 0) return { ok: false, notApplied: true, error: "Still-frame export requires a finite non-negative time; nothing was exported", notes: notes };
   atTicks = __tickDigits(atTicks);
   if (!atTicks) return { ok: false, notApplied: true, error: "Still-frame export requires a finite non-negative time; nothing was exported", notes: notes };
+  // At or past the end of the sequence there is no frame. Premiere 26.5.2
+  // exports the last frame instead, which would be reported as this time.
+  var sequenceEndTicks = NaN;
+  try { sequenceEndTicks = parseFloat(seq.end); } catch (endReadError) {}
+  if (isFinite(sequenceEndTicks) && sequenceEndTicks > 0 && Number(atTicks) >= sequenceEndTicks) {
+    return { ok: false, notApplied: true, error: "Still-frame export at " + __ticksToSeconds(atTicks) + "s is at or past the end of the sequence (" + __ticksToSeconds(sequenceEndTicks) + "s), where Premiere would export the last frame instead; nothing was exported. Choose a time before the end.", notes: notes };
+  }
 
   var dot = outputPath.lastIndexOf(".");
   var slash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf("\\\\"));

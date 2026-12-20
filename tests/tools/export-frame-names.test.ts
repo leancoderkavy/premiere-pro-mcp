@@ -12,7 +12,7 @@ const TICKS = 254016000000;
  * exporter that mimics Premiere 25.2: it cuts the output name at the first
  * dot, so "shot-12.5s" is written as "shot-12.png".
  */
-function run(requestedPath: string, options: { missingFolder?: boolean; ticksExpression?: string } = {}) {
+function run(requestedPath: string, options: { missingFolder?: boolean; ticksExpression?: string; endSeconds?: number } = {}) {
   const files = new Map<string, number>();
   const qeCalls: string[] = [];
   class File {
@@ -46,6 +46,7 @@ function run(requestedPath: string, options: { missingFolder?: boolean; ticksExp
     timebase: String(TICKS / 25),
     videoDisplayFormat: 101,
     getPlayerPosition: () => ({ ticks: "0" }),
+    end: options.endSeconds === undefined ? undefined : String(options.endSeconds * TICKS),
   };
   const Time = function (this: { ticks: string; getFormatted: () => string }) {
     this.ticks = "0";
@@ -63,6 +64,28 @@ describe("still export time validation", () => {
       expect(result).toMatchObject({ ok: false, notApplied: true, error: expect.stringContaining("finite non-negative time") });
       expect(qeCalls).toEqual([]);
       expect(files).toEqual([]);
+    }
+  });
+
+  // Live 26.5.2: a time at or past the sequence end exports the last frame instead.
+  it.each([
+    [String(900 * TICKS), false],
+    [String(20 * TICKS), false],
+    [String(20 * TICKS - 1), true],
+    [String(12.5 * TICKS), true],
+  ])("refuses a time at or past the sequence end (%s ticks, exported: %s)", (ticks, exported) => {
+    const { result, qeCalls } = run("/Users/me/frames/end.png", { ticksExpression: `"${ticks}"`, endSeconds: 20 });
+    if (exported) {
+      expect(result).toMatchObject({ ok: true });
+    } else {
+      expect(result).toMatchObject({ ok: false, notApplied: true, error: expect.stringContaining("past the end of the sequence") });
+      expect(qeCalls).toEqual([]);
+    }
+  });
+
+  it("does not apply the end check to an empty sequence or an unreadable end", () => {
+    for (const endSeconds of [0, Number.NaN]) {
+      expect(run("/Users/me/frames/empty.png", { endSeconds }).result).toMatchObject({ ok: true });
     }
   });
 
