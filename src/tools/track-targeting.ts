@@ -1074,7 +1074,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!set) return __error("Could not set position");
+          if (!set) return __refuse("This clip has no Motion Position property (for example an audio clip); nothing was changed.");
           return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized, units: "${escapeForExtendScript(args.units ?? "pixels")}", warning: __pointUnitsWarning(${args.x}, ${args.y}, ${args.units !== undefined}, app.project.activeSequence) });
         `);
         return sendCommand(script, bridgeOptions);
@@ -1206,7 +1206,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!set) return __error("Could not set anchor point");
+          if (!set) return __refuse("This clip has no Motion Anchor Point property (for example an audio clip); nothing was changed.");
           return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized, units: "${escapeForExtendScript(args.units ?? "pixels")}", warning: __pointUnitsWarning(${args.x}, ${args.y}, ${args.units !== undefined}, app.project.activeSequence) });
         `);
         return sendCommand(script, bridgeOptions);

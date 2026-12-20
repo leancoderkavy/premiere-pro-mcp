@@ -84,6 +84,8 @@ const cases: Array<[string, Record<string, unknown>, RegExp]> = [
   ["set_sequence_settings", { sequence_id: "gone", width: 640, height: 360 }, /Sequence not found/],
   ["auto_reframe_sequence", { sequence_id: "gone", target_width: 1080, target_height: 1920 }, /Sequence not found/],
   ["set_clip_scale", { node_id: "v1", scale: 50 }, /no Motion component/],
+  ["set_clip_position", { node_id: "a1", x: 10, y: 10 }, /no Motion Position property/],
+  ["set_clip_anchor_point", { node_id: "a1", x: 10, y: 10 }, /no Motion Anchor Point property/],
   ["set_clip_rotation", { node_id: "v1", degrees: 5, rotation: 5 }, /Rotation|Motion/],
   ["set_clip_opacity", { node_id: "v1", opacity: 50 }, /Opacity/],
   ["remove_selected_clips", {}, /nothing was removed/],
