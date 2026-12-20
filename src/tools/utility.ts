@@ -48,9 +48,17 @@ const IN_OUT_EDIT_PREAMBLE = `
           // A floored mark is 1e6+ ticks early; seconds read back with 15 digits stay within 1000 ticks.
           var inExact = Math.abs(inTicks - inFrame * frameTicks) < 1000;
           var outExact = Math.abs(outTicks - outFrame * frameTicks) < 1000;
-          var marksRewritten = false;
+          var marksRewritten = false, marksWriteAttempted = false;
+          // These checks run before any clip edit, but the marks may already have
+          // been moved onto their exact frames: report that instead of not_applied.
+          var refuseBeforeEdit = function (message) {
+            if (!marksWriteAttempted) return __refuse(message);
+            if (!marksRewritten) return __error(message);
+            return __error(message + " The sequence in/out marks were moved onto their exact frames.", { outcome: "committed", mutationOutcome: "changed", timelineChanged: false, marksRewritten: true });
+          };
           if ((!inExact || !outExact) && typeof qeSeq.setInPoint === "function" && typeof qeSeq.setOutPoint === "function") {
             var storedIn = seq.getInPoint(), storedOut = seq.getOutPoint();
+            marksWriteAttempted = true;
             try {
               if (!inExact) qeSeq.setInPoint(__qeTimecodeForTicks(seq, String(inFrame * frameTicks)).timecode);
               if (!outExact) qeSeq.setOutPoint(__qeTimecodeForTicks(seq, String(outFrame * frameTicks)).timecode);
@@ -113,10 +121,10 @@ const IN_OUT_EDIT_PREAMBLE = `
           };
           survey(seq.videoTracks, "V");
           survey(seq.audioTracks, "A");
-          if (unreadable.length) return __error("Could not read whether " + unreadable.join(", ") + " are targeted, so the tracks Premiere will edit are unknown. No clips were changed.");
+          if (unreadable.length) return refuseBeforeEdit("Could not read whether " + unreadable.join(", ") + " are targeted, so the tracks Premiere will edit are unknown. No clips were changed.");
           var rangeHadClips = false;
           for (var tt = 0; tt < targeted.length; tt++) if (targeted[tt].overlap > halfFrame) rangeHadClips = true;
-          if (!rangeHadClips) return __error("Nothing to remove: no clips on targeted, unlocked tracks overlap the in/out range (Lift and Extract only edit targeted tracks; see set_target_track). No clips were changed.");
+          if (!rangeHadClips) return refuseBeforeEdit("Nothing to remove: no clips on targeted, unlocked tracks overlap the in/out range (Lift and Extract only edit targeted tracks; see set_target_track). No clips were changed.");
           var signatureBefore = timelineSignature();
           // Per-track signatures, to report tracks Premiere changed besides the
           // targeted ones (live 25.2.3: Extract also closed the range on an
