@@ -19,11 +19,11 @@ const media = getMediaTools({ tempDir: "/tmp/set-offline", timeoutMs: 5000 } as 
 beforeEach(() => { vi.clearAllMocks(); });
 
 /** Live 26.5.2: refreshMedia() leaves an item taken offline with setOffline() offline. */
-function host(options: { offline: boolean; ignores?: boolean; firstReadThrows?: boolean }) {
+function host(options: { offline: boolean; ignores?: boolean; firstReadThrows?: boolean; unreadable?: boolean }) {
   const state = { offline: options.offline, reads: 0 };
   const item = {
     nodeId: "item-1", name: "a.mp4", type: 1,
-    isOffline() { if (state.reads++ === 0 && options.firstReadThrows) throw new Error("unreadable"); return state.offline; },
+    isOffline() { if (state.reads++ === 0 && options.firstReadThrows) throw new Error("unreadable"); return options.unreadable ? undefined : state.offline; },
     setOffline() { if (!options.ignores) state.offline = true; },
     refreshMedia() { if (!options.ignores) state.offline = false; },
   };
@@ -34,6 +34,13 @@ function host(options: { offline: boolean; ignores?: boolean; firstReadThrows?: 
 const run = (offline: boolean) => runWithUndoTracking(true, () => media.set_offline.handler({ item_id: "item-1", offline })) as Promise<Result>;
 
 describe("set_offline receipts", () => {
+  it("does not verify online status from missing readback", async () => {
+    host({ offline: true, ignores: true, unreadable: true });
+    const result = await run(false);
+    expect(result.success).toBe(false);
+    expect(result.data?.mutationOutcome).not.toBe("not_applied");
+  });
+
   it.each([true, false])("verifies a change it can read back (offline: %s)", async (offline) => {
     host({ offline: !offline });
     await expect(run(offline)).resolves.toMatchObject({ success: true, data: { offline, verified: true } });

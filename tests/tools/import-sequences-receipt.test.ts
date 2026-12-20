@@ -20,7 +20,7 @@ const project = getProjectTools({ tempDir: "/tmp/import-sequences", timeoutMs: 5
 beforeEach(() => vi.clearAllMocks());
 
 /** importSequences adds the known IDs; an unknown ID adds nothing (live 26.5.2). */
-function host(options: { known?: string[]; addsBinOnly?: boolean } = {}) {
+function host(options: { known?: string[]; addsBinOnly?: boolean; nested?: string } = {}) {
   const sequences: Array<{ sequenceID: string; name: string }> = [{ sequenceID: "existing", name: "existing" }];
   const rootChildren: unknown[] = [{ name: "existing" }];
   const app = {
@@ -33,6 +33,7 @@ function host(options: { known?: string[]; addsBinOnly?: boolean } = {}) {
           if ((options.known ?? []).includes(id)) {
             sequences.push({ sequenceID: `copy-${id}`, name: id });
             rootChildren.push({ name: id });
+            if (options.nested) sequences.push({ sequenceID: `copy-${options.nested}`, name: options.nested });
           }
         }
       },
@@ -47,6 +48,19 @@ function host(options: { known?: string[]; addsBinOnly?: boolean } = {}) {
 const run = (ids: string[]) => runWithUndoTracking(true, () => project.import_sequences.handler({ project_path: "/tmp/source.prproj", sequence_ids: ids })) as Promise<Result>;
 
 describe("import_sequences receipts", () => {
+  it("reports the imported subset when a requested sequence was missing", async () => {
+    host({ known: ["main"] });
+    await expect(run(["main", "missing"])).resolves.toMatchObject({
+      success: false, data: { verified: false, outcome: "committed_unverified", sequences: [{ id: "copy-main" }] },
+    });
+  });
+
+  it("does not verify more sequences than requested (nested sequences come along)", async () => {
+    host({ known: ["main"], nested: "inner" });
+    const result = await run(["main"]);
+    expect(result).toMatchObject({ success: true, data: { verified: false, outcome: "committed_unverified" } });
+  });
+
   it("verifies the sequences Premiere added", async () => {
     host({ known: ["main"] });
     await expect(run(["main"])).resolves.toMatchObject({ success: true, data: { imported: true, verified: true, sequences: [{ id: "copy-main", name: "main" }] } });

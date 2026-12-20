@@ -888,7 +888,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             beforeIds[String(app.project.sequences[beforeIndex].sequenceID)] = true;
           }
           function rootItemCount() {
-            try { return app.project.rootItem.children.numItems; } catch (countError) { return null; }
+            try { var count = app.project.rootItem.children.numItems; return typeof count === "number" && isFinite(count) ? count : null; } catch (countError) { return null; }
           }
           var rootItemsBefore = rootItemCount();
           app.project.importSequences(sourceProject.fsName, [${ids}]);
@@ -907,6 +907,16 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
               return __refuse("Premiere did not add any of the requested sequences from the source project. Check the sequence IDs in the source project.");
             }
             return __error("Premiere did not add any of the requested sequences from the source project, but the project root changed. Inspect the project before retrying.");
+          }
+          // Imported copies get new IDs, so only the count can be compared.
+          if (imported.length < ${args.sequence_ids.length}) {
+            return __error("Premiere added " + imported.length + " of the ${args.sequence_ids.length} requested sequences; at least one requested ID was not imported. The added sequences are listed. Inspect the project before retrying.", {
+              outcome: "committed_unverified", verified: false, sequences: imported, requestedSequenceIds: [${ids}]
+            });
+          }
+          if (imported.length > ${args.sequence_ids.length}) {
+            return __result({ imported: true, requestedSequenceIds: [${ids}], sequences: imported, verified: false, outcome: "committed_unverified",
+              warning: "Premiere added more sequences than requested, usually nested sequences that came with them. Copies get new IDs, so each requested sequence cannot be matched; check the list." });
           }
           return __result({ imported: true, requestedSequenceIds: [${ids}], sequences: imported, verified: true });
         `);

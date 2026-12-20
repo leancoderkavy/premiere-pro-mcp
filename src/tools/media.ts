@@ -542,12 +542,13 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
           if (!item) return __refuse("Item not found: ${escapeForExtendScript(args.item_id)}");
           var offlineBefore = null;
-          try { offlineBefore = !!item.isOffline(); } catch (eOfflineBefore) {}
+          try { offlineBefore = item.isOffline(); } catch (eOfflineBefore) {}
           ${offline
             ? `item.setOffline();`
             : `item.refreshMedia();`
           }
-          var observedOffline = !!item.isOffline();
+          var observedOffline = item.isOffline();
+          if (typeof observedOffline !== "boolean") return __error("Cannot verify the offline state. Inspect the item before retrying.");
           if (observedOffline !== ${offline}) {
             var offlineMessage = ${offline
               ? `"Premiere did not take the project item offline."`
