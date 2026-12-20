@@ -98,6 +98,32 @@ describe("bridge directory refusal", () => {
     expect(writeFileSync).not.toHaveBeenCalled();
   });
 
+  it("does not tell the user to delete a directory when Windows permission inspection times out", async () => {
+    vi.mocked(execFileSync).mockImplementation(() => {
+      throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+    });
+    const options = { tempDir: "C:\\private\\premiere-mcp-bridge" };
+    expect(cleanupTempDirAtStartup(options)).toContain("ETIMEDOUT");
+    const command = sendCommand("var x = 1;", options);
+    await expect(command).rejects.toThrow(/ETIMEDOUT/);
+    await expect(command).rejects.not.toThrow(/delete the/i);
+    expect(writeFileSync).not.toHaveBeenCalled();
+    expect(rmdirSync).not.toHaveBeenCalled();
+  });
+
+  it("gives timeout-specific advice in both levels of the connection report", async () => {
+    vi.mocked(execFileSync).mockImplementation(() => {
+      throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+    });
+    const tools = getHealthTools({ tempDir: "C:\\private\\premiere-mcp-bridge" });
+    const result = await tools.verify_premiere_connection.handler({ backend: "cep" });
+    const data = result.data as { repair: string; components: Array<{ code: string; repair?: string }> };
+    expect(data.repair).toMatch(/PowerShell/);
+    expect(data.repair).not.toMatch(/delete/i);
+    expect(data.components.find((item) => item.code === "BRIDGE_DIRECTORY_UNSAFE")?.repair).toBe(data.repair);
+    expect(writeFileSync).not.toHaveBeenCalled();
+  });
+
   it("reports the refusal reason from verify_premiere_connection as a tool result", async () => {
     cleanupTempDirAtStartup({ tempDir: "C:\\shared\\premiere-mcp-bridge" });
     const tools = getHealthTools({ tempDir: "C:\\shared\\premiere-mcp-bridge" });
