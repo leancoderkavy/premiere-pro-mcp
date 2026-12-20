@@ -97,8 +97,10 @@ export function createHost2652() {
           };
           if (audioOnly) {
             xml += '<premierePrivateProjectMetaData:Column.Intrinsic.VideoInPoint><rdf:value/></premierePrivateProjectMetaData:Column.Intrinsic.VideoInPoint><premierePrivateProjectMetaData:Column.Intrinsic.VideoOutPoint><rdf:value/></premierePrivateProjectMetaData:Column.Intrinsic.VideoOutPoint>';
-            const audioField = (name: string, value: number) => `<premierePrivateProjectMetaData:${name}><rdf:value> \n ${sampleTimecode(value)} \t </rdf:value><premierePrivateProjectMetaData:frame_rate>10160640000</premierePrivateProjectMetaData:frame_rate></premierePrivateProjectMetaData:${name}>`;
-            xml += audioField("Column.Intrinsic.AudioInPoint", options.soft ? metadataIn : inTicks) + audioField("Column.Intrinsic.AudioOutPoint", (options.soft ? metadataOut : outTicks) - itemSampleTicks);
+            // Live 26.5.2: the private Out column's max is the media end; a soft subclip reports its own length.
+            const mediaEnd = options.soft ? metadataOut - metadataIn : Math.round(duration * TICKS);
+            const audioField = (name: string, value: number, extra = "") => `<premierePrivateProjectMetaData:${name}><rdf:value> \n ${sampleTimecode(value)} \t </rdf:value><premierePrivateProjectMetaData:frame_rate>10160640000</premierePrivateProjectMetaData:frame_rate>${extra}</premierePrivateProjectMetaData:${name}>`;
+            xml += audioField("Column.Intrinsic.AudioInPoint", options.soft ? metadataIn : inTicks) + audioField("Column.Intrinsic.AudioOutPoint", (options.soft ? metadataOut : outTicks) - itemSampleTicks, `<premierePrivateProjectMetaData:max>${mediaEnd}</premierePrivateProjectMetaData:max>`);
           } else xml += xmlField("Column.Intrinsic.AudioInPoint", sampleTimecode(metadataIn)) + xmlField("Column.Intrinsic.AudioOutPoint", sampleTimecode(metadataOut - sampleTicks));
         }
         return `<rdf:RDF>${xml}</rdf:RDF>`;

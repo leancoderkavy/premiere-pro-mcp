@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `replace_clip` refuses a replacement whose media is a frame or more shorter than the original clip. Premiere accepts an Out mark past the end of the media, so a 2-second file could fill a 12-second slot, play 10 seconds of blank frames and still be reported as verified. When Premiere does not report where the media ends, the replacement is reported as `committed_unverified` with a warning.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

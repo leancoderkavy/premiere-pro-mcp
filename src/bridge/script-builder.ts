@@ -483,6 +483,25 @@ function __readItemMarks(item, mediaType) {
   } catch (eMarks) { return null; }
 }
 
+// Where the item's own media ends, in ticks on the same zero-based scale as its
+// In/Out marks, or null when Premiere does not report it. Live 26.5.2: an Out
+// mark past this point is accepted and reads back as written, and the extra
+// span plays blank. The private Out column carries the limit as max (exact for
+// 23.976/29.97 media, start timecodes and a reinterpreted frame rate); a still
+// reports a limit of about 100 hours, and a soft subclip its own length.
+function __itemMediaEndTicks(item, mediaType) {
+  var xml = "";
+  try { xml = String(item.getProjectMetadata() || ""); } catch (metadataEndError) { return null; }
+  if (!xml || xml.length > 1000000) return null;
+  var column = "Column\\\\.Intrinsic\\\\." + (mediaType === 2 ? "Audio" : "Video") + "OutPoint";
+  var block = new RegExp("<(?:[A-Za-z_][\\\\w.-]*:)?" + column + "\\\\b[^>]*>([\\\\s\\\\S]*?)</(?:[A-Za-z_][\\\\w.-]*:)?" + column + "\\\\s*>").exec(xml);
+  // An item without this media type keeps the block with an empty value.
+  if (!block || /<(?:[A-Za-z_][\\w.-]*:)?value\\s*\\/>/.test(block[1])) return null;
+  var limit = /<(?:[A-Za-z_][\\w.-]*:)?max\\b[^>]*>\\s*(\\d+)\\s*</.exec(block[1]);
+  var end = limit ? Number(limit[1]) : NaN;
+  return isFinite(end) && end > 0 ? end : null;
+}
+
 // Check, before any timeline change, that the item accepts this source range
 // (a still or a too-short clip does not), then put its marks back.
 function __itemAcceptsRange(item, inTicks, outTicks, mediaType, tolerance) {
