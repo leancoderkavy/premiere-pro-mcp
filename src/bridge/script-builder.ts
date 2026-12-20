@@ -488,11 +488,16 @@ function __readItemMarks(item, mediaType) {
 // mark past this point is accepted and reads back as written, and the extra
 // span plays blank. The private Out column carries the limit as max (exact for
 // 23.976/29.97 media, start timecodes and a reinterpreted frame rate); a still
-// reports a limit of about 100 hours, and a soft subclip its own length.
+// reports a limit of about 100 hours. A subclip's max is its length, not a
+// position, so a subclip ends at the Out of its stored range instead.
 function __itemMediaEndTicks(item, mediaType) {
   var xml = "";
   try { xml = String(item.getProjectMetadata() || ""); } catch (metadataEndError) { return null; }
   if (!xml || xml.length > 1000000) return null;
+  if (/<(?:[A-Za-z_][\\w.-]*:)?Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(xml)) {
+    var subclipRange = __itemMarksForRestore(item, mediaType);
+    return subclipRange ? Number(subclipRange.outTicks) : null;
+  }
   var column = "Column\\\\.Intrinsic\\\\." + (mediaType === 2 ? "Audio" : "Video") + "OutPoint";
   var block = new RegExp("<(?:[A-Za-z_][\\\\w.-]*:)?" + column + "\\\\b[^>]*>([\\\\s\\\\S]*?)</(?:[A-Za-z_][\\\\w.-]*:)?" + column + "\\\\s*>").exec(xml);
   // An item without this media type keeps the block with an empty value.

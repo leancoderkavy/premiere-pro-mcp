@@ -90,6 +90,7 @@ export function createHost2652() {
         if (options.still) xml += xmlField("Column.Intrinsic.MediaType", "Still Image");
         if (options.soft || audioOnly) {
           const field = (name: string, ticks: number) => `<premierePrivateProjectMetaData:${name}><rdf:value>${timecode(ticks, grid)}</rdf:value><premierePrivateProjectMetaData:frame_rate>${Math.round(grid)}</premierePrivateProjectMetaData:frame_rate></premierePrivateProjectMetaData:${name}>`;
+          if (options.soft) xml += xmlField("Column.Intrinsic.SubclipStart", timecode(metadataIn, TICKS / 25));
           if (!audioOnly) xml += field("Column.Intrinsic.VideoInPoint", metadataIn) + field("Column.Intrinsic.VideoOutPoint", metadataOut - grid);
           const sampleTimecode = (ticks: number) => {
             const samples = Math.floor(ticks / itemSampleTicks), seconds = Math.floor(samples / audioRate);

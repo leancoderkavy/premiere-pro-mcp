@@ -1790,7 +1790,7 @@ export function getTimelineTools(
     replace_clip: {
       description:
         "Replace one timeline clip with a different project item on the same track, keeping the exact timeline start and end. " +
-        "The replacement plays from its own In mark for the original clip's duration; neighbouring clips do not ripple, and a linked partner clip on another track is left in place. " +
+        "The replacement plays from its own In mark (a subclip from its own start) for the original clip's duration; neighbouring clips do not ripple, and a linked partner clip on another track is left in place. " +
         "The replacement must carry only the track's media type (for example a still or video-only item on a video track): Premiere's overwrite would also place an item's other media on another track. Checks the replacement accepts the source range before removing anything. " +
         "Refuses without changing anything when the track is locked or the replacement's media is a frame or more too short, which can leave blank frames. Reads the track back: verified when the new clip covers the same span, committed_unverified when the span holds but the source In point or the media length cannot be confirmed, otherwise failure with Undo guidance.",
       parameters: {
@@ -1838,8 +1838,10 @@ export function getTimelineTools(
           if (typeof track.overwriteClip !== "function" || typeof newItem.setInPoint !== "function" || typeof newItem.setOutPoint !== "function") {
             return __refuse("Replace refused; nothing was changed. This Premiere build does not expose Track.overwriteClip or project item In/Out marks, so the clip span could not be preserved.");
           }
-          var newIn = NaN;
-          try { newIn = parseFloat(newItem.getInPoint(mediaType).ticks); } catch (eNewIn) {}
+          // Live 26.5.2: getInPoint() reads 0 on an untouched soft subclip, which
+          // would play the start of its source file. Use the stored range.
+          var newMarks = __itemMarksForRestore(newItem, mediaType);
+          var newIn = newMarks ? Number(newMarks.inTicks) : NaN;
           if (isNaN(newIn)) return __refuse("Replace refused; nothing was changed. Could not read the In point of " + newItem.name + ".");
           var newOut = newIn + span;
           // Premiere accepts an Out mark past the media's end and plays the rest
