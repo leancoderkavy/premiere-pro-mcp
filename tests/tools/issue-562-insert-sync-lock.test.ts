@@ -108,9 +108,11 @@ function insertOnTrack(
   item: { nodeId: string; getInPoint: () => { ticks: string }; getOutPoint: () => { ticks: string } },
   atTicks: string | number,
   newId: string,
+  /** Split marks: the stream lands offsetSeconds late and the track ripples by rippleSeconds. */
+  placement?: { offsetSeconds: number; durationSeconds: number; rippleSeconds: number },
 ) {
   const at = parseFloat(String(atTicks));
-  const duration = parseFloat(item.getOutPoint().ticks) - parseFloat(item.getInPoint().ticks);
+  const duration = placement ? placement.rippleSeconds * TICKS : parseFloat(item.getOutPoint().ticks) - parseFloat(item.getInPoint().ticks);
   const spawned: ReturnType<typeof makeClip>[] = [];
   for (const clip of track._arr.slice()) {
     const start = parseFloat(clip.start.ticks);
@@ -127,7 +129,12 @@ function insertOnTrack(
     clip.end = String(parseFloat(clip.end.ticks) + duration);
     clip.start = String(parseFloat(clip.start.ticks) + duration);
   }
-  track._arr.push(makeClip(newId, secondsOf(at), secondsOf(at + duration), item.nodeId, secondsOf(parseFloat(item.getInPoint().ticks))));
+  if (placement) {
+    const start = secondsOf(at) + placement.offsetSeconds;
+    track._arr.push(makeClip(newId, start, start + placement.durationSeconds, item.nodeId));
+  } else {
+    track._arr.push(makeClip(newId, secondsOf(at), secondsOf(at + duration), item.nodeId, secondsOf(parseFloat(item.getInPoint().ticks))));
+  }
   track._reindex();
 }
 
@@ -183,15 +190,22 @@ function issue562Host(options: {
   unrelatedNewClip?: boolean;
   /** The requested audio track gets a split remainder, while source audio lands elsewhere. */
   splitTargetAudioRemainder?: boolean;
+  /** Different picture and sound marks, as [In, Out] seconds of each stream. */
+  splitMarks?: { video: [number, number]; audio: [number, number] };
 } = {}) {
   // Premiere's getIn/OutPoint(mediaType): 1 = video, 2 = audio, 4 = any. A missing
   // stream reads back as a zero-length span.
   const missingType = options.mediaKind === "audio_only" ? 1 : options.mediaKind === "video_only" ? 2 : 0;
+  const split = options.splitMarks;
   const source = {
     nodeId: "src",
     name: "src",
-    getInPoint() { return { ticks: ticksOf(options.sourceInPointSeconds ?? 0) }; },
+    getInPoint(mediaType?: number) {
+      if (split) return { ticks: ticksOf(mediaType === 1 ? split.video[0] : mediaType === 2 ? split.audio[0] : Math.min(split.video[0], split.audio[0])) };
+      return { ticks: ticksOf(options.sourceInPointSeconds ?? 0) };
+    },
     getOutPoint(mediaType?: number) {
+      if (split) return { ticks: ticksOf(mediaType === 1 ? split.video[1] : mediaType === 2 ? split.audio[1] : Math.max(split.video[1], split.audio[1])) };
       if (options.unreadableMediaSpans && mediaType !== undefined && mediaType !== 4) throw new Error("unsupported overload");
       const duration = mediaType !== undefined && mediaType === missingType ? 0 : options.sourceDurationSeconds ?? 2;
       return { ticks: ticksOf((options.sourceInPointSeconds ?? 0) + duration) };
@@ -254,6 +268,15 @@ function issue562Host(options: {
         extraAudioTracks = 1;
         insertOnTrack(added, item, time, "ins-a-new");
         if (options.audioElsewhere) insertOnTrack(videoTracks[vTrack as 0 | 1 | 2], item, time, `ins-v-${vTrack}`);
+        return;
+      }
+      if (split) {
+        // Live 26.5.2: the earlier In lands at the insert point, the other stream
+        // later by the difference, and both targets ripple by the whole marked range.
+        const ripple = Math.max(split.video[1], split.audio[1]) - Math.min(split.video[0], split.audio[0]);
+        const at = (stream: [number, number], other: [number, number]) => ({ offsetSeconds: Math.max(0, stream[0] - other[0]), durationSeconds: stream[1] - stream[0], rippleSeconds: ripple });
+        insertOnTrack(videoTracks[vTrack as 0 | 1 | 2], item, time, `ins-v-${vTrack}-${insertionCount}`, at(split.video, split.audio));
+        if (!options.omitAudioInsert) insertOnTrack(audioTracks[aTrack as 0 | 1 | 2], item, time, `ins-a-${aTrack}-${insertionCount}`, at(split.audio, split.video));
         return;
       }
       // Like Premiere, only a track that receives part of the item is rippled.
@@ -431,6 +454,27 @@ describe("issue #562 — insert_from_source honors sync lock", () => {
     expect(rangesOf(seq.videoTracks[0])).toEqual([[0, 4], [4, 6], [6, 8], [8, 10], [10, 14], [14, 20]]);
     expect(rangesOf(seq.videoTracks[1])).toEqual([[8, 12]]);
     expect(rangesOf(seq.videoTracks[2])).toEqual([[2, 6], [8, 38]]);
+  });
+
+  it.each([
+    ["sound later", { video: [5, 7], audio: [6, 7] }, [[8, 10]], [[9, 10]], 2],
+    ["picture later", { video: [5, 7], audio: [4, 7] }, [[9, 11]], [[8, 11]], 3],
+    ["sound out later", { video: [5, 7], audio: [5, 8] }, [[8, 10]], [[8, 11]], 3],
+  ] as const)("verifies an insert with %s at each stream's own offset", (_label, splitMarks, video, audio, ripple) => {
+    const { sandbox, seq, source: item } = issue562Host({ splitMarks: splitMarks as never });
+    const result = runHelper(sandbox, seq, item, 8);
+    expect(result).toMatchObject({ ok: true, data: { verified: true, syncLockHonored: true, durationSeconds: ripple } });
+    expect(rangesOf(seq.videoTracks[0])).toEqual([[0, 4], [4, 8], ...video, [8 + ripple, 12 + ripple], [12 + ripple, 18 + ripple]]);
+    expect(rangesOf(seq.audioTracks[0])).toEqual([[0, 4], [4, 8], ...audio, [8 + ripple, 12 + ripple], [12 + ripple, 18 + ripple]]);
+    expect(rangesOf(seq.videoTracks[1])).toEqual([[6, 8], [8 + ripple, 10 + ripple]]);
+    expect(rangesOf(seq.audioTracks[2])).toEqual([[2, 8], [8 + ripple, 36 + ripple]]);
+  });
+
+  it("does not verify a split-mark insert whose later sound never lands", () => {
+    const { sandbox, seq, source: item } = issue562Host({ splitMarks: { video: [5, 7], audio: [6, 7] }, omitAudioInsert: true });
+    const result = runHelper(sandbox, seq, item, 8);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/did not put the clip's audio/);
   });
 
   it("does not verify a missing assumed stream when media-specific span reads fail", () => {

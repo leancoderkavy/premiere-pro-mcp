@@ -1111,60 +1111,20 @@ export function getAdvancedTools(
           function mediaSpan(mediaType) {
             try { return parseFloat(item.getOutPoint(mediaType).ticks) - parseFloat(item.getInPoint(mediaType).ticks); } catch (spanError) { return null; }
           }
-          // Each stored mark lists the ticks it may move between: the In stops one
-          // frame before the Out, and the Out starts one frame after the In.
-          function storedStreamRange(kind) {
-            function tickField(point, pattern) {
-              var found = pattern.exec(itemMetadata.split("Column.Intrinsic." + kind + point)[1] || "");
-              return found ? Number(found[1]) : NaN;
-            }
-            var step = tickField("InPoint", /\\bframe_rate>\\s*(\\d+)\\s*</);
-            var inTicks = tickField("OutPoint", /\\bmin>\\s*(\\d+)\\s*</) - step;
-            var outTicks = tickField("InPoint", /\\bmax>\\s*(\\d+)\\s*</) + step;
-            return step > 0 && inTicks >= 0 && outTicks > inTicks ? { inTicks: inTicks, outTicks: outTicks } : null;
-          }
           var videoSpan = mediaSpan(1);
           var audioSpan = mediaSpan(2);
           var videoReceives = !(videoSpan !== null && !isNaN(videoSpan) && !(videoSpan > 0));
           var audioReceives = !(audioSpan !== null && !isNaN(audioSpan) && !(audioSpan > 0));
-          // Sound marked later than the picture is placed that much later, and
-          // picture marked later than the sound likewise (live 26.5.2): Premiere
-          // starts the earlier In at the requested time.
-          var audioIn = NaN, audioOut = NaN, videoIn = NaN;
-          if (audioSpan !== null && audioSpan > 0) {
-            try { audioIn = parseFloat(item.getInPoint(2).ticks); } catch (audioInError) {}
-            audioOut = audioIn + audioSpan;
-            videoIn = audioIn;
-            if (videoReceives && videoSpan !== null && !isNaN(videoSpan)) {
-              try { videoIn = parseFloat(item.getInPoint(1).ticks); } catch (videoInError) { videoIn = audioIn; }
-            }
-            // An untouched soft subclip reads its whole source through getIn/OutPoint
-            // (live 26.5.2), so use its stored ranges. If they are unreadable, the
-            // longer source span can only skip a free track.
-            var itemMetadata = "";
-            try { itemMetadata = String(item.getProjectMetadata() || ""); } catch (metadataError) {}
-            if (/Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(itemMetadata)) {
-              var storedAudio = storedStreamRange("Audio");
-              var storedVideo = videoReceives ? storedStreamRange("Video") : storedAudio;
-              if (storedAudio && storedVideo) {
-                audioIn = storedAudio.inTicks;
-                audioOut = storedAudio.outTicks;
-                videoIn = storedVideo.inTicks;
-              }
-            }
-          }
-          var marksReadable = !isNaN(audioIn) && !isNaN(videoIn) && !isNaN(audioOut);
-          var videoOffset = 0;
-          var audioOffset = 0;
-          if (marksReadable && videoReceives && audioReceives) {
-            videoOffset = Math.max(0, videoIn - audioIn);
-            audioOffset = Math.max(0, audioIn - videoIn);
-          }
+          // Each stream lands at its own offset from the requested start when the
+          // picture and sound marks differ (see __itemStreamMarks).
+          var marks = __itemStreamMarks(item, videoReceives, audioReceives);
+          var videoOffset = marks.readable ? marks.videoOffset : 0;
+          var audioOffset = marks.readable ? marks.audioOffset : 0;
           var audioTrackChosen = null;
           if (${autoEmptyAudio ? "true" : "false"}) {
             // Lowest audio track with no clip overlapping the range the sound will
             // take, from the earlier In to the sound's Out.
-            var placementSpan = marksReadable ? audioOut - Math.min(audioIn, videoIn) : (audioSpan !== null && audioSpan > 0 ? NaN : videoSpan);
+            var placementSpan = marks.readable && audioReceives ? audioOffset + marks.audioOut - marks.audioIn : (audioSpan !== null && audioSpan > 0 ? NaN : videoSpan);
             if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
               return __error("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
             }

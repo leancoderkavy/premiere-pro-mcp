@@ -26,18 +26,24 @@ type Placement = { item: Item; startTicks: number; inTicks?: number };
  * Source Monitor as measured on Premiere 25.2.3: opening pushes a clip,
  * closeClip shows the previously opened one, closeAllClips empties it.
  */
-function host(options: { ignoreOpen?: boolean; ignoreClose?: boolean; ignoreOverwrite?: boolean; dropAudio?: boolean; videoTracks?: number; audioTracks?: number; playheadSeconds?: number; replaceExisting?: boolean; unreadablePlacement?: boolean } = {}) {
+function host(options: { ignoreOpen?: boolean; ignoreClose?: boolean; ignoreOverwrite?: boolean; dropAudio?: boolean; videoTracks?: number; audioTracks?: number; playheadSeconds?: number; replaceExisting?: boolean; unreadablePlacement?: boolean; splitMarks?: { videoIn: number; audioIn: number } } = {}) {
   const items: Item[] = [
     { nodeId: "a1", name: "mono-440.wav", type: 1 },
     { nodeId: "v1", name: "CCI DAY 1.mp4", type: 1 },
   ];
+  // Split marks: picture and sound each run 2 s from their own In.
+  const split = options.splitMarks;
+  const mediaIn = (item: Item, mediaType?: number) => {
+    if (!split || item.nodeId !== "v1") return { ticks: "0" };
+    return { ticks: String((mediaType === 2 ? split.audioIn : split.videoIn) * TICKS) };
+  };
   const mediaOut = (item: Item, mediaType?: number) => {
     if (item.nodeId === "a1") return { ticks: mediaType === 1 ? "0" : String(2 * TICKS) };
-    return { ticks: String(2 * TICKS) };
+    return { ticks: String(Number(mediaIn(item, mediaType).ticks) + 2 * TICKS) };
   };
   for (const item of items) {
     Object.assign(item, {
-      getInPoint: () => ({ ticks: "0" }),
+      getInPoint: (mediaType?: number) => mediaIn(item, mediaType),
       getOutPoint: (mediaType?: number) => mediaOut(item, mediaType),
     });
   }
@@ -72,8 +78,11 @@ function host(options: { ignoreOpen?: boolean; ignoreClose?: boolean; ignoreOver
     getPlayerPosition: () => ({ ticks: String(playerTicks) }),
     overwriteClip: (item: Item, ticks: string, v: number, a: number) => {
       if (options.ignoreOverwrite) return;
-      video[v].place(item, Number(ticks));
-      if (!options.dropAudio) audio[a].place(item, Number(ticks));
+      // Premiere starts the stream with the earlier In at the playhead (live 26.5.2).
+      const videoOffset = split ? Math.max(0, split.videoIn - split.audioIn) * TICKS : 0;
+      const audioOffset = split ? Math.max(0, split.audioIn - split.videoIn) * TICKS : 0;
+      video[v].place(item, Number(ticks) + videoOffset);
+      if (!options.dropAudio) audio[a].place(item, Number(ticks) + audioOffset);
     },
   };
   function Time(this: { ticks: string }) { this.ticks = "0"; }
@@ -186,6 +195,23 @@ describe("overwrite_from_source verifies the placement", () => {
       data: { verified: true, item: "CCI DAY 1.mp4", atSeconds: 5, placedOnVideoTrack: true, placedOnAudioTrack: true },
     });
     expect(state.video[0].placements).toHaveLength(1);
+  });
+
+  it.each([
+    ["sound", { videoIn: 5, audioIn: 7 }, { video: 5, audio: 7 }],
+    ["picture", { videoIn: 7, audioIn: 3 }, { video: 9, audio: 5 }],
+  ])("verifies split marks with the %s marked later at its own offset", async (_later, splitMarks, starts) => {
+    const state = host({ splitMarks });
+    await tools.open_in_source.handler({ item_id: "v1" });
+    await expect(tools.overwrite_from_source.handler({})).resolves.toMatchObject({ success: true, data: { verified: true, placedOnVideoTrack: true, placedOnAudioTrack: true } });
+    expect(state.video[0].placements[0].startTicks).toBe(starts.video * TICKS);
+    expect(state.audio[0].placements[0].startTicks).toBe(starts.audio * TICKS);
+  });
+
+  it("does not verify split marks when the later sound never lands", async () => {
+    host({ splitMarks: { videoIn: 5, audioIn: 7 }, dropAudio: true });
+    await tools.open_in_source.handler({ item_id: "v1" });
+    await expect(tools.overwrite_from_source.handler({})).resolves.toMatchObject({ success: false, error: expect.stringContaining("did not place the clip's audio"), data: { missingStreams: ["audio"] } });
   });
 
   it("fails when Premiere places nothing", async () => {
