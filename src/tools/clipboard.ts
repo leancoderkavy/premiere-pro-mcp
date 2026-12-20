@@ -719,6 +719,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
             return typeof left === typeof right && left === right;
           }
           var copied = 0;
+          var written = 0;
           var skipped = [];
           var failures = [];
           // Lumetri and other effects repeat display names across sections (two
@@ -775,6 +776,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
                   copied++;
                   continue;
                 }
+                written++;
                 tgtProp.setColorValue(srcColor[0], srcColor[1], srcColor[2], srcColor[3], true);
                 var colorReadback = __readColorValue(tgtProp);
                 if (!colorReadback || colorReadback.join(",") !== srcColor.join(",")) {
@@ -798,6 +800,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
                 copied++;
                 continue;
               }
+              written++;
               tgtProp.setValue(val, true);
               var readback = tgtProp.getValue(0, 0);
               if (!valuesMatch(readback, val)) {
@@ -811,13 +814,17 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
           }
 
           if (skipped.length || failures.length) {
-            return __error(
+            var copyMessage =
               "Effect-value copy was not fully verified. Copied " + copied + " property value(s); " +
               "skipped: " + skipped.length + "; failures: " + failures.length + ". " +
               (skipped.length ? "Skipped: " + (function () { var names = []; for (var si = 0; si < skipped.length && si < 5; si++) names.push(skipped[si].property + " (" + skipped[si].reason + ")"); return names.join("; "); })() + ". " : "") +
               (failures.length ? "Failures: " + failures.slice(0, 5).join("; ") + ". " : "") +
-              "Blend Mode is intentionally refused on legacy CEP because Premiere can write an unrelated enum value. Inspect Effect Controls before retrying."
-            );
+              "Blend Mode is intentionally refused on legacy CEP because Premiere can write an unrelated enum value. Inspect Effect Controls before retrying.";
+            if (failures.length) return __error(copyMessage);
+            // Every write read back as its source value and the skipped
+            // properties were never written, so the outcome is known.
+            if (!written) return __refuse(copyMessage);
+            return __error(copyMessage, { outcome: "committed", mutationOutcome: "changed", timelineChanged: true, copiedProperties: copied, writtenProperties: written, skipped: skipped });
           }
           return __result({ copiedProperties: copied, verified: true, effect: "${escapeForExtendScript(args.effect_name)}" });
         `);
