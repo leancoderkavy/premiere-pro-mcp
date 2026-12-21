@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { runInNewContext } from "node:vm";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
 import { BridgeOptions } from "../../src/bridge/file-bridge.js";
 
@@ -308,6 +309,16 @@ describe("set_scale_to_frame_size target resolution (#614)", () => {
     const result = run(await scriptFor(media.set_scale_to_frame_size, { item_id: source.nodeId }), app);
     expect(calls).toEqual([source.nodeId]);
     expect(result.data).toMatchObject({ target: "projectItem", status: "committed_unverified" });
+  });
+
+  it("refuses an unknown item with not_applied when the call is tracked as an edit", async () => {
+    const { root } = project();
+    const source = root.kids.find((k) => k.name === "Selects")!;
+    const { app, calls } = timelineApp(root, source);
+    const script = await runWithUndoTracking(true, () => scriptFor(media.set_scale_to_frame_size, { item_id: "missing" }));
+    const result = run(script, app);
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("Item not found"), data: { mutationOutcome: "not_applied" } });
+    expect(calls).toEqual([]);
   });
 
   it("returns a clear error when nothing matches, and escapes the identifier", async () => {

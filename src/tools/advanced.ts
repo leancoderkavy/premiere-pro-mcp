@@ -522,12 +522,12 @@ export function getAdvancedTools(
           if (!qeSeq) return __refuse("No active sequence (QE)");
 
           var result = __findClip("${nodeId}");
-          if (!result) return __error("Clip not found: ${nodeId}");
+          if (!result) return __refuse("Clip not found: ${nodeId}");
 
           var seq = app.project.activeSequence;
           var targetTracks = result.trackType === "video" ? seq.videoTracks : seq.audioTracks;
           if (${args.target_track_index} >= targetTracks.numTracks) {
-            return __error("Target track index ${args.target_track_index} is out of range: the sequence has " + targetTracks.numTracks + " " + result.trackType + " track(s).");
+            return __refuse("Target track index ${args.target_track_index} is out of range: the sequence has " + targetTracks.numTracks + " " + result.trackType + " track(s).");
           }
           if (result.trackIndex === ${args.target_track_index}) {
             return __result({ moved: false, verified: true, alreadyOnTrack: true, clipName: result.clip.name, trackIndex: result.trackIndex });
@@ -538,10 +538,10 @@ export function getAdvancedTools(
           var originTrack = targetTracks[result.trackIndex];
           var destTrack = targetTracks[${args.target_track_index}];
           if (__isTrackLocked(originTrack)) {
-            return __error("Move refused; nothing was changed. Origin " + result.trackType + " track " + result.trackIndex + " is locked.");
+            return __refuse("Move refused; nothing was changed. Origin " + result.trackType + " track " + result.trackIndex + " is locked.");
           }
           if (__isTrackLocked(destTrack)) {
-            return __error("Move refused; nothing was changed. Destination " + result.trackType + " track ${args.target_track_index} is locked.");
+            return __refuse("Move refused; nothing was changed. Destination " + result.trackType + " track ${args.target_track_index} is locked.");
           }
           var moveStart = parseFloat(result.clip.start.ticks);
           var moveEnd = parseFloat(result.clip.end.ticks);
@@ -550,7 +550,7 @@ export function getAdvancedTools(
             var occupantStart = parseFloat(occupant.start.ticks);
             var occupantEnd = parseFloat(occupant.end.ticks);
             if (occupantStart < moveEnd - __TICK_MATCH_TOL && occupantEnd > moveStart + __TICK_MATCH_TOL) {
-              return __error("Move refused; nothing was changed. The destination range " + __ticksToSeconds(moveStart) + "s-" + __ticksToSeconds(moveEnd) + "s on " + result.trackType + " track ${args.target_track_index} is already occupied by " + occupant.name + ", and moving there would overwrite it.");
+              return __refuse("Move refused; nothing was changed. The destination range " + __ticksToSeconds(moveStart) + "s-" + __ticksToSeconds(moveEnd) + "s on " + result.trackType + " track ${args.target_track_index} is already occupied by " + occupant.name + ", and moving there would overwrite it.");
             }
           }
           var movedName = result.clip.name;

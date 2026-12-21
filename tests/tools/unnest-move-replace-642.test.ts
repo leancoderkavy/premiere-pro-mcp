@@ -384,6 +384,21 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     expect(context.video[0].items).toEqual([context.clip]);
   });
 
+  it.each([
+    ["an unknown clip", "missing", (context: ReturnType<typeof fixture>) => { void context; }, "Clip not found"],
+    ["a locked origin track", "clip-c", (context: ReturnType<typeof fixture>) => { context.video[0].locked = true; }, "Origin"],
+    ["a locked destination track", "clip-c", (context: ReturnType<typeof fixture>) => { context.video[1].locked = true; }, "Destination"],
+    ["an occupied destination", "clip-c", (context: ReturnType<typeof fixture>) => { context.video[1].add(new FakeClip("d", "D", new FakeItem("item-d", "D", 10), t(3), t(5), 0, t(2))); }, "already occupied"],
+  ])("reports not_applied for %s", async (_label, nodeId, arrange, message) => {
+    const context = fixture(() => { throw new Error("moveToTrack must not run"); });
+    arrange(context);
+    const script = await runWithUndoTracking(true, () => scriptFor(advanced.move_clip_to_track.handler, { node_id: nodeId, target_track_index: 1 }));
+    const result = execute(script, context);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain(message);
+    expect(result.data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false });
+  });
+
   it("rejects a non-integer target track before contacting Premiere", async () => {
     const result = await advanced.move_clip_to_track.handler({ node_id: "clip-c", target_track_index: 1.5 });
     expect(result).toMatchObject({ success: false, error: expect.stringContaining("non-negative integer") });

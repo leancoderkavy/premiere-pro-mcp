@@ -736,13 +736,13 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
             trackItem = found.clip;
             trackInfo = { trackType: found.trackType, trackIndex: found.trackIndex, clipIndex: found.clipIndex };
             try { item = trackItem.projectItem; } catch (e) { item = null; }
-            if (!item) return __error("Timeline clip " + requestedId + " has no source project item");
+            if (!item) return __refuse("Timeline clip " + requestedId + " has no source project item");
           } else {
             item = __findProjectItem(requestedId);
           }
-          if (!item) return __error("Item not found: no timeline clip in the active sequence or project item matches " + requestedId);
+          if (!item) return __refuse("Item not found: no timeline clip in the active sequence or project item matches " + requestedId);
           var scaleBefore = trackItem ? __motionScale(trackItem) : null;
-          if (scaleBefore && scaleBefore.ambiguousPropertyIndices) return __error("Motion Scale is ambiguous at property indices [" + scaleBefore.ambiguousPropertyIndices.join(", ") + "]; nothing was changed.");
+          if (scaleBefore && scaleBefore.ambiguousPropertyIndices) return __refuse("Motion Scale is ambiguous at property indices [" + scaleBefore.ambiguousPropertyIndices.join(", ") + "]; nothing was changed.");
           var beforeValue = scaleBefore ? scaleBefore.value : null;
           item.setScaleToFrameSize();
           var scaleAfter = trackItem ? __motionScale(trackItem) : null;
