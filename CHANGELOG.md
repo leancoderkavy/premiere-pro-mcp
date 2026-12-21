@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `move_clip` moves both clips of a linked A/V pair again on Premiere 26.5. After the first clip was written, the tool re-read the link group, but Premiere reports no linked items while a group is out of step, so the move stopped with "Linked membership is inconsistent". The rollback hit the same check, so the picture stayed moved, the sound stayed behind, and the session was locked. Link membership is now checked before the move and after every member is written; reads in between, and during rollback, find members by node ID. If the host does not report the same group after the move, the result is `committed_unverified` with a warning.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

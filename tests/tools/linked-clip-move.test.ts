@@ -72,6 +72,46 @@ describe("move_clip linked readback", () => {
     });
   });
 
+  // Premiere 26.5.2 reports no linked items for any member while a linked
+  // group is out of step, and the whole group again once it is realigned.
+  function hideLinksWhileOutOfStep(h: ReturnType<typeof host>) {
+    const offset = () => Number(h.video.start.ticks) - Number(h.audio.start.ticks);
+    const initial = offset();
+    const read = () => (offset() === initial ? collection([h.video, h.audio]) : collection([]));
+    h.video.getLinkedItems = read;
+    h.audio.getLinkedItems = read;
+  }
+
+  it("moves both members when Premiere hides the links between the two writes", async () => {
+    const h = host();
+    hideLinksWhileOutOfStep(h);
+    const result = await move();
+    expect(range(h.video)).toEqual([String(8 * T), String(10 * T), String(T), String(3 * T)]);
+    expect(range(h.audio)).toEqual([String(8 * T - 123), String(10 * T - 456), String(T), String(3 * T)]);
+    expect(result).toMatchObject({ success: true, data: { verified: true, outcome: "verified" } });
+  });
+
+  it("rolls the first member back when the second write fails while links are hidden", async () => {
+    const h = host();
+    hideLinksWhileOutOfStep(h);
+    const before = [range(h.video), range(h.audio)];
+    h.audio.onWrite = (field, tick) => { if (field === "start" && tick > 4 * T) throw new Error("start rejected"); return tick; };
+    const result = await move();
+    expect([range(h.video), range(h.audio)]).toEqual(before);
+    expect(result).toMatchObject({ success: false, data: { rollbackVerified: true } });
+  });
+
+  it("does not verify a move whose group is not reported again afterwards", async () => {
+    const h = host();
+    const read = () => (Number(h.video.start.ticks) === 8 * T ? collection([]) : collection([h.video, h.audio]));
+    h.video.getLinkedItems = read;
+    h.audio.getLinkedItems = read;
+    const result = await move();
+    expect(range(h.video)[0]).toBe(String(8 * T));
+    expect(range(h.audio)[0]).toBe(String(8 * T - 123));
+    expect(result).toMatchObject({ success: true, data: { verified: false, outcome: "committed_unverified", warning: expect.stringContaining("linked group") } });
+  });
+
   it("preserves the audio anchor's fractional frame offset when moving from audio", async () => {
     const { video, audio } = host();
     expect(await move({ node_id: "a" })).toMatchObject({ success: true });

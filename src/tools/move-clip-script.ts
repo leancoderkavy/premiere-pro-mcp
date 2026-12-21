@@ -48,8 +48,11 @@ export function moveClipScript(args: MoveClipArgs): string {
     }
     // Resolve live node identities globally, including duplicates on other
     // tracks. Link collections may contain host wrappers rather than the
-    // live writable items. Every member must describe the same group.
-    function resolveGroup() {
+    // live writable items. Every member must describe the same group when
+    // checkLinks is set. Premiere 26.5 reports no linked items for any member
+    // while a group is out of step, so reads between the writes of one move
+    // (and during rollback) locate members by node ID only.
+    function resolveGroup(checkLinks) {
       if (!app.project || !app.project.activeSequence || String(app.project.documentID) !== projectId || String(app.project.activeSequence.sequenceID) !== sequenceId) throw new Error("The active project or sequence changed");
       var found = {}, types = ["video", "audio"];
       for (var ti = 0; ti < types.length; ti++) {
@@ -69,6 +72,7 @@ export function moveClipScript(args: MoveClipArgs): string {
       for (var i = 0; i < ids.length; i++) {
         var member = found["$" + ids[i]];
         if (!member) throw new Error("A linked clip could not be located");
+        if (!checkLinks) { group.push(member); continue; }
         var peers = __linkedClipIds(member.clip);
         if (peers.length !== ids.length - 1) throw new Error("Linked membership is inconsistent");
         for (var p = 0; p < peers.length; p++) {
@@ -109,7 +113,7 @@ export function moveClipScript(args: MoveClipArgs): string {
       if (rollback) {
         for (var i = written.length - 1; i >= 0; i--) {
           try {
-            var index = written[i], member = members[index], before = member.before, current = resolveGroup()[index];
+            var index = written[i], member = members[index], before = member.before, current = resolveGroup(false)[index];
             if (matches(current, before, before) || !sameSource(current, before) || current.index !== before.index) continue;
             // Limit compensation to a range our writes could have produced.
             // Leave host-moved partners and unexpected ranges for inspection.
@@ -126,7 +130,7 @@ export function moveClipScript(args: MoveClipArgs): string {
       }
       var changed = false, unreadable = false, observed = [];
       try {
-        var states = resolveGroup();
+        var states = resolveGroup(false);
         for (var j = 0; j < members.length; j++) {
           var item = members[j], state = states[j];
           observed.push(evidence(state, item));
@@ -150,7 +154,7 @@ export function moveClipScript(args: MoveClipArgs): string {
       if (changesTrack && ids.length > 1) return __refuse("Linked clip track changes are unsupported; move the group in Premiere.");
       for (var i = 0; i < ids.length; i++) memberIds["$" + ids[i]] = true;
       if (ids.length > 1) scope += includeLinked ? " for every linked group member" : " for the target and stationary linked partners";
-      var initial = resolveGroup();
+      var initial = resolveGroup(true);
       primary = initial[0];
       clipName = primary.clip.name;
       var trackCount = countOf(primary.type === "video" ? seq.videoTracks : seq.audioTracks, "numTracks");
@@ -216,13 +220,13 @@ export function moveClipScript(args: MoveClipArgs): string {
         var audioDelta = primary.type === "audio" ? trackDelta : 0;
         attempted = true;
         qeClip.moveToTrack(videoDelta, audioDelta, "0", false);
-        var afterTrack = resolveGroup()[0];
+        var afterTrack = resolveGroup(false)[0];
         if (!sameSource(afterTrack, primary) || afterTrack.index !== destinationTrack) throw new Error("Premiere did not produce a verified track move.");
         // Some QE hosts change the end during a track move. Restore the
         // original span on the new track before applying the requested delta.
         if (afterTrack.start !== primary.start || afterTrack.end !== primary.end) {
           __writeClipSpan(afterTrack.clip, primary.start, primary.end);
-          afterTrack = resolveGroup()[0];
+          afterTrack = resolveGroup(false)[0];
         }
         if (!matches(afterTrack, primary, scopes[scopes.length - 1])) throw new Error("Premiere did not preserve the clip range during the track move.");
       }
@@ -236,7 +240,7 @@ export function moveClipScript(args: MoveClipArgs): string {
         var a = members[left], b = members[right];
         return a.trackOrder - b.trackOrder || (delta > 0 ? b.before.start - a.before.start : a.before.start - b.before.start) || left - right;
       });
-      var live = resolveGroup();
+      var live = resolveGroup(false);
       for (var w = 0; w < writeOrder.length; w++) {
         var movingIndex = writeOrder[w], moving = members[movingIndex], current = live[movingIndex];
         if (matches(current, moving.before, moving.dest)) continue;
@@ -245,7 +249,7 @@ export function moveClipScript(args: MoveClipArgs): string {
         written.push(movingIndex);
         attempted = true;
         __writeClipSpan(current.clip, moving.dest.start, moving.dest.end);
-        live = resolveGroup();
+        live = resolveGroup(false);
         if (!matches(live[movingIndex], moving.before, moving.dest)) throw new Error("Premiere did not move clip " + moving.id + " to the requested range with its source range intact.");
       }
 
@@ -260,14 +264,19 @@ export function moveClipScript(args: MoveClipArgs): string {
         }
         targets.push(evidence(after, member));
       }
-      var verified = !changedPartners.length;
+      // Once every member is back in step the host reports the group again.
+      var linkReadback = true;
+      if (ids.length > 1) { try { resolveGroup(true); } catch (linkReadError) { linkReadback = false; } }
+      var verified = !changedPartners.length && linkReadback;
       var payload = { transitionsAffected: [], moved: changesTrack || delta !== 0, verified: verified, outcome: verified ? "verified" : "committed_unverified",
         timelineChanged: changesTrack || delta !== 0 || !verified, clipName: clipName, newStart: __ticksToSeconds(finalGroup[0].start),
         newEnd: __ticksToSeconds(finalGroup[0].end), durationSeconds: __ticksToSeconds(finalGroup[0].end - finalGroup[0].start),
         trackIndex: finalGroup[0].index, affectedTargets: targets, verificationScope: scope };
-      if (!verified) {
+      if (changedPartners.length) {
         payload.changedPartnerIds = changedPartners;
         payload.warning = "Premiere changed a linked partner despite include_linked:false. Inspect the affected clips.";
+      } else if (!linkReadback) {
+        payload.warning = "Every clip reached its requested range, but Premiere did not report the same linked group afterwards. Inspect the links.";
       }
       var snap = __frameSnapReceipt(requestedTicks, newStartTicks, frameTicks, "requestedStartSeconds", "appliedStartSeconds");
       if (snap.requestedStartSeconds !== undefined) {
