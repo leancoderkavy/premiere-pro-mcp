@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
 import type { BridgeOptions } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 
 vi.mock("../../src/bridge/file-bridge.js", () => ({
   sendCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
@@ -132,5 +133,37 @@ describe("add_markers_batch reads every created marker back", () => {
     batchHost({ failAt: 1 });
     await expect(run(editor.add_markers_batch, { markers: [{ time_seconds: 3 }, { time_seconds: 4 }] }))
       .resolves.toMatchObject({ success: false, data: { createdCount: 1, timelineChanged: true, outcome: "committed_unverified" } });
+  });
+});
+
+describe("marker lookups that find nothing refuse before any change", () => {
+  it.each([
+    ["delete_marker", {}],
+    ["delete_marker", { node_id: "c1" }],
+    ["update_marker", { name: "renamed" }],
+  ] as const)("%s %j at a time without a marker reports not_applied", async (name, extra) => {
+    const sequenceMarkers = host();
+    const tool = (markers as Record<string, Tool>)[name];
+    const result = await runWithUndoTracking(true, () => run(tool, { time_seconds: 9, ...extra })) as Result & { data?: { mutationOutcome?: string } };
+    expect(result.success).toBe(false);
+    expect(result.data?.mutationOutcome).toBe("not_applied");
+    expect(sequenceMarkers.deleteMarker).not.toHaveBeenCalled();
+  });
+});
+
+describe("add_marker preflight refusals", () => {
+  it("refuses an unknown clip with not_applied", async () => {
+    const sequenceMarkers = host();
+    const result = await runWithUndoTracking(true, () => run(markers.add_marker as Tool, { time_seconds: 1, node_id: "missing" })) as Result & { data?: { mutationOutcome?: string } };
+    expect(result).toMatchObject({ success: false, error: "Clip not found" });
+    expect(result.data?.mutationOutcome).toBe("not_applied");
+    expect(sequenceMarkers.createMarker).not.toHaveBeenCalled();
+  });
+
+  it("refuses a timeline clip without a marker collection with not_applied", async () => {
+    host();
+    const result = await runWithUndoTracking(true, () => run(markers.add_marker as Tool, { time_seconds: 1, node_id: "c1" })) as Result & { data?: { mutationOutcome?: string } };
+    expect(result.success).toBe(false);
+    expect(result.data?.mutationOutcome).toBe("not_applied");
   });
 });

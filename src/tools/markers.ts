@@ -120,7 +120,7 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
         const wanted = markerWanted(args, args.duration_seconds ? args.time_seconds + args.duration_seconds : undefined);
         const markerTarget = args.node_id
           ? `var clipResult = __findClip("${escapeForExtendScript(args.node_id)}");
-             if (!clipResult) return __error("Clip not found");
+             if (!clipResult) return __refuse("Clip not found");
              var markers = clipResult.clip.markers;
              if (!markers || typeof markers.createMarker !== "function") {
                var sourceIn = NaN, sourceSpeed = null, sourceReverse = null;
@@ -129,11 +129,11 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
                  sourceSpeed = clipResult.clip.getSpeed();
                  sourceReverse = clipResult.clip.isSpeedReversed();
                } catch (eIn) {}
-               if (!isFinite(sourceIn) || (sourceSpeed !== 1 && sourceSpeed !== 100) || (sourceReverse !== false && sourceReverse !== 0)) return __error("Timeline clips have no marker collection on this Premiere host. Nothing was changed. Use add_marker_to_project_item after inspecting the source clock; this clip's timing or speed cannot establish a simple clip-to-source time conversion.");
-               return __error("Timeline clips have no marker collection on this Premiere host; clip markers belong to the source project item and appear on every use of that media. Nothing was changed. Use add_marker_to_project_item with the source time instead: this clip's in-point is " + sourceIn + "s, so clip time t is source time t + " + sourceIn + "s.");
+               if (!isFinite(sourceIn) || (sourceSpeed !== 1 && sourceSpeed !== 100) || (sourceReverse !== false && sourceReverse !== 0)) return __refuse("Timeline clips have no marker collection on this Premiere host. Nothing was changed. Use add_marker_to_project_item after inspecting the source clock; this clip's timing or speed cannot establish a simple clip-to-source time conversion.");
+               return __refuse("Timeline clips have no marker collection on this Premiere host; clip markers belong to the source project item and appear on every use of that media. Nothing was changed. Use add_marker_to_project_item with the source time instead: this clip's in-point is " + sourceIn + "s, so clip time t is source time t + " + sourceIn + "s.");
              }`
           : `var seq = app.project.activeSequence;
-             if (!seq) return __error("No active sequence");
+             if (!seq) return __refuse("No active sequence");
              var markers = seq.markers;`;
 
         const script = buildToolScript(`
@@ -144,12 +144,12 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
           var requestedMarkerEndTicks = NaN;
           var appliedMarkerEndTicks = NaN;
           var markerFrameTicks = ${args.node_id ? "TICKS_PER_SECOND / 24" : "markerSeq ? __sequenceFrameTicks(markerSeq) : NaN"};
-          if (!isFinite(markerFrameTicks)) return __error("The active sequence frame grid could not be read; no marker was created.");
+          if (!isFinite(markerFrameTicks)) return __refuse("The active sequence frame grid could not be read; no marker was created.");
           var appliedMarkerTicks = ${args.node_id ? "requestedMarkerTicks" : "__snapSequenceTicks(markerSeq, requestedMarkerTicks)"};
           var appliedMarkerSeconds = __ticksToSeconds(appliedMarkerTicks);
           var requestedEndTicks = __secondsToTicks(${args.time_seconds + (args.duration_seconds ?? 0)});
           var exactEndTicks = ${args.node_id ? "requestedEndTicks" : "__snapSequenceTicks(markerSeq, requestedEndTicks)"};
-          if (!isFinite(appliedMarkerTicks) || !isFinite(exactEndTicks)) return __error("Marker time exceeds the finite tick range; no marker was created.");
+          if (!isFinite(appliedMarkerTicks) || !isFinite(exactEndTicks)) return __refuse("Marker time exceeds the finite tick range; no marker was created.");
           // Creation takes seconds; exact Time ticks are corrected and read back below.
           var markerUndoBefore = __readUndoIndex();
           var markerBarrier = __rememberMarkerUndoBarrier(markerUndoBefore);
@@ -219,7 +219,7 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
         if (invalid) return { success: false, error: invalid };
         const markerTarget = args.node_id
           ? `var clipResult = __findClip("${escapeForExtendScript(args.node_id)}");
-             if (!clipResult) return __error("Clip not found");
+             if (!clipResult) return __refuse("Clip not found");
              var markers = clipResult.clip.markers;
              if (!markers || typeof markers.getFirstMarker !== "function") {
                var sourceIn = NaN, sourceSpeed = null, sourceReverse = null;
@@ -228,11 +228,11 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
                  sourceSpeed = clipResult.clip.getSpeed();
                  sourceReverse = clipResult.clip.isSpeedReversed();
                } catch (eIn) {}
-               if (!isFinite(sourceIn) || (sourceSpeed !== 1 && sourceSpeed !== 100) || (sourceReverse !== false && sourceReverse !== 0)) return __error("Timeline clips have no marker collection on this Premiere host. Nothing was changed. Use add_marker_to_project_item after inspecting the source clock; this clip's timing or speed cannot establish a simple clip-to-source time conversion.");
-               return __error("Timeline clips have no marker collection on this Premiere host; clip markers belong to the source project item and appear on every use of that media. Nothing was changed. Use add_marker_to_project_item with the source time instead: this clip's in-point is " + sourceIn + "s, so clip time t is source time t + " + sourceIn + "s.");
+               if (!isFinite(sourceIn) || (sourceSpeed !== 1 && sourceSpeed !== 100) || (sourceReverse !== false && sourceReverse !== 0)) return __refuse("Timeline clips have no marker collection on this Premiere host. Nothing was changed. Use add_marker_to_project_item after inspecting the source clock; this clip's timing or speed cannot establish a simple clip-to-source time conversion.");
+               return __refuse("Timeline clips have no marker collection on this Premiere host; clip markers belong to the source project item and appear on every use of that media. Nothing was changed. Use add_marker_to_project_item with the source time instead: this clip's in-point is " + sourceIn + "s, so clip time t is source time t + " + sourceIn + "s.");
              }`
           : `var seq = app.project.activeSequence;
-             if (!seq) return __error("No active sequence");
+             if (!seq) return __refuse("No active sequence");
              var markers = seq.markers;`;
 
         const script = buildToolScript(`
@@ -255,7 +255,7 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
           for (var i = 0; i < before.length; i++) {
             if (Math.abs(before[i].ticks - targetTicks) < TICKS_PER_SECOND * 0.01) { target = i; break; }
           }
-          if (target < 0) return __error("No marker found at " + ${args.time_seconds} + "s");
+          if (target < 0) return __refuse("No marker found at " + ${args.time_seconds} + "s. Nothing was changed.");
           var markerBarrier = __rememberMarkerUndoBarrier(markerUndoBefore);
           if (!markerBarrier.ok) return __error(markerBarrier.error);
           markers.deleteMarker(before[target].marker);
@@ -334,7 +334,7 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
             marker = seq.markers.getNextMarker(marker);
           }
           
-          if (!found) return __error("No marker found at " + ${args.time_seconds} + "s");
+          if (!found) return __refuse("No marker found at " + ${args.time_seconds} + "s. Nothing was changed.");
           ${MARKER_READBACK}
           var problems = __markerMismatches(marker, ${wanted});
           if (problems.length) {
