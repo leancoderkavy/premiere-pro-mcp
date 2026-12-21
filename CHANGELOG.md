@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `roll_edit`, `slide_edit`, `slip_edit`, `trim_clip` and `set_clip_duration` no longer set the recovery lock when their check fails before any change, for example a gap at the roll or slide cut, an invalid slip window, or a linked partner that cannot follow. These now refuse with `not_applied`.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

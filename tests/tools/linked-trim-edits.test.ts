@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import type { BridgeOptions } from "../../src/bridge/file-bridge.js";
 
 vi.mock("../../src/tools/media-evidence.js", () => ({ probeMediaDurationTicks: vi.fn().mockResolvedValue(3600 * 254016000000) }));
@@ -379,6 +380,18 @@ describe("linked edits check every partner before changing anything", () => {
     const before = [snap(h.video), snap(h.audio)];
     const result = await call() as Result;
     expect(result).toMatchObject({ success: false, error: expect.stringContaining("Nothing was changed") });
+    expect([snap(h.video), snap(h.audio)]).toEqual(before);
+  });
+
+  it.each([
+    ["the selected clip's own check fails (gap at the roll cut)", (h: ReturnType<typeof host>) => { h.video[2].start = 31 * TICKS; h.video[2].inPoint = 31 * TICKS; }],
+    ["a linked partner's check fails (gap at its cut)", (h: ReturnType<typeof host>) => { h.audio[2].start = 31 * TICKS; h.audio[2].inPoint = 31 * TICKS; }],
+  ])("roll_edit reports not_applied when %s", async (_name, setup) => {
+    const h = host();
+    setup(h);
+    const before = [snap(h.video), snap(h.audio)];
+    const result = await runWithUndoTracking(true, () => tools.roll_edit.handler({ node_id: "v1", offset_seconds: 0.5 })) as Result;
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false } });
     expect([snap(h.video), snap(h.audio)]).toEqual(before);
   });
 
