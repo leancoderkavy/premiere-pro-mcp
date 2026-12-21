@@ -17,7 +17,7 @@ const tools = getAudioTransitionTools(options);
 const TICKS = 254016000000;
 const frameTicks = TICKS / 25;
 
-function mockHost(settings: { existing?: boolean; transitionExists?: boolean; throwAfterWrite?: boolean; audioOnly?: boolean; legacyCatalog?: boolean; ignoreWrite?: boolean; stableUndo?: boolean; unreadableUndo?: 'throws' | 'null'; mutateExisting?: boolean; distantExisting?: boolean } = {}) {
+function mockHost(settings: { existing?: boolean; transitionExists?: boolean; throwAfterWrite?: boolean; audioOnly?: boolean; legacyCatalog?: boolean; ignoreWrite?: boolean; stableUndo?: boolean; unreadableUndo?: 'throws' | 'null'; mutateExisting?: boolean; distantExisting?: boolean; qeThrowsPastEnd?: boolean } = {}) {
   const state = { writes: 0, names: [] as string[], starts: [] as boolean[], timecodes: [] as string[], undoIndex: 4 };
   const transition = { name: "Constant Power" };
   const transitions: Array<{ start: { ticks: string }; end: { ticks: string }; nodeId: string }> = [];
@@ -66,7 +66,7 @@ function mockHost(settings: { existing?: boolean; transitionExists?: boolean; th
           if (settings.unreadableUndo === "null") return null;
           return state.undoIndex;
         },
-        getActiveSequence: () => ({ getAudioTrackAt: (index: number) => (index === 0 ? qeTrack : null) }),
+        getActiveSequence: () => ({ getAudioTrackAt: (index: number) => { if (index !== 0 && settings.qeThrowsPastEnd) throw new Error("Unknown error exception"); return index === 0 ? qeTrack : null; } }),
         getAudioTransitionByName: (name: string) => settings.transitionExists === false ? null : (name === "Constant Power" ? transition : null),
         getAudioTransitionList: () => settings.legacyCatalog ? ({ numItems: 1, 0: transition }) : ["Constant Power"],
       },
@@ -114,6 +114,13 @@ describe("native QE audio transitions", () => {
     expect(result).toMatchObject({ success: false });
     expect(state.writes).toBe(0);
     expect(JSON.stringify(result)).toMatch(/adjacent audio clips/);
+  });
+
+  it("refuses a track index past the last audio track before QE can throw", async () => {
+    const state = mockHost({ qeThrowsPastEnd: true });
+    const result = await runWithUndoTracking(true, () => tools.add_audio_transition.handler({ track_index: 5, cut_point_seconds: 2 }));
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("Audio track not found"), data: { mutationOutcome: "not_applied" } });
+    expect(state.writes).toBe(0);
   });
 
   it("refuses a duplicate transition before attempting QE mutation", async () => {

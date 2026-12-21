@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `add_audio_transition` with a `track_index` past the last audio track now refuses with `not_applied` ("Audio track not found"). Premiere's QE lookup threw "Unknown error exception" for such an index before the tool's own check ran, which set the recovery lock.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
