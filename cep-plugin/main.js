@@ -22,6 +22,7 @@ var HEADLESS_ENGINE_FRESH_MS = 3000;
 // ---- Logging ----
 function log(msg, cls) {
   var el = document.getElementById("log");
+  if (!el) return;
   var entry = document.createElement("div");
   entry.className = "log-entry " + (cls || "");
   var ts = new Date().toLocaleTimeString();
@@ -195,8 +196,17 @@ function readScheduledUpdateStatus() {
   }
 }
 
+var verifiedBridgeDir = "";
 function ensureDir(dir) {
-  return bridgeDirectorySecurity.ensurePrivateBridgeDirectory(dir);
+  var requested = typeof dir === "string" ? dir.trim() : "";
+  if (verifiedBridgeDir && requested) {
+    try {
+      if (path.resolve(requested) === verifiedBridgeDir) return verifiedBridgeDir;
+    } catch (e) {}
+  }
+  var resolved = bridgeDirectorySecurity.ensurePrivateBridgeDirectory(dir);
+  verifiedBridgeDir = resolved;
+  return resolved;
 }
 
 // Stop is saved in the private bridge folder because the visible panel and the
@@ -835,5 +845,5 @@ function handleUpdateClick() {
   startBridgeHeartbeat();
   log("Auto-starting bridge...");
   setTimeout(function () { startBridge(true); }, 500);
-  if (!restoreScheduledUpdateStatus()) setTimeout(checkForUpdates, 1200);
+  if (!IS_HEADLESS_ENGINE && !restoreScheduledUpdateStatus()) setTimeout(checkForUpdates, 1200);
 })();

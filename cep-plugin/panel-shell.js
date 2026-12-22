@@ -172,6 +172,6 @@
     setTimeout(function () {
       var dialog = $("actionDialog");
       if (tour.index < 0 && !(dialog && dialog.open)) startTour();
-    }, 1000);
+    }, 1800);
   }
 })();

@@ -73,6 +73,9 @@ describe("CEP installation metadata", () => {
     expect(panel).toContain('src="updater.cjs"');
     expect(panel).toContain("MCP updates");
     expect(panel).toContain('aria-describedby="updateDetail"');
+    const styles = readFileSync(join(root, "cep-plugin", "styles.css"), "utf8");
+    expect(styles).toContain("#settingsView { display: block; overflow-x: hidden; overflow-y: auto;");
+    expect(styles).toContain("#mainContent { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }");
     expect(panelLogic).toContain("Update after quit");
     expect(panelLogic).toContain("scheduleWindowsGlobalUpdate");
     expect(panelLogic).toContain("window.confirm");
@@ -84,6 +87,8 @@ describe("CEP installation metadata", () => {
     expect(panelLogic).toContain('"bridge-heartbeat.json"');
     expect(panelLogic).toContain("protocolVersion: 1");
     expect(panelLogic).toContain("startBridgeHeartbeat()");
+    expect(panelLogic).toContain("verifiedBridgeDir");
+    expect(panelLogic).toContain("if (!IS_HEADLESS_ENGINE && !restoreScheduledUpdateStatus())");
     expect(panelLogic).toContain("PREMIERE_TEMP_DIR");
     expect(panelLogic).toContain('nodeRequire("process")');
     expect(panelLogic).toContain('return "mcpstate:"');
