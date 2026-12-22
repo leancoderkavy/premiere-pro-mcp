@@ -1025,7 +1025,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
     set_clip_position: {
       description:
-        "Set the Position property on a video clip's Motion effect using English or measured Spanish built-in names, then read it back. Values default to pixels; explicit normalized values are fractions from 0 to 1. Omitted units with a 0–1 pair keeps pixels and adds a warning.",
+        "Set the Position property on a video clip's Motion effect using English, Spanish or French built-in names, then read it back. Values default to pixels; explicit normalized values are fractions from 0 to 1. Omitted units with a 0–1 pair keeps pixels and adds a warning.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1082,7 +1082,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
     },
 
     set_clip_scale: {
-      description: "Scale a video clip evenly through its Motion effect using English or measured Spanish built-in names, and read the result back. With Uniform Scale off, both Scale (height) and Scale Width are set, so the picture is not stretched; use set_scale_width_height for different values.",
+      description: "Scale a video clip evenly through its Motion effect using English, Spanish or French built-in names, and read the result back. With Uniform Scale off, both Scale (height) and Scale Width are set, so the picture is not stretched; use set_scale_width_height for different values.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1119,7 +1119,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
     },
 
     set_clip_rotation: {
-      description: "Set the Rotation property on a video clip's Motion effect using English or measured Spanish built-in names, then read it back.",
+      description: "Set the Rotation property on a video clip's Motion effect using English, Spanish or French built-in names, then read it back.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1214,7 +1214,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
     },
 
     set_clip_opacity: {
-      description: "Set the opacity of a video clip (0-100) using English or measured Spanish built-in names, then read it back.",
+      description: "Set the opacity of a video clip (0-100) using English, Spanish or French built-in names, then read it back.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -2305,7 +2305,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var clip = result.clip;
           var motion = null;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "Motion") { motion = clip.components[i]; break; }
+            if (clip.components[i].matchName === "AE.ADBE Motion" || clip.components[i].displayName === "Motion") { motion = clip.components[i]; break; }
           }
           if (!motion) return __error("Motion component not found");
 
@@ -2315,9 +2315,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var uniformIndices = [], heightIndices = [], widthIndices = [];
           for (var p = 0; p < motion.properties.numItems; p++) {
             var prop = motion.properties[p];
-            if (prop.displayName === "Uniform Scale") { uniform = prop; uniformIndices.push(p); }
-            else if (prop.displayName === "Scale Width") { width = prop; widthIndices.push(p); }
-            else if (prop.displayName === "Scale Height" || prop.displayName === "Scale") { height = prop; heightIndices.push(p); }
+            if (__videoIntrinsicPropertyMatches(prop, "Uniform Scale")) { uniform = prop; uniformIndices.push(p); }
+            else if (__videoIntrinsicPropertyMatches(prop, "Scale Width")) { width = prop; widthIndices.push(p); }
+            else if (__videoIntrinsicPropertyMatches(prop, "Scale Height") || __videoIntrinsicPropertyMatches(prop, "Scale")) { height = prop; heightIndices.push(p); }
           }
           if (uniformIndices.length > 1) return __error("Motion Uniform Scale is ambiguous at property indices [" + uniformIndices.join(", ") + "]; nothing was changed.");
           if (widthIndices.length > 1) return __error("Motion Scale Width is ambiguous at property indices [" + widthIndices.join(", ") + "]; nothing was changed.");

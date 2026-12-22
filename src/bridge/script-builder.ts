@@ -718,8 +718,12 @@ function __readColorValue(prop) {
 }
 // Built-in Motion/Opacity components have stable match names, but their
 // property display names are localized. These es-ES labels were measured on
-// Premiere 26.5.2 (#722); unknown labels fail closed rather than guessing an
-// ordinal or a property match name that the CEP API has not confirmed.
+// Premiere 26.5.2 (#722). The fr-FR labels come from Premiere 26.5's own fr_FR
+// dictionary, whose es_ES counterpart matches those measured names; all but
+// Scale Height were also seen on a live French 26.5.0 host. Accents are
+// escaped so they do not depend on how $.evalFile decodes this file. Unknown
+// labels fail closed rather than guessing an ordinal or a property match name
+// that the CEP API has not confirmed.
 function __videoIntrinsicPropertyMatches(property, wanted) {
   if (!property) return false;
   var actual = String(property.displayName);
@@ -733,7 +737,15 @@ function __videoIntrinsicPropertyMatches(property, wanted) {
     "Uniform Scale": "Escala uniforme",
     "Rotation": "Rotación"
   };
-  return actual === spanish[wanted];
+  var french = {
+    "Opacity": "Opacit\\u00e9",
+    "Scale": "Echelle",
+    "Scale Height": "Hauteur d'\\u00e9chelle",
+    "Scale Width": "Largeur d'\\u00e9chelle",
+    "Uniform Scale": "Echelle uniforme",
+    "Anchor Point": "Point d'ancrage"
+  };
+  return actual === spanish[wanted] || actual === french[wanted];
 }
 function __propertyNameMatches(actual, wanted, component) {
   actual = String(actual);
