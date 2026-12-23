@@ -465,12 +465,11 @@ function validatePrivateBridgeDirectory(
     try {
       acl = inspectWindowsAcl(dir, newlyCreated);
     } catch (error) {
-      const reason = error instanceof Error && "code" in error && error.code === "ETIMEDOUT"
-        ? "Windows ACL check timed out. Check whether security software is delaying PowerShell (ETIMEDOUT)."
-        : describeWindowsAclInspectionError(error);
-      throw new Error(
-        `Could not verify the Windows ACL for bridge temp dir ${dir}: ${reason}`,
-      );
+      const prefix = `Could not verify the Windows ACL for bridge temp dir ${dir}: `;
+      if (error instanceof Error && "code" in error && error.code === "ETIMEDOUT") {
+        throw new WindowsAclTimeoutError(prefix + "Windows ACL check timed out. Check whether security software is delaying PowerShell (ETIMEDOUT).");
+      }
+      throw new Error(prefix + describeWindowsAclInspectionError(error));
     }
     if (!acl.ownerSid || !acl.currentUserSid || acl.ownerSid !== acl.currentUserSid) {
       throw new Error(`Bridge temp dir ${dir} is not owned by the current Windows user.`);
@@ -551,6 +550,12 @@ export function redactBridgeDirectoryReason(reason: string, home: string = homed
   return text.length > 1000 ? `${text.slice(0, 997)}...` : text;
 }
 
+class WindowsAclTimeoutError extends Error {}
+
+const WINDOWS_ACL_TIMEOUT_REPAIR =
+  "The permission check did not finish. Keep the folder and protection settings in place. " +
+  "Check for delays starting PowerShell from the client or panel, then run verify_premiere_connection again.";
+
 export const BRIDGE_DIRECTORY_REPAIR =
   "Quit Premiere Pro, delete the premiere-mcp-bridge folder so the connector can recreate it privately, then restart the connector and your AI client. " +
   "If the reason names an ancestor folder, its permissions let other accounts replace it: set PREMIERE_TEMP_DIR to a folder that only your account controls, " +
@@ -559,8 +564,8 @@ export const BRIDGE_DIRECTORY_REPAIR =
 /** A command was refused before dispatch because the bridge directory failed its private-directory check. */
 export class BridgeDirectoryRefusedError extends Error {
   readonly code = BRIDGE_DIRECTORY_REFUSED_CODE;
-  constructor(readonly reason: string) {
-    super(`${BRIDGE_DIRECTORY_REFUSED_CODE}: The local bridge directory was refused, so no command was sent. Reason: ${reason} Fix: ${BRIDGE_DIRECTORY_REPAIR}`);
+  constructor(readonly reason: string, readonly repair: string = BRIDGE_DIRECTORY_REPAIR) {
+    super(`${BRIDGE_DIRECTORY_REFUSED_CODE}: The local bridge directory was refused, so no command was sent. Reason: ${reason} Fix: ${repair}`);
     this.name = "BridgeDirectoryRefusedError";
   }
 }
@@ -571,7 +576,10 @@ function assertBridgeDirectoryUsable(tempDir: string): void {
     ensurePrivateBridgeDirectory(tempDir);
   } catch (error) {
     if (error instanceof BridgeDirectoryRefusedError) throw error;
-    throw new BridgeDirectoryRefusedError(redactBridgeDirectoryReason(error instanceof Error ? error.message : String(error)));
+    throw new BridgeDirectoryRefusedError(
+      redactBridgeDirectoryReason(error instanceof Error ? error.message : String(error)),
+      error instanceof WindowsAclTimeoutError ? WINDOWS_ACL_TIMEOUT_REPAIR : BRIDGE_DIRECTORY_REPAIR,
+    );
   }
 }
 

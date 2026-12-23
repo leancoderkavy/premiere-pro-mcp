@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- When the Windows bridge permission check times out (`ETIMEDOUT`, for example while security software delays PowerShell), CEP commands and `verify_premiere_connection` no longer tell the user to delete the `premiere-mcp-bridge` folder. A timeout says nothing about the folder itself, so the advice is now to keep the folder and protection settings, look for delays starting PowerShell, and run the check again. The check still blocks dispatch, and every other refusal keeps the existing advice.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
