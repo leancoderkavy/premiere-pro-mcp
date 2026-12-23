@@ -46,7 +46,7 @@ function host() {
   const qe = { project: { getActiveSequence: vi.fn(), undoStackIndex: (): number | null => 4 } };
   const run = async (script: string) => {
     parse(script, { ecmaVersion: 3, allowReserved: "never" });
-    return JSON.parse(runInNewContext(getHelpersSource() + script, { app, qe, $: { os: "Windows" },
+    return JSON.parse(runInNewContext(getHelpersSource() + script, { app, qe, $: { os: "Windows" }, Time: class { ticks = "0"; },
       File: function(this: { fsName: string }, path: string) { this.fsName = path; },
     }));
   };
@@ -59,6 +59,79 @@ const move = (options: { new_track_index?: number; include_linked?: boolean; nod
 const range = (item: ReturnType<typeof clip>) => [item.start.ticks, item.end.ticks, item.inPoint.ticks, item.outPoint.ticks];
 
 beforeEach(() => vi.clearAllMocks());
+
+// Premiere 26.5.2 reports no linked items for any member of a linked group
+// while the members are out of step, and the full group again once they line
+// up (live: picture moved alone read no links, then sound moved to match
+// read both). TrackItem.move(offset) shifts only the clip it is called on.
+function premiere2652(h: ReturnType<typeof host>, options: { withMove?: boolean; moveThrows?: string; neverRelinks?: boolean } = {}) {
+  const group = [h.video, h.audio];
+  const origin = group.map((item) => Number(item.start.ticks));
+  let broken = false;
+  const inStep = () => new Set(group.map((item, i) => Number(item.start.ticks) - origin[i])).size === 1;
+  const links = () => !broken && inStep() ? collection([...group]) : null;
+  for (const item of group) {
+    item.getLinkedItems = links;
+    if (options.neverRelinks) {
+      const write = item.onWrite;
+      item.onWrite = (field, tick) => { broken = true; return write(field, tick); };
+    }
+    if (options.withMove !== false) {
+      Object.assign(item, {
+        move(offset: { ticks: string }) {
+          if (options.moveThrows === item.nodeId) throw new Error("move rejected");
+          item.hostShift(Number(offset.ticks));
+        },
+      });
+    }
+  }
+}
+
+describe("move_clip on Premiere 26.5.2 links", () => {
+  it.each(["v", "a"])("moves every linked member and reads the group linked again (anchor %s)", async (anchor) => {
+    const h = host();
+    premiere2652(h);
+    const result = await move({ node_id: anchor });
+    expect(result).toMatchObject({ success: true, data: { verified: true, outcome: "verified", linkedAfterMove: true } });
+    expect(range(h.video)).toEqual([String(8 * T), String(10 * T), String(T), String(3 * T)]);
+    expect(range(h.audio)).toEqual([String(8 * T - 123), String(10 * T - 456), String(T), String(3 * T)]);
+    expect([...h.video.writes, ...h.audio.writes]).toEqual([]);
+  });
+
+  it("moves every member with span writes when the host has no TrackItem.move", async () => {
+    const h = host();
+    premiere2652(h, { withMove: false });
+    expect(await move()).toMatchObject({ success: true, data: { verified: true, linkedAfterMove: true } });
+    expect(h.video.start.ticks).toBe(String(8 * T));
+    expect(h.audio.start.ticks).toBe(String(8 * T - 123));
+  });
+
+  it("does not verify a move after which Premiere no longer links the group", async () => {
+    const h = host();
+    premiere2652(h, { withMove: false, neverRelinks: true });
+    const result = await move();
+    expect(result).toMatchObject({ success: true, data: { verified: false, outcome: "committed_unverified", linkedAfterMove: false } });
+    expect(result.data.warning).toContain("no longer reports them as linked");
+  });
+
+  it("rolls the group back by identity when a later member's move is rejected", async () => {
+    const h = host();
+    premiere2652(h, { moveThrows: "a" });
+    const before = [range(h.video), range(h.audio)];
+    const result = await move();
+    expect(result).toMatchObject({ success: false, data: { verified: false, rollbackVerified: true, outcome: "unknown" } });
+    expect([range(h.video), range(h.audio)]).toEqual(before);
+  });
+
+  it("notes that a target-only move reads no linked partners until they are realigned", async () => {
+    const h = host();
+    premiere2652(h);
+    const result = await move({ include_linked: false });
+    expect(result).toMatchObject({ success: true, data: { verified: true, linkedAfterMove: false, note: expect.stringContaining("realigned") } });
+    expect(h.video.start.ticks).toBe(String(8 * T));
+    expect(h.audio.start.ticks).toBe(String(2 * T - 123));
+  });
+});
 
 describe("move_clip linked readback", () => {
   it("applies one tick delta to both ranges and declares the linked receipt boundary", async () => {
