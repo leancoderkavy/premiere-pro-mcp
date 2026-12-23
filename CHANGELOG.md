@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `manage_markers_uxp` puts project-item markers on the source media's frame grid instead of the active sequence's. With a source and a sequence at different rates, a marker could land between source frames. If Premiere does not report the source rate, the requested time is kept and the result says `snapped: false`. Results also give the requested and applied times and the grid used.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
