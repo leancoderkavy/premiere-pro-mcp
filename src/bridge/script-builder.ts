@@ -507,17 +507,17 @@ function __sourceRangeCanRestore(seq,item,videoIndex,audioIndex){
 // Optional source ranges are scoped to one placement and restored before its receipt.
 function __placeWithSourceRange(seq,item,at,videoIndex,audioIndex,wantIn,wantOut,perform) {
  var frame=Number(seq.timebase),half=frame/2,saved=[],types=[],result=null,attempted=false,changedMarks=false,projectId=app.project.documentID,sequenceId=seq.sequenceID;
- if(!isFinite(frame)||frame<TICKS_PER_SECOND/240||frame>TICKS_PER_SECOND||!isFinite(wantIn)||!isFinite(wantOut)||wantIn<0||wantOut<=wantIn)return {ok:false,attempted:false,error:"Source range or sequence clock is unreadable"};
+ if(!isFinite(frame)||frame<TICKS_PER_SECOND/240||frame>TICKS_PER_SECOND||!isFinite(wantIn)||!isFinite(wantOut)||wantIn<0||wantOut<=wantIn)return {ok:false,attempted:false,refusedBeforeChange:true,error:"Source range or sequence clock is unreadable"};
  for(var type=1;type<=2;type++){
   var span=null;try{span=Number(item.getOutPoint(type).ticks)-Number(item.getInPoint(type).ticks);}catch(spanError){}
   if(span===0)continue;
-  if(span===null||!isFinite(span)||span<0)return {ok:false,attempted:false,error:"Media stream marks cannot be read reliably before placement"};
-  var marks=__itemMarksForRestore(item,type);if(!marks||typeof item.setInPoint!=="function"||typeof item.setOutPoint!=="function")return {ok:false,attempted:false,error:"Source marks cannot be restored reliably; nothing was changed"};
+  if(span===null||!isFinite(span)||span<0)return {ok:false,attempted:false,refusedBeforeChange:true,error:"Media stream marks cannot be read reliably before placement"};
+  var marks=__itemMarksForRestore(item,type);if(!marks||typeof item.setInPoint!=="function"||typeof item.setOutPoint!=="function")return {ok:false,attempted:false,refusedBeforeChange:true,error:"Source marks cannot be restored reliably; nothing was changed"};
   var tracks=type===1?seq.videoTracks:seq.audioTracks,index=type===1?videoIndex:audioIndex;
-  if(!tracks||index<0||index>=tracks.numTracks||!tracks[index]||typeof tracks[index].isLocked!=="function"||tracks[index].isLocked()!==false)return {ok:false,attempted:false,error:"Receiving track must exist and be readably unlocked"};
+  if(!tracks||index<0||index>=tracks.numTracks||!tracks[index]||typeof tracks[index].isLocked!=="function"||tracks[index].isLocked()!==false)return {ok:false,attempted:false,refusedBeforeChange:true,error:(type===1?"Video":"Audio")+" track "+index+" must exist and be readably unlocked. Nothing was placed."};
   saved.push({type:type,marks:marks});types.push({type:type,index:index});
  }
- if(!saved.length)return {ok:false,attempted:false,error:"No readable source media streams"};
+ if(!saved.length)return {ok:false,attempted:false,refusedBeforeChange:true,error:"No readable source media streams"};
  __sourceRangeReceipt={requested:{inTicks:String(wantIn),outTicks:String(wantOut)},sourceMarksAttempted:false,marksRestored:false,placedSourceVerified:false,restoredMarks:[],placed:[]};
  try{
   for(var i=0;i<saved.length;i++){changedMarks=true;__sourceRangeReceipt.sourceMarksAttempted=true;if(!__setItemMarks(item,wantIn,wantOut,saved[i].type,half))throw new Error("Premiere did not accept the temporary source range");}

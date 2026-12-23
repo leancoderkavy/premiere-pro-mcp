@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../../src/bridge/file-bridge.js',()=>({sendCommand:vi.fn()}));
 import { sendCommand } from '../../src/bridge/file-bridge.js';
 import { buildToolScript } from '../../src/bridge/script-builder.js';
+import { runWithUndoTracking } from '../../src/bridge/undo-tracking.js';
 import { getAdvancedTools } from '../../src/tools/advanced.js';
 import { getTimelineTools } from '../../src/tools/timeline.js';
 import { getSourceMonitorTools } from '../../src/tools/source-monitor.js';
@@ -72,3 +73,29 @@ it.each([['insert_from_source', { scope: 'target_tracks' }], ['overwrite_from_so
     expect(h.marks[1]).toEqual([0, 175.3417]);
   },
 );
+
+// Refusing before any mark or clip is written must not lock later edits.
+const refusalCases = [...cases, ['add_to_timeline_batch', () => ({ handler: ({ start_seconds: _start, scope: _scope, ...clip }: any) => getCompetitorGapTools({}).add_to_timeline_batch.handler({ clips: [clip] }) }), {}]] as const;
+it.each(refusalCases)('%s reports a locked receiving track as not applied', async (_name, get, args) => {
+  const h = host();
+  h.seq.audioTracks[0].isLocked = () => true;
+  const r: any = await runWithUndoTracking(true, () => (get() as any).handler({ ...args, item_id: h.item.nodeId, source_in_seconds: 42, source_out_seconds: 44 }));
+  expect(r).toMatchObject({ success: false, error: expect.stringMatching(/audio track 0.*unlocked|no batch write attempted/i), data: { mutationOutcome: 'not_applied', timelineChanged: false } });
+  expect(h.calls).toEqual([]);
+  expect(h.marks[1]).toEqual([0, 175.3417]);
+});
+it.each(refusalCases)('%s reports unreadable source marks as not applied', async (_name, get, args) => {
+  const h = host();
+  h.controls.unreadable = true;
+  const r: any = await runWithUndoTracking(true, () => (get() as any).handler({ ...args, item_id: h.item.nodeId, source_in_seconds: 42, source_out_seconds: 44 }));
+  expect(r).toMatchObject({ success: false, data: { mutationOutcome: 'not_applied', timelineChanged: false } });
+  expect(h.calls).toEqual([]);
+});
+it.each(cases)('%s never reports not applied once source marks were written', async (_name, get, args) => {
+  const h = host();
+  h.item.setOutPoint = () => { throw Error('mark refused'); };
+  const r: any = await runWithUndoTracking(true, () => (get().handler as any)({ ...args, item_id: h.item.nodeId, source_in_seconds: 42, source_out_seconds: 44 }));
+  expect(r.success).toBe(false);
+  expect(r.data?.mutationOutcome).not.toBe('not_applied');
+  expect(h.calls.filter((entry: string) => entry === 'place')).toEqual([]);
+});

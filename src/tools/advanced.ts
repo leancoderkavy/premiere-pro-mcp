@@ -1166,7 +1166,7 @@ export function getAdvancedTools(
           var placed = ${withSourceRangeCall(`__overwriteItemOnRequestedTracks(seq, item, startTicks, ${trackIndex}, audioTrackIndex, videoReceives, audioReceives)`, args, "startTicks", `${trackIndex}`, "audioTrackIndex")};
           if (!placed.ok) {
             if (placed.attempted) return __error(placed.error + " Inspect the timeline before retrying.", { outcome: "committed_unverified", verified: false, timelineChanged: null });
-            return __error(placed.error);
+            return placed.sourceMarksAttempted ? __error(placed.error) : __refuse(placed.error);
           }
 
           // The call can return without adding anything on Premiere 26.x. Read
