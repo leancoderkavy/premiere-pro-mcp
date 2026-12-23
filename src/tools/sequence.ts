@@ -849,8 +849,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           if (!afterPacket) {
             return __error("Premiere returned no readable XMP packet after attachCustomProperty, so the custom property is not verified.");
           }
-          if (afterPacket === beforePacket || afterPacket.indexOf("${propertyValue}") === -1) {
-            return __error("Premiere accepted attachCustomProperty without an error, but the sequence XMP packet does not contain the property value, so the property was not persisted. No success is reported.");
+          if (afterPacket === beforePacket) {
+            // Premiere 26.5.2 accepts the call and leaves the packet byte-identical.
+            // __refuse still reports an unknown outcome if the undo history moved.
+            return __refuse("Premiere accepted attachCustomProperty without an error, but the sequence XMP packet is unchanged, so the property was not persisted. No success is reported.");
+          }
+          if (afterPacket.indexOf("${propertyValue}") === -1) {
+            return __error("Premiere accepted attachCustomProperty and the sequence XMP packet changed, but it does not contain the property value. Inspect the sequence metadata before retrying.");
           }
 
           return __result({

@@ -355,6 +355,32 @@ describe("paste_clip_attributes", () => {
     expectNotApplied(result, "copy_effect_values");
   });
 
+  it.each([
+    { name: "a verified write beside a skipped Blend Mode", targetOpacity: 100, ignoreWrite: false, receipt: "committed", expected: { outcome: "committed", mutationOutcome: "changed", timelineChanged: true, copiedProperties: 1, writtenProperties: 1 } },
+    { name: "a skipped Blend Mode with nothing written", targetOpacity: 55, ignoreWrite: false, receipt: "not_applied", expected: { mutationOutcome: "not_applied", timelineChanged: false } },
+    { name: "a write that did not read back", targetOpacity: 100, ignoreWrite: true, receipt: "unknown", expected: undefined },
+  ])("copy_effect_values reports the known outcome for $name", async ({ targetOpacity, ignoreWrite, receipt, expected }) => {
+    // Every Opacity copy skips Blend Mode, so a plain error here locked all later edits.
+    const host = makeHost(() => ({
+      source: makeClip("src", "Source", 0, 0, [makeComponent("Opacity", "AE.ADBE Opacity", [makeProp("Opacity", 55), makeProp("Blend Mode", 18)])]),
+      target: makeClip("tgt", "Target", 0, 10, [makeComponent("Opacity", "AE.ADBE Opacity", [makeProp("Opacity", targetOpacity), makeProp("Blend Mode", 5)])]),
+    }));
+    const [opacity, blendMode] = host.target.components[0].properties;
+    if (ignoreWrite) opacity.setValue = vi.fn();
+    const result = await runWithUndoTracking(true, () => {
+      mockedSendCommand.mockImplementationOnce(async (script: string) =>
+        JSON.parse(runInContext(getHelpersSource() + "\n" + script, host.context) as string) as never);
+      return getClipboardTools(bridgeOptions).copy_effect_values.handler({ source_node_id: "src", target_node_id: "tgt", effect_name: "Opacity" });
+    }) as { success: boolean; error?: string; data?: Record<string, unknown> };
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("Blend Mode") });
+    if (expected) expect(result.data).toMatchObject(expected);
+    // No outcome here: the bridge treats a plain mutating error as unknown.
+    else expect(result.data?.mutationOutcome).toBeUndefined();
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "copy_effect_values").outcome).toBe(receipt);
+    expect(blendMode.setValue).not.toHaveBeenCalled();
+    expect(opacity.setValue).toHaveBeenCalledTimes(targetOpacity === 55 ? 0 : 1);
+  });
+
   it("refuses animated colour values in static effect-value copying without changing target keys", async () => {
     const host = makeHost(() => ({
       source: makeClip("src", "Source", 0, 0, [makeComponent("Lumetri Color", "AE.ADBE Lumetri", [makeProp("White Balance", 1, { color: [255, 192, 192, 192], keys: [[0, 1]] })])]),

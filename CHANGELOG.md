@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `set_work_area` and `import_sequences` no longer set the recovery lock when readback shows nothing changed. On Premiere 26.5.2 the CEP work-area point writes are ignored, so every `set_work_area` call there locked later edits even though the points read back unchanged and the bar was turned back off. `import_sequences` with a sequence ID the source project does not hold added nothing and locked as well. Both now report `not_applied`; a work-area bar left on, or a project root that changed, still reports an unknown outcome. `import_sequences` also stopped claiming every requested sequence was imported when only some were: fewer than requested now fails as `committed_unverified` with the added sequences listed, and more than requested (nested sequences come along) succeeds as `committed_unverified` instead of verified.
+- `copy_effect_values` no longer sets the recovery lock when it skips a property but every write it made was read back. It never writes Blend Mode, so every Opacity copy locked later edits. It still fails and lists what it skipped, and now reports `changed`, or `not_applied` if nothing was written; a write that does not read back still reports an unknown outcome.
+- `set_offline` no longer sets the recovery lock when the item reads back exactly as it was. On Premiere 26.5.2 refreshing an item that was taken offline leaves it offline; the error now says so and points to the UXP relink tool or Link Media instead of the CEP relink that is off by default. An offline state that does not read back as true or false is no longer reported as online.
+- `attach_custom_property` no longer sets the recovery lock when Premiere ignores the call. On Premiere 26.5.2 `attachCustomProperty` returns without an error and leaves the sequence XMP packet byte-identical (the value is not in the project metadata either); that now reports `not_applied`. A packet that changed without the value still reports an unknown outcome.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

@@ -90,8 +90,8 @@ describe("issue #460 — attach_custom_property verifies the XMP packet", () => 
 
     expect(script).toContain("var beforePacket");
     expect(script).toContain("var afterPacket");
-    expect(script).toContain('afterPacket === beforePacket || afterPacket.indexOf("ABC-123") === -1');
-    expect(script).toContain("the sequence XMP packet does not contain the property value");
+    expect(script).toContain("afterPacket === beforePacket");
+    expect(script).toContain('afterPacket.indexOf("ABC-123") === -1');
     expect(script).toContain('verification: "sequence_project_item_xmp_readback"');
   });
 
