@@ -1864,12 +1864,15 @@ export function getTimelineTools(
           try { otherSpan = parseFloat(newItem.getOutPoint(otherType).ticks) - parseFloat(newItem.getInPoint(otherType).ticks); } catch (eOther) {}
           if (otherSpan > __TICK_MATCH_TOL) {
             var otherLabel = otherType === 2 ? "audio" : "video";
-            return __error("Replace refused; nothing was changed. " + newItem.name + " also has " + otherLabel + ", and Premiere's Track.overwriteClip would place that " + otherLabel + " on the matching " + otherLabel + " track too, overwriting the clips there. Replace with a " + trackType + "-only item instead.");
+            return __refuse("Replace refused; nothing was changed. " + newItem.name + " also has " + otherLabel + ", and Premiere's Track.overwriteClip would place that " + otherLabel + " on the matching " + otherLabel + " track too, overwriting the clips there. Replace with a " + trackType + "-only item instead.");
           }
           var markTolerance = __itemMarkToleranceTicks(newItem, seq, mediaType);
           var preflight = __itemAcceptsRange(newItem, newIn, newOut, mediaType, markTolerance);
+          if (!preflight.ok && !preflight.marksRestored) {
+            return __error("Replace refused; nothing was changed. " + preflight.error + ", so it cannot fill the original clip's " + __ticksToSeconds(String(span)) + "s span. Trim the clip to the replacement's available length first, or choose a longer item. The In/Out marks of " + newItem.name + " could not be restored. Inspect those marks before another edit.", { mutationOutcome: "unknown", timelineChanged: false, marksRestored: false });
+          }
           if (!preflight.ok) {
-            return __error("Replace refused; nothing was changed. " + preflight.error + ", so it cannot fill the original clip's " + __ticksToSeconds(String(span)) + "s span. Trim the clip to the replacement's available length first, or choose a longer item." + (preflight.marksRestored ? "" : " The In/Out marks of " + newItem.name + " could not be restored."));
+            return __refuse("Replace refused; nothing was changed. " + preflight.error + ", so it cannot fill the original clip's " + __ticksToSeconds(String(span)) + "s span. Trim the clip to the replacement's available length first, or choose a longer item.");
           }
 
           // Lift the old clip and overwrite exactly its span on the same track.
