@@ -431,6 +431,11 @@ describe("replace_clip keeps the original span (#642)", () => {
     return execute(script, { app });
   }
 
+  function expectNotApplied(result: { success: boolean; error?: string; data?: Record<string, unknown> }) {
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "replace_clip").outcome).toBe("not_applied");
+  }
+
   it("preserves start and end, leaves neighbours in place, and restores marks", async () => {
     const { app, video, neighbour, replacement } = fixture();
     const result = await replace(app);
@@ -456,8 +461,8 @@ describe("replace_clip keeps the original span (#642)", () => {
     const { app, video, original, replacement } = fixture();
     replacement.maxOutTicks = t(3);
     const result = await replace(app);
-    expect(result.success).toBe(false);
     expect(result.error).toMatch(/^Replace refused; nothing was changed\. Premiere did not accept a source range of 3s from 1s on project item New/);
+    expectNotApplied(result);
     expect(video[0].items).toContain(original);
     expect(video[0].items.some((clip) => clip.projectItem === replacement)).toBe(false);
     expect(replacement.marks[1]).toEqual({ in: t(1), out: t(10) });
@@ -502,6 +507,16 @@ describe("replace_clip keeps the original span (#642)", () => {
     });
   });
 
+  it("does not claim not_applied when a rejected range leaves source marks changed", async () => {
+    const { app, video, original, replacement } = fixture();
+    replacement.setOutPoint = function (_seconds: number, mediaType: number) { this.marks[mediaType].out = t(0.52); };
+    const result = await replace(app);
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "unknown", timelineChanged: false, marksRestored: false } });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "replace_clip").outcome).toBe("unknown");
+    expect(result.error).toContain("could not be restored");
+    expect(video[0].items).toContain(original);
+  });
+
   it("fills the span with media at another frame rate by extending the placed end", async () => {
     const { app, video, original, neighbour, replacement } = fixture();
     replacement.mediaFps = 24000 / 1001;
@@ -527,8 +542,8 @@ describe("replace_clip keeps the original span (#642)", () => {
     const { app, video, original, replacement } = fixture();
     replacement.marks[2] = { in: 0, out: t(10) };
     const result = await replace(app);
-    expect(result.success).toBe(false);
     expect(result.error).toMatch(/^Replace refused; nothing was changed\. New also has audio/);
+    expectNotApplied(result);
     expect(video[0].items).toContain(original);
     expect(video[0].items.some((clip) => clip.projectItem === replacement)).toBe(false);
   });
@@ -537,7 +552,8 @@ describe("replace_clip keeps the original span (#642)", () => {
     const { app, video, original } = fixture();
     video[0].locked = true;
     const result = await replace(app);
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining("nothing was changed") });
+    expect(result.error).toContain("nothing was changed");
+    expectNotApplied(result);
     expect(video[0].items).toContain(original);
   });
 

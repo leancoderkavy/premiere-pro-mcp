@@ -2837,8 +2837,10 @@ function __linkedPartnerClips(result) {
 // __editOk/__editFail and must change nothing when checkOnly is true. Every
 // clip is checked before any is changed, so a partner that cannot follow
 // refuses the whole edit instead of leaving picture and sound out of sync
-// (most DOM writes add no undo entry, so Undo cannot be relied on). The
-// result is verified only when every clip's edit was verified.
+// (most DOM writes add no undo entry, so Undo cannot be relied on). Those
+// preflight refusals use __refuse so a dispatched check-only failure does
+// not latch HOST_RECOVERY_REQUIRED. The result is verified only when every
+// clip's edit was verified.
 // Timeline and source position of a clip, read fresh, to tell whether it moved.
 function __clipPositionKey(nodeId) {
   var found = __findClip(nodeId);
@@ -2873,7 +2875,7 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
           linkedSeen["$" + linkedId] = true;
           partners.push(located);
         }
-      } catch (eLinkedRead) { return __error("Linked membership could not be verified; nothing was changed. " + String(eLinkedRead)); }
+      } catch (eLinkedRead) { return __refuse("Linked membership could not be verified; nothing was changed. " + String(eLinkedRead)); }
     }
   }
   if (label === "trim" || label === "duration change") {
@@ -2941,7 +2943,7 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
   checkedAt[nodeId] = position(nodeId);
   var check;
   try { check = edit(target, nodeId, true); } catch (eCheck) { check = __editFail(eCheck.toString()); }
-  if (!check.ok) return __error(check.error);
+  if (!check.ok) return __refuse(check.error);
   rememberAffected(check, nodeId);
   var p;
   for (p = 0; p < partners.length; p++) {
@@ -2950,7 +2952,7 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
     checkedAt[String(partners[p].clip.nodeId)] = position(String(partners[p].clip.nodeId));
     rememberAffected(partnerCheck, String(partners[p].clip.nodeId));
     if (!partnerCheck.ok) {
-      return __error("The linked " + partners[p].trackType + " clip on track " + (partners[p].trackIndex + 1) + " cannot follow the " + label + ": " + partnerCheck.error + " Nothing was changed; fix that clip or pass include_linked false (this desyncs picture and sound).");
+      return __refuse("The linked " + partners[p].trackType + " clip on track " + (partners[p].trackIndex + 1) + " cannot follow the " + label + ": " + partnerCheck.error + " Nothing was changed; fix that clip or pass include_linked false (this desyncs picture and sound).");
     }
   }
   var main;

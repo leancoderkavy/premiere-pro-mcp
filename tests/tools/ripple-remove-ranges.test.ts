@@ -1,8 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { runInNewContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { planRangeClip, rippleRemoveRangesScript, getRippleRemoveRangesTools, TimelineRange } from "../../src/tools/ripple-remove-ranges.js";
 import { resolveQeBatchSize } from "../../src/tools/qe-batch-size.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 import { BridgeOptions, sendCommand } from "../../src/bridge/file-bridge.js";
 
 vi.mock("../../src/bridge/file-bridge.js", () => ({ sendCommand: vi.fn(), getTempDir: vi.fn(() => "/tmp/test") }));
@@ -104,7 +106,7 @@ function fakeTimeline(options: { clips: Array<{ id: string; start: number; end: 
   const otherSequence = { sequenceID: "other-sequence", name: "Other" };
   const context = { $: { global: {} }, app: { project: { activeSequence: options.otherActive ? otherSequence : sequence, sequences: { numSequences: 1, 0: Object.assign(sequence, { name: "Target" }) } }, enableQE() {} }, qe: { project: { getActiveSequence: () => qeSequence, undoStackIndex: () => undoIndex } }, Time: class { ticks = "0"; getFormatted(frameRate: { ticks: string }, displayFormat: number) { return fakeTimecode(Math.floor(Number(this.ticks) / Number(frameRate.ticks) + 0.000001), Number(frameRate.ticks), displayFormat); } } };
   const run = (script: string) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, context))) as { success: boolean; data?: Record<string, any>; error?: string };
-  return { run, moveCalls, list, original, fromTicks, razorCalls, get clipReads() { return clipReads; } };
+  return { run, moveCalls, list, original, fromTicks, razorCalls, track, project: context.app.project as { activeSequence: unknown }, get clipReads() { return clipReads; } };
 }
 
 type LinkedFakeClip = { nodeId: string; name: string; start: { ticks: string }; end: { ticks: string }; group: { members: LinkedFakeClip[] } | null; selected: boolean; [key: string]: any };
@@ -400,9 +402,13 @@ describe("ripple_remove_timeline_ranges", () => {
 
   it("refuses a locked participating track before razor, removal, or move", () => {
     const host = fakeTimeline({ clips: [{ id: "before", start: 0, end: 1 }, { id: "inside", start: 1, end: 2 }, { id: "after", start: 2, end: 3 }], locked: true });
-    const result = host.run(rippleRemoveRangesScript({ ranges: [{ start: 1, end: 2 }], scope: "sync_locked", range_content: "delete" }, false));
-    expect(result.success).toBe(false);
-    expect(result.error).toMatch(/must be readable, unlocked, and sync-locked/);
+    const result = host.run(runWithUndoTracking(true, () => rippleRemoveRangesScript({ ranges: [{ start: 1, end: 2 }], scope: "sync_locked", range_content: "delete" }, false)));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringMatching(/must be readable, unlocked, and sync-locked/),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "ripple_remove_timeline_ranges").outcome).toBe("not_applied");
     expect(host.list).toHaveLength(3);
     expect(host.moveCalls.size).toBe(0);
   });
@@ -422,6 +428,43 @@ describe("ripple_remove_timeline_ranges", () => {
     expect(host.moveCalls.size).toBe(0);
     const active = fakeTimeline({ clips: [{ id: "before", start: 0, end: 1 }, { id: "inside", start: 1, end: 2 }, { id: "after", start: 2, end: 3 }] });
     expect(active.run(rippleRemoveRangesScript(args, false)).success).toBe(true);
+  });
+
+  it("reports an unknown outcome when a later phase refuses after an earlier command razored", () => {
+    const args = { sequence_id: "fake-sequence", ranges: [{ start: 1, end: 2 }, { start: 3, end: 4 }], scope: "sync_locked" as const, range_content: "delete" as const };
+    const operationId = "refused-after-cuts";
+    const causes = {
+      locked: (options: Parameters<typeof fakeTimeline>[0]) => { options.locked = true; },
+      transitions: (_: unknown, host: ReturnType<typeof fakeTimeline>) => { (host.track.transitions as { numItems: unknown }).numItems = "unreadable"; },
+      inactive: (_: unknown, host: ReturnType<typeof fakeTimeline>) => { host.project.activeSequence = { sequenceID: "other-sequence", name: "Other" }; },
+    };
+    for (const [name, change] of Object.entries(causes)) for (const phase of ["razor", "finish"] as const) {
+      const options: Parameters<typeof fakeTimeline>[0] = { clips: [{ id: "clip", start: 0, end: 10 }] };
+      const host = fakeTimeline(options);
+      const run = (script: () => string) => host.run(runWithUndoTracking(true, script));
+      const fingerprint = String(host.run(rippleRemoveRangesScript(args, false)).data?.timelineFingerprint);
+      expect(run(() => rippleRemoveRangesScript(args, true, fingerprint, "razor", operationId, 1))).toMatchObject({ success: true, data: { complete: false } });
+      expect(host.razorCalls).toHaveLength(1);
+      change(options, host);
+      const refused = run(() => rippleRemoveRangesScript(args, true, phase === "razor" ? fingerprint : "", phase, operationId, 1));
+      expect(refused, `${name} ${phase}`).toMatchObject({ success: false, data: { mutationOutcome: "unknown", timelineChanged: true } });
+      expect(refused.error).toMatch(/stopped after earlier cuts/);
+      expect(refused.error).not.toMatch(/nothing changed/);
+      expect(mutationReceipt(false, refused.data, { dispatched: true }, "ripple_remove_timeline_ranges").outcome).toBe("unknown");
+      expect(host.razorCalls).toHaveLength(1);
+      expect(host.moveCalls.size).toBe(0);
+    }
+  });
+
+  it("keeps a refusal before the first razor not_applied in the razor phase", () => {
+    const options: Parameters<typeof fakeTimeline>[0] = { clips: [{ id: "clip", start: 0, end: 10 }] };
+    const host = fakeTimeline(options);
+    const args = { ranges: [{ start: 1, end: 2 }], scope: "sync_locked" as const, range_content: "delete" as const };
+    const fingerprint = String(host.run(rippleRemoveRangesScript(args, false)).data?.timelineFingerprint);
+    options.locked = true;
+    const refused = host.run(runWithUndoTracking(true, () => rippleRemoveRangesScript(args, true, fingerprint, "razor", "refused-first", 1)));
+    expect(refused).toMatchObject({ success: false, error: expect.stringMatching(/nothing changed/), data: { mutationOutcome: "not_applied", timelineChanged: false } });
+    expect(host.razorCalls).toHaveLength(0);
   });
 
   it("relinks moved audio/video pieces that the per-track razors left unlinked", () => {
