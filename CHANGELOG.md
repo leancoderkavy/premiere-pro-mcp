@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `manage_markers_uxp` puts project-item markers on the source media's frame grid instead of the active sequence's. With a source and a sequence at different rates, a marker could land between source frames. If Premiere does not report the source rate, the requested time is kept and the result says `snapped: false`. Results also give the requested and applied times and the grid used.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
@@ -311,10 +317,6 @@ Connector changes require reinstalling the Premiere and After Effects CEP panels
 - `add_to_timeline` reports `audioTrackIndex`, `placedOnVideoTrack` and `placedOnAudioTrack`. An audio-only item placed on an audio track used to report only `trackIndex: 0`, the unused video default.
 - `duplicate_clip` no longer maps a missing video or audio destination from `-1` to track `0`. `Sequence.overwriteClip` would overwrite V0 or A0 in the copy's time range (and still report `verified: true` after checking only the intended copy). Audio-only and video-only duplicates now use `Track.overwriteClip` on the free destination track; linked A/V copies still use `Sequence.overwriteClip` with both real indices.
 - `overwrite_clip` and `overwrite_from_source` no longer report `verified: true` when only one of an A/V item's streams lands on the requested tracks. Premiere can place picture without sound (the same 5.1-on-stereo miss as `Sequence.insertClip` on 25.2.3); that overwrite is now `committed_unverified` with `missingStreams`. Video-only and audio-only items still verify on the stream they actually have.
-
-### Fixed
-
-- Project-item marker creation and movement now use the source media frame rate instead of the active sequence grid. Missing or unreadable source rates preserve the requested seconds and report snapped: false. Receipts include requested/applied times and the grid used, with readback limited to half a source frame.
 
 ## [1.24.0] - 2026-10-11
 
