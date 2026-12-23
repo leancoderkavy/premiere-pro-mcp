@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,7 +44,7 @@ function loadHost(options: { headless?: boolean; bridgeRunning?: boolean } = {})
   };
   runInNewContext(read("agent-launcher.cjs"), context);
   runInNewContext(read("agent-host.cjs"), context);
-  return { host: window.MCPAgentHost as Host | undefined, launcher: window.MCPAgentLauncher, startBridge, openURLInDefaultBrowser };
+  return { data, host: window.MCPAgentHost as Host | undefined, launcher: window.MCPAgentLauncher, startBridge, openURLInDefaultBrowser };
 }
 
 describe("CEP agent chat host", () => {
@@ -65,6 +65,47 @@ describe("CEP agent chat host", () => {
     expect(messages.find((m) => m.type === "history")).toMatchObject({ items: [], canUndo: false });
     expect(messages.some((m) => m.type === "navigationRejected")).toBe(true);
     expect(JSON.stringify(messages)).not.toContain("is not defined");
+  });
+
+  it("rereads only saved chats that changed when it lists history", async () => {
+    const { host, data } = loadHost();
+    const folder = join(data, process.platform === "win32" ? "." : "Library/Application Support", "PremiereAgent");
+    mkdirSync(join(folder, "history"), { recursive: true });
+    const ids = ["a", "b"].map((letter) => letter.repeat(32));
+    const file = (id: string) => join(folder, "history", `${id}.json`);
+    const write = (id: string, title: string) => writeFileSync(file(id), JSON.stringify({ id, title, backend: "ClaudeAccount", updated: "2026-12-01T00:00:00.000Z", events: [{ type: "user", text: "cut it" }] }));
+    ids.forEach((id) => write(id, "First"));
+    const lists: any[][] = [];
+    host!.addEventListener("message", (e) => { if (e.data.type === "history") lists.push(e.data.items); });
+    const reads = vi.spyOn(require("fs"), "readFileSync");
+    const list = async () => { reads.mockClear(); host!.postMessage({ type: "history" }); await new Promise((r) => setTimeout(r, 10)); return reads.mock.calls.filter(([name]) => String(name).endsWith(".json") && ids.some((id) => String(name).includes(id))).length; };
+    try {
+      expect(await list()).toBe(2);
+      expect(await list()).toBe(0);
+      write(ids[0], "Renamed elsewhere");
+      expect(await list()).toBe(1);
+      rmSync(file(ids[1]));
+      expect(await list()).toBe(0);
+    } finally { reads.mockRestore(); }
+    expect(lists.map((items) => items.map((item) => item.title).sort())).toEqual([["First", "First"], ["First", "First"], ["First", "Renamed elsewhere"], ["Renamed elsewhere"]]);
+  });
+
+  it("groups saved chats by date and shows the text a search matched", () => {
+    const ui = read("chat-ui.js");
+    const context: any = { Date, Math, String };
+    runInNewContext(["function esc(", "function historyGroup(", "function historyPreview("].map((start) => {
+      const from = ui.indexOf(start);
+      expect(from).toBeGreaterThan(-1);
+      return ui.slice(from, start === "function esc(" ? ui.indexOf("\n", from) : ui.indexOf("\n}", from) + 2);
+    }).join("\n"), context);
+    const daysAgo = (days: number) => { const date = new Date(); date.setHours(12, 0, 0, 0); date.setDate(date.getDate() - days); return date.toISOString(); };
+    expect([0, 1, 6].map((days) => context.historyGroup({ updated: daysAgo(days) }))).toEqual(["Today", "Yesterday", "Previous 7 days"]);
+    expect(context.historyGroup({ updated: "2020-03-15T12:00:00.000Z" })).toContain("2020");
+    expect(context.historyGroup({ updated: daysAgo(40), pinned: true })).toBe("Pinned");
+    const chat = { preview: "last <b>", searchText: "User: please trim the <intro> clip to five seconds\nAssistant: Done" };
+    expect(context.historyPreview(chat, "")).toBe("last &lt;b&gt;");
+    expect(context.historyPreview(chat, "<intro>")).toContain("<mark>&lt;intro&gt;</mark> clip");
+    expect(context.historyPreview(chat, "only in title")).toBe("last &lt;b&gt;");
   });
 
   it("never starts a stopped bridge when a message is sent", async () => {

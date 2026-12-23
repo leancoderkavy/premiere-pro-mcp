@@ -602,16 +602,39 @@ function when(iso) {
   if (days === 1) return `Yesterday ${time}`;
   return d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
+function historyGroup(c) {
+  if (c.pinned) return "Pinned";
+  const d = new Date(c.updated), now = new Date();
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+  if (!(days > 0)) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return "Previous 7 days";
+  return d.toLocaleDateString([], { month: "long", year: "numeric" });
+}
+// While searching, show the message text that matched instead of the last message.
+function historyPreview(c, q) {
+  const text = c.searchText.replace(/\s+/g, " ");
+  const at = q ? text.toLowerCase().indexOf(q) : -1;
+  if (at < 0) return esc(c.preview);
+  const from = Math.max(0, at - 20), end = at + q.length;
+  return (from ? "…" : "") + esc(text.slice(from, at)) + "<mark>" + esc(text.slice(at, end)) + "</mark>" + esc(text.slice(end, end + 120));
+}
 function renderHistory() {
   const items = visibleChats();
+  const q = $("historySearch").value.trim().toLowerCase();
   $("historyCount").textContent = `${items.length} chat${items.length === 1 ? "" : "s"}`;
   const list = $("historyList"); list.innerHTML = "";
   if (!items.length) { list.appendChild(div("hint", historyItems.length ? "No chats match." : "No saved chats yet. Chats are saved as you go.")); return; }
-  const card = div("card");
+  let card = null, group = null;
   items.forEach(c => {
+    if (historyGroup(c) !== group) {
+      group = historyGroup(c);
+      const label = document.createElement("h4"); label.className = "history-group"; label.textContent = group;
+      card = div("card"); list.append(label, card);
+    }
     const r = div("row chat" + (c.current ? " current" : ""));
     const open = document.createElement("button"); open.className = "chat-open";
-    open.innerHTML = `<span class="title">${c.pinned ? "★ " : ""}${esc(c.title || "Untitled")}${c.current ? ' <small class="label-faint">· Open</small>' : ""}</span><span class="preview">${esc(c.preview)}</span><span class="meta">${esc(c.label)} · ${esc(when(c.updated))} · ${c.messages} messages</span>`;
+    open.innerHTML = `<span class="title">${c.pinned ? "★ " : ""}${esc(c.title || "Untitled")}${c.current ? ' <small class="label-faint">· Open</small>' : ""}</span><span class="preview${q ? " match" : ""}">${historyPreview(c, q)}</span><span class="meta">${esc(c.label)} · ${esc(when(c.updated))} · ${c.messages} messages</span>`;
     open.onclick = () => openChat(c.id); open.title = "Continue " + c.title;
     const pin = actionButton(c.pinned ? "★" : "☆", c.pinned ? "Unpin chat" : "Pin chat", () => post({ type: "pinChat", id: c.id }), "icon-x");
     const rename = actionButton("✎", "Rename chat", () => renameChat(c), "icon-x");
@@ -620,7 +643,6 @@ function renderHistory() {
     r.append(open, pin, rename, del);
     card.appendChild(r);
   });
-  list.appendChild(card);
 }
 $("historySearch").addEventListener("input", renderHistory);
 $("historySearch").addEventListener("keydown", e => { if (e.key === "Enter") { const first = visibleChats()[0]; if (first) openChat(first.id); } });
