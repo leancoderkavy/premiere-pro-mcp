@@ -397,6 +397,7 @@ describe("UXP WebSocket bridge rejected-message and cleanup paths", () => {
         close: () => void;
       } | null;
       hello: UxpHello | null;
+      connectedAt: string | null;
     };
     internal.socket = {
       readyState: WebSocket.OPEN,
@@ -412,9 +413,13 @@ describe("UXP WebSocket bridge rejected-message and cleanup paths", () => {
       commands: { "state.get": { supported: true } },
     };
 
+    internal.connectedAt = new Date().toISOString();
+    expect(bridge.getState().connected).toBe(true);
+    const claim = vi.spyOn(bridge, "claim");
     await expect(bridge.request("state.get")).rejects.toMatchObject({
       code: "UXP_SEND_FAILED",
       message: "socket write failed",
     });
+    expect(claim).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+vi.mock("../../src/tools/export-recovery.js", () => ({ recoverableExport: async (script: string, options: unknown) => (await import("../../src/bridge/file-bridge.js")).sendCommand(script, options as never) }));
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";

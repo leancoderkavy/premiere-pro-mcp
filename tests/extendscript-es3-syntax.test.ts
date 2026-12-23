@@ -1,3 +1,4 @@
+vi.mock("../src/tools/export-recovery.js", () => ({ recoverableExport: async (script: string, options: unknown) => (await import("../src/bridge/file-bridge.js")).sendCommand(script, options as never), listExportRecovery: () => ({ records: [], truncated: false }) }));
 import { expect, it, vi } from "vitest";
 vi.mock("../src/bridge/file-bridge.js", () => ({
   sendCommand: vi.fn().mockResolvedValue({ success: false, error: "stop" }),

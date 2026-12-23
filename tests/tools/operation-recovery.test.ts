@@ -1,3 +1,4 @@
+vi.mock("../../src/tools/export-recovery.js", () => ({ listExportRecovery: () => ({ records: [], truncated: false }) }));
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   sendCommand: vi.fn(), inspectHostRecovery: vi.fn(), acknowledgeHostRecovery: vi.fn(), withBridgeWorkflow: vi.fn(async (_options: unknown, work: () => Promise<unknown>) => work()),
