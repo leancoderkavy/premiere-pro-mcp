@@ -95,7 +95,7 @@ import {
   isToolPermitted,
   resolveCapabilities,
 } from "./security/index.js";
-import { capabilitiesForToolInvocation, toolMayChangeState } from "./security/capabilities.js";
+import { capabilitiesForToolInvocation, mayChangePremiere, toolMayChangeState } from "./security/capabilities.js";
 import { EXTENDSCRIPT_REFERENCE } from "./resources/extendscript-reference.js";
 import { getLiveContextResources } from "./resources/live-context-resources.js";
 import { PROJECT_CONTEXT_RESOURCE } from "./context/project-context-resource.js";
@@ -730,8 +730,9 @@ export function createServer(
             // Every call that may change the project records the undo position:
             // anything that needs more than inspect (edit, and also filesystem or
             // export tools such as import_*, relink_*, consolidate_* that add
-            // project items). Only inspect-only calls skip it.
-            const tracksUndo = capabilitiesForToolInvocation(name, callArgs).some((capability) => capability !== "inspect");
+            // project items). Inspect-only calls skip it, and so do tools that
+            // use other authority for outside files but only read Premiere.
+            const tracksUndo = mayChangePremiere(name, callArgs);
             const work = () => runWithExpectedHostTarget(expected_cep_target,
               () => runWithUndoTracking(tracksUndo, () => guardedHandler(toolArgs)));
             const usesHost = deriveToolOperationalCapability(name, tool, capabilities).backends.some(backend => ["cep", "extendscript", "qe", "uxp"].includes(backend));
@@ -751,7 +752,7 @@ export function createServer(
               }
             };
             const result = await runWithExpectedProject(expected_project_path,
-              () => mutating && usesHost && name !== "acknowledge_operation_recovery" ? withBridgeWorkflow(bridgeOptions, protectedHostWork) : work());
+              () => tracksUndo && usesHost && name !== "acknowledge_operation_recovery" ? withBridgeWorkflow(bridgeOptions, protectedHostWork) : work());
             let payloadBytes: number | null = null;
             try { payloadBytes = Buffer.byteLength(JSON.stringify(result.data ?? null)); } catch { /* non-JSON diagnostic */ }
             recordPerformance({ durationMs: Date.now() - startedAt, payloadBytes, stages: currentInvocation()?.stages ?? {}, cacheHit: (result.data as { analysisCache?: { hit?: boolean } } | undefined)?.analysisCache?.hit ?? null });

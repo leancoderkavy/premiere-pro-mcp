@@ -751,7 +751,7 @@ async function executeOwnedCommand(tempDir: string, options: BridgeOptions | und
         finishQueue();
         const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
         if (mutating && !getBridgeCompatibility(options).compatible) return { success: false, data: { mutationOutcome: "not_applied" }, error: "CEP_SCHEMA_INCOMPATIBLE: install the matching CEP panel before editing; no command was dispatched" };
-        if (mutating && inspectHostRecovery(tempDir).recoveryRequired) return { success: false, data: { mutationOutcome: "not_applied", recoveryRequired: true }, error: "HOST_RECOVERY_REQUIRED: inspect current Premiere state and acknowledge the matching recovery revision before another edit" };
+        if (mutating && inspectHostRecovery(tempDir).recoveryRequired) return { success: false, data: { mutationOutcome: "not_applied", recoveryRequired: true }, error: "HOST_RECOVERY_REQUIRED: an earlier edit may or may not have been applied, so edits stay blocked, including after a restart. Call inspect_operation_recovery with backend \"cep\", check the timeline, then call acknowledge_operation_recovery with the recoveryRevision and hostStateRevision it returned" };
         // __refuse proves only that this command changed nothing. An earlier
         // command of the same tool call may already have written.
         const result = await measureStage("host_wait", work);
