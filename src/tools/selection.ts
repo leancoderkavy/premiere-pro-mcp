@@ -8,7 +8,7 @@ function selectionArgumentError(args: { track_type?: string; track_index?: numbe
   return null;
 }
 
-const SELECTION_READBACK = `
+export const SELECTION_READBACK = `
           var selectionTargets = [];
           function selectionWrite(clip, wanted) {
             var found = -1;

@@ -7,6 +7,7 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 }));
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
 import { getAdvancedTools } from "../../src/tools/advanced.js";
 import { getClipboardTools } from "../../src/tools/clipboard.js";
@@ -247,6 +248,22 @@ describe("QE clip lookup by DOM clip start (#642)", () => {
     expect(host.qeA.setName).toHaveBeenCalledWith("Shot_1");
     expect(host.qeB.setName).toHaveBeenCalledWith("Shot_2");
     expectGapUntouched(host);
+  });
+
+  it("batch_rename_clips does not count a clip that already has the wanted name as renamed", async () => {
+    const host = makeHost();
+    const result = await run(host, trackTargeting.batch_rename_clips, { pattern: "{name}", track_type: "video", track_index: 0 });
+    expect(result).toMatchObject({ success: true, data: { renamed: 0, unchanged: 2, verified: true } });
+    expect(host.qeA.setName).not.toHaveBeenCalled();
+  });
+
+  it("batch_rename_clips reports nothing applied when every rename is ignored", async () => {
+    const host = makeHost();
+    host.qeA.setName.mockImplementation(() => { throw new Error("read-only"); });
+    host.qeB.setName.mockImplementation(() => {});
+    const result = await runWithUndoTracking(true, () => run(host, trackTargeting.batch_rename_clips, { pattern: "Shot_{n}", track_type: "video", track_index: 0 }));
+    expect(result).toMatchObject({ success: false, data: { renamed: 0, mutationOutcome: "not_applied" } });
+    expect(result.data.failed).toHaveLength(2);
   });
 
   it("get_qe_clip_info reads the QE clip matching the DOM clip index", async () => {

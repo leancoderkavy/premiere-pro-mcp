@@ -144,9 +144,26 @@ describe("editor-request tools", () => {
       expect(script).toContain("var includeDisabled = false");
       expect(script).toContain("var trackIndexFilter = 0");
       expect(script).toContain("(ordinal - offset) % everyNth !== 0");
-      expect(script).toContain("setSelected(true, true)");
-      expect(script).toContain("verifiedSelected !== chosen.length");
+      expect(script).toContain("selectionWrite(candidate.clip, true)");
+      expect(script).toContain("return selectionReceipt({");
       expect(script).not.toContain("candidatesFrom(seq.audioTracks");
+    });
+
+    it("fails when a clip stays selected after the selection is replaced", async () => {
+      await tools.select_clips_by_pattern.handler({ every_nth: 1, track_type: "video" });
+      const script = String(mockedSendCommand.mock.calls[0][0]);
+      const clip = (nodeId: string, start: number, sticky = false) => {
+        let selected = sticky;
+        return { nodeId, name: nodeId, start: { ticks: String(start * 254016000000) }, end: { ticks: String((start + 2) * 254016000000) },
+          disabled: false, isSelected: () => selected, setSelected: (value: boolean) => { if (!sticky) selected = value; } };
+      };
+      // The video clip is wanted; a stale audio clip ignores deselection.
+      const tracks = (clips: unknown[]) => Object.assign({ numTracks: 1 }, [{ clips: Object.assign({ numItems: clips.length }, clips) }]);
+      const seq = { sequenceID: "s1", videoTracks: tracks([clip("v1", 0)]), audioTracks: tracks([clip("stale", 4, true)]) };
+      const { runInNewContext } = await import("node:vm");
+      const { getHelpersSource } = await import("../../src/bridge/script-builder.js");
+      const result = JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, { app: { project: { activeSequence: seq, sequences: { numSequences: 1, 0: seq } } } })));
+      expect(result).toMatchObject({ success: false, data: { appliedSelected: 1, requestedDeselected: 1, appliedDeselected: 0, verified: false } });
     });
 
     it("compiles a regex filter into the ES3 script", async () => {

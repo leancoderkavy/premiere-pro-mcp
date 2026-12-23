@@ -1567,6 +1567,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
           var track = tracks[${args.track_index}];
           var renamed = 0;
+          var unchanged = 0;
           var failed = [];
           var num = ${startNum};
           var pattern = "${escapeForExtendScript(args.pattern)}";
@@ -1589,17 +1590,26 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var sequenceNumber = "" + num;
             var paddedSequenceNumber = sequenceNumber;
             while (paddedSequenceNumber.length < 2) paddedSequenceNumber = "0" + paddedSequenceNumber;
-            var newName = pattern.split("{n}").join(sequenceNumber).split("##").join(paddedSequenceNumber).split("{name}").join(clip.name);
+            var oldName = String(clip.name);
+            var newName = pattern.split("{n}").join(sequenceNumber).split("##").join(paddedSequenceNumber).split("{name}").join(oldName);
+            num++;
+            // A clip that already has the wanted name needs no write, and a name
+            // that reads back unchanged afterwards does not prove a rename.
+            if (oldName === newName) { unchanged++; continue; }
             try { targets[t].qeClip.setName(newName); } catch(e) {}
             if (String(clip.name) === newName) renamed++;
-            else failed.push({ clip: clip.name, wanted: newName });
-            num++;
+            else failed.push({ clip: oldName, wanted: newName });
           }
 
           if (failed.length) {
-            return __jsonStringify({ success: false, error: failed.length + " clip(s) did not take the new name.", data: { renamed: renamed, failed: failed, pattern: pattern, timelineChanged: renamed > 0 } });
+            var renameFailure = failed.length + " clip(s) did not take the new name.";
+            var renameData = { renamed: renamed, unchanged: unchanged, failed: failed, pattern: pattern };
+            // Every name read back as before, so nothing was renamed.
+            if (!renamed) return __refuse(renameFailure, renameData);
+            renameData.timelineChanged = true;
+            return __jsonStringify({ success: false, error: renameFailure, data: renameData });
           }
-          return __result({ renamed: renamed, pattern: pattern, verified: true });
+          return __result({ renamed: renamed, unchanged: unchanged, pattern: pattern, verified: true });
         `);
         return sendCommand(script, bridgeOptions);
       },
