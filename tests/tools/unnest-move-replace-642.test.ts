@@ -30,6 +30,9 @@ let nodeCounter = 0;
 class FakeItem {
   type = 1;
   marks: Record<number, { in: number; out: number }>;
+  // Live 26.5.2: the private Out column's max is the media end in zero-based
+  // ticks. null models a build that does not report it.
+  mediaEnd: number | null = null;
   constructor(public nodeId: string, public name: string, mediaSeconds: number) {
     this.marks = { 1: { in: 0, out: t(mediaSeconds) }, 2: { in: 0, out: t(mediaSeconds) } };
   }
@@ -44,6 +47,18 @@ class FakeItem {
   // Live 26.5.2: video marks are floored to the media's own frame grid.
   mediaFps: number | null = null;
   getFootageInterpretation() { return { frameRate: this.mediaFps ?? 25 }; }
+  getProjectMetadata() {
+    if (this.mediaEnd === null) return "";
+    const frame = TPS / (this.mediaFps ?? 25);
+    const nominal = Math.round(TPS / frame);
+    const column = (edge: string, ticks: number, extra = "") => {
+      const frames = Math.round(ticks / frame);
+      const seconds = Math.floor(frames / nominal);
+      const timecode = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frames % nominal].map((part) => String(part).padStart(2, "0")).join(":");
+      return `<p:Column.Intrinsic.Video${edge}Point rdf:parseType="Resource"><rdf:value>${timecode}</rdf:value>${extra}<p:frame_rate>${frame}</p:frame_rate></p:Column.Intrinsic.Video${edge}Point>`;
+    };
+    return `<rdf:RDF>${column("In", this.marks[1].in)}${column("Out", this.marks[1].out - frame, `<p:max>${this.mediaEnd}</p:max>`)}</rdf:RDF>`;
+  }
   snapTicks(ticks: number) {
     const fps = this.mediaFps ?? 25;
     const frame = TPS / fps;
@@ -399,6 +414,7 @@ describe("replace_clip keeps the original span (#642)", () => {
     const replacement = new FakeItem("item-new", "New", 10);
     replacement.marks[1] = { in: t(1), out: t(10) };
     replacement.marks[2] = { in: 0, out: 0 };
+    replacement.mediaEnd = t(10);
     const parent = makeSequence("seq-parent", "Main", video, [new FakeTrack("audio")]);
     const app = {
       project: {
@@ -450,6 +466,45 @@ describe("replace_clip keeps the original span (#642)", () => {
     expect(video[0].items).toContain(original);
     expect(video[0].items.some((clip) => clip.projectItem === replacement)).toBe(false);
     expect(replacement.marks[1]).toEqual({ in: t(1), out: t(10) });
+  });
+
+  describe("media shorter than the original clip (3s, replacement In mark at 1s)", () => {
+    it.each([
+      ["2s short", t(2), /New has 1s of media from its In mark, but the original clip is 3s, so the last 2s would run past its end and can play blank/],
+      ["one sequence frame short", t(4) - FRAME, /the last 0\.04s would run past its end and can play blank/],
+      ["ending before its In mark", t(0.5), /New has 0s of media .* the last 3s would run past its end and can play blank/],
+    ])("refuses when %s, before touching marks or the timeline", async (_label, mediaEnd, message) => {
+      const { app, video, original, replacement } = fixture();
+      replacement.mediaEnd = mediaEnd;
+      const setIn = vi.spyOn(replacement, "setInPoint");
+      const setOut = vi.spyOn(replacement, "setOutPoint");
+      const result = await replace(app);
+      expect(result.error).toMatch(/^Replace refused; nothing was changed\. /);
+      expect(result.error).toMatch(message);
+      expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+      expect(setIn).not.toHaveBeenCalled();
+      expect(setOut).not.toHaveBeenCalled();
+      expect(video[0].items).toContain(original);
+      expect(video[0].items).toHaveLength(2);
+    });
+
+    it.each([
+      ["exactly long enough", t(4)],
+      ["short by less than one sequence frame", t(4) - FRAME / 2],
+      ["a still, which reports a limit of about 100 hours", 91445760000000000],
+    ])("accepts media that is %s", async (_label, mediaEnd) => {
+      const { app, replacement } = fixture();
+      replacement.mediaEnd = mediaEnd;
+      expect(await replace(app)).toMatchObject({ success: true, data: { verified: true, outcome: "verified", startSeconds: 2, endSeconds: 5 } });
+    });
+
+    it("does not claim verified when Premiere reports no media end", async () => {
+      const { app, replacement } = fixture();
+      replacement.mediaEnd = null;
+      const result = await replace(app);
+      expect(result).toMatchObject({ success: true, data: { replaced: true, verified: false, outcome: "committed_unverified" } });
+      expect(result.data.warning).toContain("check the end of the new clip for blank frames");
+    });
   });
 
   it("does not claim not_applied when a rejected range leaves source marks changed", async () => {
