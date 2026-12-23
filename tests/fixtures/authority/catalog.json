@@ -5510,5 +5510,21 @@
       "export",
       "filesystem"
     ]
+  },
+  {
+    "tool": "preview_replace_clip_audio",
+    "args": {},
+    "required": [
+      "inspect",
+      "filesystem"
+    ]
+  },
+  {
+    "tool": "replace_clip_audio",
+    "args": {},
+    "required": [
+      "edit",
+      "filesystem"
+    ]
   }
 ]
