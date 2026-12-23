@@ -19,7 +19,7 @@ function fixture(mode = "write") {
   transitions[0].remove.mockImplementation((...args: unknown[]) => { if (args.length !== 2) throw Error("Not Enough Parameters"); if (mode !== "ignore") transitions.splice(0, 1); });
   const track = { transitions, clips: collection([]) };
   const seq = { sequenceID: "sequence", timebase: String(T / 25), videoTracks: { 0: track, numTracks: 1 }, audioTracks: { numTracks: 0 } };
-  const globals = { File: function(this: {fsName:string}, path:string) { this.fsName=path; }, $: {os:"Mac OS"}, app: { enableQE() {}, project: {path:"/project.prproj", documentID:"project", activeSequence: seq } }, qe: { project: { getActiveSequence: () => ({ getVideoTrackAt: () => ({isLocked: () => false, isSyncLocked: () => true}) }) } } };
+  const globals = { File: function(this: {fsName:string}, path:string) { this.fsName=path; }, $: {os:"Mac OS", global: {}}, app: { enableQE() {}, project: {path:"/project.prproj", documentID:"project", activeSequence: seq } }, qe: { project: { getActiveSequence: () => ({ getVideoTrackAt: () => ({isLocked: () => false, isSyncLocked: () => true}) }) } } };
   const run = (script: string) => { parse(script, { ecmaVersion: 3, allowReserved: "never" }); return JSON.parse(runInNewContext(getHelpersSource() + script, globals)); };
   return { transitions, track, seq, run };
 }

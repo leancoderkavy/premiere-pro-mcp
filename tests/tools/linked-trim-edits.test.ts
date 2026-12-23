@@ -14,6 +14,7 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 
 import { probeMediaDurationTicks } from "../../src/tools/media-evidence.js";
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getAdvancedTools } from "../../src/tools/advanced.js";
 import { getTimelineTools } from "../../src/tools/timeline.js";
 import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
@@ -377,8 +378,13 @@ describe("linked edits check every partner before changing anything", () => {
     const h = host();
     setup(h);
     const before = [snap(h.video), snap(h.audio)];
-    const result = await call() as Result;
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining("Nothing was changed") });
+    const result = await runWithUndoTracking(true, call) as Result;
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Nothing was changed"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "trim_clip").outcome).toBe("not_applied");
     expect([snap(h.video), snap(h.audio)]).toEqual(before);
   });
 
@@ -386,7 +392,13 @@ describe("linked edits check every partner before changing anything", () => {
     const { video, audio } = host();
     audio[1].inPoint = { ticks: "0" };
     const before = [snap(video), snap(audio)];
-    await expect(tools.slip_edit.handler({ node_id: "v1", offset_seconds: -1 })).resolves.toMatchObject({ success: false, error: expect.stringContaining("Nothing was changed") });
+    const result = await runWithUndoTracking(true, () => tools.slip_edit.handler({ node_id: "v1", offset_seconds: -1 })) as Result;
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Nothing was changed"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "slip_edit").outcome).toBe("not_applied");
     expect([snap(video), snap(audio)]).toEqual(before);
   });
 
@@ -407,15 +419,29 @@ describe("trim_clip will not extend into a neighbour", () => {
     const { video } = host();
     video[1].end = { ticks: String(25 * TICKS) };
     video[1].outPoint = { ticks: String(25 * TICKS) };
-    const result = await timeline.trim_clip.handler({ node_id: "v1", new_out_seconds: 32, include_linked: false }) as Result;
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining("would overlap the next clip") });
+    const result = await runWithUndoTracking(true, () =>
+      timeline.trim_clip.handler({ node_id: "v1", new_out_seconds: 32, include_linked: false }),
+    ) as Result;
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("would overlap the next clip"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "trim_clip").outcome).toBe("not_applied");
     expect(video[1].snapshot()).toEqual([10, 25, 10, 25]);
   });
 
   it("refuses a head extension that would overlap the previous clip", async () => {
     const { video } = host();
-    const result = await timeline.trim_clip.handler({ node_id: "v1", new_in_seconds: 8, include_linked: false }) as Result;
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining("would overlap the previous clip") });
+    const result = await runWithUndoTracking(true, () =>
+      timeline.trim_clip.handler({ node_id: "v1", new_in_seconds: 8, include_linked: false }),
+    ) as Result;
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("would overlap the previous clip"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "trim_clip").outcome).toBe("not_applied");
     expect(video[1].snapshot()).toEqual([10, 30, 10, 30]);
   });
 
@@ -853,7 +879,13 @@ describe("trim/slip default linked coverage fails closed", () => {
       const { video, audio } = host();
       const writes = [...video, ...audio].flatMap((clip) => [vi.spyOn(clip, "start", "set"), vi.spyOn(clip, "end", "set"), vi.spyOn(clip, "inPoint", "set"), vi.spyOn(clip, "outPoint", "set")]);
       video[1].getLinkedItems = read as typeof video[1]["getLinkedItems"];
-      expect(await edit(operation)).toMatchObject({ success: false, error: expect.stringContaining("Linked membership could not be verified") });
+      const result = await runWithUndoTracking(true, () => edit(operation)) as Result;
+      expect(result).toMatchObject({
+        success: false,
+        error: expect.stringContaining("Linked membership could not be verified"),
+        data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+      });
+      expect(mutationReceipt(false, result.data, { dispatched: true }, operation === "trim" ? "trim_clip" : "slip_edit").outcome).toBe("not_applied");
       for (const write of writes) expect(write).not.toHaveBeenCalled();
     });
     it(operation + " treats a null linkage as an unlinked clip and edits it alone", async () => {

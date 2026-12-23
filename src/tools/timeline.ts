@@ -1868,11 +1868,11 @@ export function getTimelineTools(
           }
           var markTolerance = __itemMarkToleranceTicks(newItem, seq, mediaType);
           var preflight = __itemAcceptsRange(newItem, newIn, newOut, mediaType, markTolerance);
+          if (!preflight.ok && !preflight.marksRestored) {
+            return __error("Replace refused; nothing was changed. " + preflight.error + ", so it cannot fill the original clip's " + __ticksToSeconds(String(span)) + "s span. Trim the clip to the replacement's available length first, or choose a longer item. The In/Out marks of " + newItem.name + " could not be restored. Inspect those marks before another edit.", { mutationOutcome: "unknown", timelineChanged: false, marksRestored: false });
+          }
           if (!preflight.ok) {
-            var rangeRefusal = "Replace refused; nothing was changed. " + preflight.error + ", so it cannot fill the original clip's " + __ticksToSeconds(String(span)) + "s span. Trim the clip to the replacement's available length first, or choose a longer item.";
-            // Marks left behind are a project change the undo index does not show.
-            if (!preflight.marksRestored) return __error(rangeRefusal + " The In/Out marks of " + newItem.name + " could not be restored.");
-            return __refuse(rangeRefusal);
+            return __refuse("Replace refused; nothing was changed. " + preflight.error + ", so it cannot fill the original clip's " + __ticksToSeconds(String(span)) + "s span. Trim the clip to the replacement's available length first, or choose a longer item.");
           }
 
           // Lift the old clip and overwrite exactly its span on the same track.
