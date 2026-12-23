@@ -79,6 +79,17 @@ export function singleStreamOverwriteScript(args: SingleStreamOverwriteArgs): st
         if (!isFinite(from) || !isFinite(to)) return false;
         if (from < rangeEnd - 1 && to > rangeStart + 1) return false;
       }
+      // A transition can reach past its clip's edge into the range; placing a
+      // clip there would cut or remove it.
+      try {
+        var transitionCount = Number(track.transitions.numItems);
+        if (!isFinite(transitionCount)) return false;
+        for (var x = 0; x < transitionCount; x++) {
+          var transitionFrom = parseFloat(track.transitions[x].start.ticks), transitionTo = parseFloat(track.transitions[x].end.ticks);
+          if (!isFinite(transitionFrom) || !isFinite(transitionTo)) return false;
+          if (transitionFrom < rangeEnd - 1 && transitionTo > rangeStart + 1) return false;
+        }
+      } catch (transitionError) { return false; }
       return true;
     }
     function freeRun(tracks, count) {
@@ -178,12 +189,24 @@ export function singleStreamOverwriteScript(args: SingleStreamOverwriteArgs): st
       return __error("overwrite_clip could not verify a ${keep}-only placement. " + problem + " Inspect the timeline before retrying.",
         { outcome: "committed_unverified", verified: false, timelineChanged: null, streams: "${keep}", placedClips: kept, leftoverClips: leftovers, otherTracksUnchanged: otherTracksUnchanged });
     }
-    return __result({
+    var receipt = {
       overwritten: true, verified: true, item: item.name, streams: "${keep}",
       trackIndex: ${keepVideo ? "keepIndex" : "null"}, audioTrackIndex: ${keepVideo ? "null" : "keepIndex"},
       audioTrackAutoSelected: ${!keepVideo && args.trackIndex === "auto_empty"},
       startSeconds: ${args.startSeconds}, placedOnVideoTrack: ${keepVideo}, placedOnAudioTrack: ${!keepVideo},
       placedClips: kept, otherTracksUnchanged: true
-    });
+    };
+    // Same check as a placement of both streams: Premiere moves a source In that
+    // falls between sequence frames to a frame without saying so.
+    var storedRange = null;
+    try { storedRange = item.getProjectMetadata ? __subclipStoredRange(String(item.getProjectMetadata())) : null; } catch (storedRangeError) {}
+    for (var s = 0; storedRange && s < kept.length; s++) {
+      var shift = kept[s].inSeconds - storedRange.inSeconds;
+      if (!(Math.abs(shift) > 0.001)) continue;
+      receipt.sourceInShift = { stream: "${keep}", storedInSeconds: storedRange.inSeconds, placedInSeconds: kept[s].inSeconds, shiftSeconds: shift };
+      receipt.note = "Premiere placed the ${keep} with its source In " + Math.round(Math.abs(shift) * 1000) + " ms " + (shift < 0 ? "earlier" : "later") + " than the item's stored In, because timeline clips start on sequence frames. It may be out of sync with the item's ${drop} by that much. slip_edit snaps to whole sequence frames, so it cannot correct a shift smaller than one frame.";
+      break;
+    }
+    return __result(receipt);
   `);
 }

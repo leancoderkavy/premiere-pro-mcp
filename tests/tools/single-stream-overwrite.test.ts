@@ -18,7 +18,7 @@ type Result = { success: boolean; error?: string; data?: Record<string, any> };
 const at = (seconds: number) => ({ ticks: String(Math.round(seconds * T)), seconds });
 
 /** Tracks behave like Premiere: an overwrite places both streams and cuts whatever is under them. */
-function host(options: { video?: Array<Array<[number, number]>>; audio?: Array<Array<[number, number]>>; picture?: [number, number]; sound?: [number, number]; audioClips?: number | null; removeFails?: boolean; collateral?: boolean; unreadable?: boolean } = {}) {
+function host(options: { video?: Array<Array<[number, number]>>; audio?: Array<Array<[number, number]>>; picture?: [number, number]; sound?: [number, number]; audioClips?: number | null; removeFails?: boolean; collateral?: boolean; unreadable?: boolean; transitions?: Record<string, Array<[number, number]> | null>; metadata?: string } = {}) {
   const { picture = [0, 4], sound = [0, 4], audioClips = 1 } = options;
   let next = 0;
   const lists: { video: Clip[][]; audio: Clip[][] } = { video: [], audio: [] };
@@ -41,8 +41,12 @@ function host(options: { video?: Array<Array<[number, number]>>; audio?: Array<A
   };
   const collection = (list: unknown[]) => new Proxy({}, { get: (_target, key) => (key === "numItems" || key === "numTracks" ? list.length : list[Number(key)]) });
   const locked = new Set<string>();
+  const transitionsOn = (track: string) => {
+    const spans = options.transitions?.[track];
+    return spans === null ? undefined : collection((spans ?? []).map(([a, b]) => ({ start: at(a), end: at(b) })));
+  };
   const tracks = (kind: "video" | "audio") => collection(lists[kind].map((list, index) => ({
-    clips: collection(list), transitions: { numItems: 0 }, isLocked: () => locked.has(`${kind}${index}`),
+    clips: collection(list), transitions: transitionsOn(`${kind}${index}`), isLocked: () => locked.has(`${kind}${index}`),
     overwriteClip: vi.fn((_item: unknown, time: { ticks: string }) => { const start = Number(time.ticks) / T; const [a, b] = kind === "video" ? picture : sound; overwrite(list, start, start + b - a, a); }),
   })));
   for (const kind of ["video", "audio"] as const) lists[kind] = (options[kind] ?? [[], [], []]).map((spans) => { const list: Clip[] = []; for (const [a, b] of spans) list.push(make(list, a, b, "other")); return list; });
@@ -50,6 +54,7 @@ function host(options: { video?: Array<Array<[number, number]>>; audio?: Array<A
     nodeId: "item", name: "Interview",
     getInPoint: (kind: number) => { if (options.unreadable) throw new Error("no"); return at((kind === 1 ? picture : sound)[0]); },
     getOutPoint: (kind: number) => at((kind === 1 ? picture : sound)[1]),
+    ...(options.metadata ? { getProjectMetadata: () => options.metadata } : {}),
     getAudioChannelMapping: audioClips === null ? undefined : { audioClipsNumber: audioClips },
   };
   const overwriteClip = vi.fn((_item: unknown, time: string, v: number, a: number) => {
@@ -106,6 +111,33 @@ describe("overwrite_clip streams", () => {
     const h = host({ audio: [[[0, 2], [6, 9]]] });
     expect(await run({ start_seconds: 2, streams: "video" })).toMatchObject({ success: true });
     expect(h.spans("audio")).toEqual([["other:0-2", "other:6-9"]]);
+  });
+
+  it.each([
+    ["reaches into the range", { audio0: [[1.8, 2.2]] }, 1],
+    ["ends where the range starts", { audio0: [[1.6, 2]] }, 0],
+    ["cannot be read", { audio0: null }, 1],
+  ] as Array<[string, Record<string, Array<[number, number]> | null>, number]>)("picks a parking track with transitions in mind when one %s", async (_label, transitions, expected) => {
+    const h = host({ audio: [[[0, 2]], []], transitions });
+    expect(await run({ start_seconds: 2, streams: "video" })).toMatchObject({ success: true });
+    expect(h.overwriteClip).toHaveBeenCalledWith(expect.anything(), expect.any(String), 0, expected);
+  });
+
+  it("refuses when the only free track has a transition in the range", async () => {
+    const h = host({ audio: [[[0, 2]]], transitions: { audio0: [[1.8, 2.2]] } });
+    expect(await run({ start_seconds: 2, streams: "video" })).toMatchObject({ success: false, data: { code: "NO_EMPTY_AUDIO_TRACK", mutationOutcome: "not_applied" } });
+    expect(h.overwriteClip).not.toHaveBeenCalled();
+  });
+
+  it("reports a source In that Premiere moved to a frame", async () => {
+    // A sample-cut audio subclip: stored In 4 s + 13425 samples at 48 kHz.
+    const point = (name: string, time: string) => `<x:Column.Intrinsic.${name}><rdf:value>${time}</rdf:value><x:frame_rate>10160640000</x:frame_rate></x:Column.Intrinsic.${name}>`;
+    const metadata = `<x:Column.Intrinsic.MediaTimebase>48000 Hz</x:Column.Intrinsic.MediaTimebase>${point("AudioInPoint", "00:00:04:13425")}${point("AudioOutPoint", "00:00:08:13424")}`;
+    host({ picture: [0, 0], sound: [4.25, 8.25], metadata });
+    const result = await run({ streams: "audio" });
+    expect(result).toMatchObject({ success: true, data: { verified: true, sourceInShift: { stream: "audio", placedInSeconds: 4.25 }, note: expect.stringContaining("30 ms earlier") } });
+    host({ picture: [0, 0], sound: [4 + 13425 / 48000, 8 + 13425 / 48000], metadata });
+    expect((await run({ streams: "audio" })).data).not.toHaveProperty("sourceInShift");
   });
 
   it("places a silent item's picture without needing an audio track", async () => {
