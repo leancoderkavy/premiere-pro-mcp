@@ -72,4 +72,25 @@ describe("After Effects connector inside the Dynamic Link render engine", () => 
     expect(load({ ancestry: renderEngine, psFails: true, isRenderEngine: "true" }).timers).toHaveLength(0);
     expect(load({ ancestry: renderEngine, psFails: true, isRenderEngine: "false" }).timers).toHaveLength(1);
   });
+
+  it("creates the connector when window Buffer is missing after a reload (#1041)", () => {
+    const FakeBuffer = function FakeBuffer() {};
+    const modules: Record<string, unknown> = {
+      fs: { readdirSync: () => [], writeFileSync() {}, renameSync() {}, existsSync: () => false, unlinkSync() {} },
+      path, os: { platform: () => "darwin", tmpdir: () => "/tmp" },
+      process: { pid: 100, env: {} },
+      child_process: { execFileSync: () => `  1 CEPHtmlEngine\n` },
+      buffer: { Buffer: FakeBuffer },
+    };
+    const elements: Record<string, { value: string; textContent: string; style: Record<string, string> }> = {};
+    const element = (id: string) => (elements[id] ??= { value: "", textContent: "", style: {} });
+    class CSInterface { evalScript(_script: string, callback: (result: string) => void) { callback("false"); } }
+    expect(() => runInNewContext(source, {
+      cep_node: { require: (name: string) => modules[name], Buffer: FakeBuffer },
+      document: { getElementById: element },
+      localStorage: { getItem: () => null, setItem() {} },
+      MCPBridgeDirectorySecurity: { createBridgeDirectorySecurity: () => ({ ensurePrivateBridgeDirectory: (dir: string) => dir }) },
+      CSInterface, window: {}, setTimeout: () => 1, setInterval: () => 1, clearInterval() {}, Date,
+    })).not.toThrow();
+  });
 });
