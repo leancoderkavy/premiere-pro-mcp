@@ -1,3 +1,4 @@
+import { EFFECT_UNIT_HELPERS, annotateEffectUnits, annotateEffectWriteUnits } from "./effect-parameter-units.js";
 import { requiredArgumentError } from "../security/required-arguments.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
@@ -66,7 +67,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
   return {
     get_effect_properties: {
       description:
-        "List all properties of a specific effect on a clip, including current values. Values are what Premiere's scripting API returns, not necessarily the units shown in Effect Controls. Effects on audio clips (anything other than the built-in Volume, Channel Volume, Panner and Balance) usually use normalized 0-1 values. Each numeric property reports valueScale (normalized_0_1 or host_raw_unknown), parameterScale summarises the values seen (normalized_0_1, host_raw_unknown, mixed or unknown), and the result carries a warning, because Adobe does not document the mapping to Hz, dB or ms. Calibrate audio effect changes by rendering. Volume > Level also reports displayValue in dB.",
+        "List all properties of a specific effect on a clip, including raw values and display_value/unit for established intrinsic Volume Level and Motion Scale/Position/Rotation mappings. Every mapping carries its evidence; unknown curves remain raw. Values are what Premiere's scripting API returns, not necessarily the units shown in Effect Controls. Effects on audio clips (anything other than the built-in Volume, Channel Volume, Panner and Balance) usually use normalized 0-1 values. Each numeric property reports valueScale (normalized_0_1 or host_raw_unknown), parameterScale summarises the values seen (normalized_0_1, host_raw_unknown, mixed or unknown), and the result carries a warning, because Adobe does not document the mapping to Hz, dB or ms. Calibrate audio effect changes by rendering. Volume > Level also reports displayValue in dB.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -84,7 +85,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { node_id: string; effect_name: string }) => {
         const refused = requiredArgumentError({ required: ["node_id", "effect_name"], properties: { node_id: { type: "string" }, effect_name: { type: "string" } } }, args);
         if (refused) return refused;
-        const script = buildToolScript(`
+        const script = buildToolScript(`${EFFECT_UNIT_HELPERS}
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
           if (!result) return __refuse("Clip not found");
           
@@ -129,19 +130,20 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           
           return __result({
             effect: comp.displayName,
+            unitContext: __effectUnitContext(),
             matchName: comp.matchName,
             trackType: result.trackType,
             builtInComponent: result.trackType === "audio" ? __isIntrinsicAudioComponent(comp) : __isBuiltInComponent(comp),
             properties: props
           });
         `);
-        return annotateEffectPropertiesResult(await sendCommand(script, bridgeOptions));
+        return annotateEffectUnits(annotateEffectPropertiesResult(await sendCommand(script, bridgeOptions)));
       },
     },
 
     set_effect_property: {
       description:
-        "Set one effect property. Duplicate names require property_index from get_effect_properties. Colour values use [alpha, red, green, blue] and the lossless colour API; keyframed writes are refused. Readback reports verified, failed or committed_unverified; unreadable values are never reported as applied. Audio effect parameters (effects on audio clips other than built-in Volume, Channel Volume, Panner and Balance) take Premiere's normalized 0-1 value, not Hz, dB or ms; a number outside 0-1 is refused before the write when the current value is inside 0-1, unless allow_out_of_range_audio_value is true. valueScale describes the returned value; requestedValueScale is added when the request was on a different scale. Calibrate audio changes by rendering.",
+        "Set one effect property. value_unit defaults to raw; display accepts only established intrinsic Volume Level dB and Motion Scale percent, Rotation degrees or Position pixels. Unknown effect curves refuse display writes before mutation, including when a raw audio override is requested. Duplicate names require property_index from get_effect_properties. Colour values use [alpha, red, green, blue] and the lossless colour API; keyframed writes are refused. Readback reports verified, failed or committed_unverified; unreadable values are never reported as applied. Audio effect parameters (effects on audio clips other than built-in Volume, Channel Volume, Panner and Balance) take Premiere's normalized 0-1 value, not Hz, dB or ms; a number outside 0-1 is refused before the write when the current value is inside 0-1, unless allow_out_of_range_audio_value is true. valueScale describes the returned value; requestedValueScale is added when the request was on a different scale. Calibrate audio changes by rendering.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -158,6 +160,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
             description: "Display name of the property; duplicate names require property_index.",
           },
           property_index: propertyIndexParameter(),
+          value_unit:{type:"string",enum:["raw","display"],description:"Default raw retains existing values. Display uses only an established exact component/property mapping; inspect display_value/unit and unit_mapping first. Unknown curves refuse."},
           value: {
             type: ["number", "string", "boolean", "array", "object"],
             maxLength: 8192,
@@ -176,7 +179,8 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
         },
         required: ["node_id", "effect_name", "property_name", "value"],
       },
-      handler: async (args: { node_id: string; effect_name: string; property_name: string; property_index?: number; value: number | string | boolean | number[] | Record<string, unknown>; allow_out_of_range_audio_value?: boolean }) => {
+      handler: async (args: { node_id: string; effect_name: string; property_name: string; property_index?: number; value: number | string | boolean | number[] | Record<string, unknown>; allow_out_of_range_audio_value?: boolean; value_unit?: "raw" | "display" }) => {
+        if(args.value_unit!==undefined&&args.value_unit!=="raw"&&args.value_unit!=="display")return {success:false,error:"value_unit must be raw or display",data:{outcome:"not_applied",mutationAttempted:false}};
         const indexError = propertyIndexError(args.property_index);
         if (indexError) return { success: false, error: indexError };
         if (args.allow_out_of_range_audio_value !== undefined && typeof args.allow_out_of_range_audio_value !== "boolean") {
@@ -199,7 +203,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
             : typeof args.value === "string"
               ? `"${escapeForExtendScript(args.value)}"`
               : String(args.value);
-        const script = buildToolScript(`
+        const script = buildToolScript(`${EFFECT_UNIT_HELPERS}
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
           if (!result) return __refuse("Clip not found");
           
@@ -219,8 +223,10 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           if (!prop) return __refuse("Property not found: ${escapeForExtendScript(args.property_name)}");
 
           var requestedValue = ${requestedValue};
+          var requestedDisplayValue = ${args.value_unit === "display" ? requestedValue : "null"};
+          if (${args.value_unit === "display" ? "true" : "false"}) {var converted=__effectDisplayToRaw(comp,prop,requestedValue);if(!converted.ok)return __refuse(converted.error,{outcome:"not_applied",mutationOutcome:"not_applied",mutationAttempted:false,timelineChanged:false,value_unit:"display"});requestedValue=converted.value;}
           var builtInComponent = result.trackType === "audio" ? __isIntrinsicAudioComponent(comp) : __isBuiltInComponent(comp);
-          var scaleFields = { trackType: result.trackType, builtInComponent: builtInComponent, effectDisplayName: String(comp.displayName), matchName: __componentMatchName(comp), propertyDisplayName: String(prop.displayName) };
+          var scaleFields = { unitContext:__effectUnitContext(),value_unit:"${escapeForExtendScript(args.value_unit ?? "raw")}",requested_display_value:requestedDisplayValue,trackType: result.trackType, builtInComponent: builtInComponent, effectDisplayName: String(comp.displayName), matchName: __componentMatchName(comp), propertyDisplayName: String(prop.displayName) };
           function __withScaleFields(data) {
             for (var scaleKey in scaleFields) if (scaleFields.hasOwnProperty(scaleKey)) data[scaleKey] = scaleFields[scaleKey];
             return data;
@@ -293,6 +299,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
             return actual === expected;
           }
           var parameterVerified = readbackAvailable && __sameParameterValue(readbackValue, requestedValue);
+          if (${args.value_unit === "display" ? "true" : "false"} && parameterVerified) parameterVerified=__effectDisplayMatches(comp,prop,readbackValue,requestedDisplayValue);
           var parameterData = {
             set: readbackAvailable ? parameterVerified : null,
             verified: parameterVerified,
@@ -303,7 +310,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
             propertyIndex: resolvedProperty.index,
             value: readbackAvailable ? readbackValue : null,
             requestedValue: requestedValue,
-            readbackVerified: readbackAvailable && __sameParameterValue(readbackValue, requestedValue),
+            readbackVerified: readbackAvailable && __sameParameterValue(readbackValue, requestedValue) && parameterVerified,
             verification: readbackAvailable
               ? "Premiere parameter readback only; verify playback or exported frames before delivery."
               : "Premiere accepted the parameter write, but this property did not expose a readback value. Verify playback or exported frames before delivery."
@@ -312,7 +319,7 @@ export function getKeyframeTools(bridgeOptions: BridgeOptions) {
           if (readbackAvailable && !parameterVerified) return __error("Premiere parameter readback does not match the requested value.", parameterData);
           return __result(parameterData);
         `);
-        return annotateSetEffectPropertyResult(await sendCommand(script, bridgeOptions));
+        return annotateEffectWriteUnits(annotateSetEffectPropertyResult(await sendCommand(script, bridgeOptions)));
       },
     },
 

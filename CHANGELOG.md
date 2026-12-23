@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Report evidence-backed display units for intrinsic Volume Level and Motion parameters, accept explicit display-unit writes with readback, and refuse unverified effect curves while preserving raw values.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
