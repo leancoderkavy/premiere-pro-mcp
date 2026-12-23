@@ -98,8 +98,10 @@ function audioTransitionScript(
     "var qeSeq = qe.project.getActiveSequence();",
     "if (!seq || !qeSeq) return __refuse('No active sequence; no audio transition was attempted.');",
     ...target,
-    "var track = seq.audioTracks[trackIndex];",
-    "var qeTrack = qeSeq.getAudioTrackAt(trackIndex);",
+    "var track = trackIndex < seq.audioTracks.numTracks ? seq.audioTracks[trackIndex] : null;",
+    // QE throws "Unknown error exception" for an index past the last track.
+    "var qeTrack = null;",
+    "if (track) { try { qeTrack = qeSeq.getAudioTrackAt(trackIndex); } catch (qeTrackError) { qeTrack = null; } }",
     "if (!track || !qeTrack) return __refuse('Audio track not found; nothing was changed.');",
     "var frameTicks = Number(seq.timebase);",
     "if (!isFinite(frameTicks) || frameTicks <= 0 || frameTicks > TICKS_PER_SECOND) return __refuse('Invalid sequence frame grid; nothing was changed.');",
