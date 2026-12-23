@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Starting a second MCP session no longer deletes the first session's in-flight Premiere command or its result. Startup cleanup removed every command file in the shared bridge folder, so the first session could time out with an unknown outcome. It now leaves the files alone while a live session owns Premiere, and keeps a busy marker that the panel is still refreshing, so `get_bridge_telemetry` does not report a blocked Premiere as idle. Cleanup removes only bridge file shapes (any `cmd_*.jsx` a panel would run, and staged, claimed, response and busy files of bridge command IDs); other files in the folder, such as `cmd_notes.txt`, are kept.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
