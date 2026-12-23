@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `overwrite_clip` accepts `streams: "video"` or `"audio"` to place only an item's picture or only its sound (#977). Premiere always places both, so the other stream goes to an unlocked track that is empty for the whole range and is removed again. Every clip on the other tracks is compared before and after, and the call refuses before any change when there is no free track.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
