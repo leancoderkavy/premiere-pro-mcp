@@ -1,3 +1,4 @@
+import { parse } from "acorn";
 import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { runInNewContext } from "node:vm";
@@ -356,6 +357,50 @@ describe("duplicate_clip verification", () => {
 
   // 29.97 fps: Premiere places the copy one frame short of the original's end.
   const frame = 8475667200;
+  it.each(["linked", "two channels", "late", "wrong in", "no links", "extra sound", "removed", "unreadable track"])("checks duplicate membership and occupancy (%s)", async mode => {
+    const time = (n: number) => ({ ticks: String(n * frame) });
+    const item = {
+      nodeId: "media", getInPoint: () => time(0), getOutPoint: () => time(100),
+      setInPoint: vi.fn(), setOutPoint: vi.fn(),
+    };
+    const clip = (nodeId: string) => ({ nodeId, projectItem: item, start: time(0), end: time(100), inPoint: time(0), outPoint: time(100) });
+    const paired = !["extra sound", "removed"].includes(mode);
+    const video = { ...clip("c1"), getLinkedItems: () => paired ? { numItems: 1, 0: sound } : null };
+    const sound = clip("s1");
+    const track = (...items: unknown[]) => ({ clips: { ...items, numItems: items.length } });
+    const videoDest = mode === "unreadable track" ? track({ ...clip("keep"), start: { ticks: "?" } }) : track();
+    const audioDest = track();
+    const sequence = {
+      timebase: String(frame),
+      videoTracks: { numTracks: 2, 0: track(video), 1: videoDest },
+      audioTracks: { numTracks: 2, 0: track(sound), 1: audioDest },
+      overwriteClip: vi.fn(() => {
+        const picture = { ...clip("v2"), getLinkedItems: () => mode === "no links" ? null
+          // A clip with two mono channels links to both audio clips.
+          : mode === "two channels" ? { numItems: 2, 0: { nodeId: "a3" }, 1: { nodeId: "a2" } } : { numItems: 1, 0: { nodeId: "a2" } } };
+        const audio = { ...clip("a2"), getLinkedItems: () => ({ numItems: 1, 0: picture }),
+          remove: () => { if (mode === "removed") audioDest.clips = track().clips; } };
+        if (mode === "late") audio.start = time(2);
+        if (mode === "wrong in") audio.inPoint = time(2);
+        videoDest.clips = track(picture).clips;
+        audioDest.clips = track(audio).clips;
+      }),
+    };
+    mockedSendCommand.mockImplementationOnce(async script => {
+      parse(script, { ecmaVersion: 3 });
+      return JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, { app: { project: { activeSequence: sequence } }, Time: class { ticks = "0"; } })));
+    });
+    const result = await runWithUndoTracking(true, () => timeline.duplicate_clip.handler({ node_id: "c1" }));
+    if (mode === "unreadable track") {
+      expect(sequence.overwriteClip).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    } else if (mode === "linked" || mode === "two channels" || mode === "removed") {
+      expect(result).toMatchObject({ success: true, data: { verified: true } });
+    } else {
+      expect(result).toMatchObject({ success: false, data: { outcome: "committed_unverified", verified: false } });
+    }
+  });
+
   function oneFrameShortHost(endSettable: boolean) {
     const originalEnd = 677 * frame;
     const item = {

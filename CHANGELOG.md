@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `duplicate_clip` checks more before it reports a copy as verified. A clip on a candidate track whose start or end cannot be read now counts as occupying that track, so the copy is not written over it. When the original had no linked partner and Premiere placed the other stream anyway, the tool reads the tracks again after removing it and fails if it is still there. A linked copy must match the original partner's start, end and source In, and the two copies must list each other as linked. On Premiere 26.5.2 duplicating a clip whose sound had been trimmed shorter than its picture gave the copy the full-length sound and still reported verified; it now reports `committed_unverified`.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

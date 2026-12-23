@@ -1387,7 +1387,9 @@ export function getTimelineTools(
               var busy = false;
               for (var c = 0; c < tracks[t].clips.numItems; c++) {
                 var other = tracks[t].clips[c];
-                if (parseFloat(other.start.ticks) < endTicks - 1 && parseFloat(other.end.ticks) > startTicks + 1) { busy = true; break; }
+                var occupiedStart = parseFloat(other.start.ticks), occupiedEnd = parseFloat(other.end.ticks);
+                if (!isFinite(occupiedStart) || !isFinite(occupiedEnd) || occupiedEnd <= occupiedStart ||
+                    (occupiedStart < endTicks - 1 && occupiedEnd > startTicks + 1)) { busy = true; break; }
               }
               if (!busy) return t;
             }
@@ -1483,8 +1485,15 @@ export function getTimelineTools(
           if (placeError) return __error("Premiere rejected the duplicate: " + placeError, { outcome: "committed_unverified", verified: false, marksRestored: true, timelineChanged: survivingCopyIds.length ? true : null, survivingCopyIds: survivingCopyIds, markRestore: markRestore });
 
           // Keep only what the original clip had: drop the other media kind when it had no linked partner.
-          if (isVideo && !partner && newAudio) { try { newAudio.remove(false, false); } catch (dropAudio) {} newAudio = null; }
-          if (!isVideo && !partner && newVideo) { try { newVideo.remove(false, false); } catch (dropVideo) {} newVideo = null; }
+          var unwanted = !partner && (isVideo ? newAudio : newVideo);
+          if (unwanted) {
+            try { unwanted.remove(false, false); } catch (dropError) {}
+            newVideo = videoTarget >= 0 ? newClipOn(seq.videoTracks[videoTarget], beforeVideo) : null;
+            newAudio = audioTarget >= 0 ? newClipOn(seq.audioTracks[audioTarget], beforeAudio) : null;
+            if (isVideo ? newAudio : newVideo) return __error("The extra duplicate stream remains on the timeline. Inspect both tracks.", {
+              verified: false, outcome: "committed_unverified", timelineChanged: true, extraNodeId: String(unwanted.nodeId)
+            });
+          }
 
           var primary = isVideo ? newVideo : newAudio;
           if (!primary) return __jsonStringify({ success: false, error: "Premiere did not place the duplicate on the expected track, and the final timeline change state is unknown. Inspect the timeline before retrying.", data: { outcome: "committed_unverified", verified: false, timelineChanged: null } });
@@ -1531,7 +1540,19 @@ export function getTimelineTools(
           // Audio source In must match within half a sample; video uses its media frame.
           var inTolerance = markMediaType === 2 ? TICKS_PER_SECOND / __itemAudioSampleRate(item) / 2 : (mixedRate ? Math.max(frameTicks, mediaFrameTicks) / 2 : frameTicks / 2);
           var sourceIn = { requestedSeconds: __ticksToSeconds(inTicks), appliedSeconds: __ticksToSeconds(primary.inPoint.ticks), corrected: inCorrected, snappedToMediaFrame: inDrift >= frameTicks / 2 && inDrift < inTolerance };
-          var linkedVerified = !partner || (!!linkedCopy && Math.abs(parseFloat(linkedCopy.end.ticks) - endTicks) < frameTicks / 2);
+          function pairedWith(first, second) {
+            try {
+              // A clip can link to several audio channels, so look for the partner among them.
+              var links = __linkedClipIds(first);
+              for (var pl = 0; pl < links.length; pl++) if (links[pl] === String(second.nodeId)) return true;
+              return false;
+            } catch (readLinksError) { return false; }
+          }
+          var linkedVerified = !partner || (!!linkedCopy &&
+            Math.abs(parseFloat(linkedCopy.start.ticks) - parseFloat(partner.clip.start.ticks)) < frameTicks / 2 &&
+            Math.abs(parseFloat(linkedCopy.end.ticks) - parseFloat(partner.clip.end.ticks)) < frameTicks / 2 &&
+            Math.abs(parseFloat(linkedCopy.inPoint.ticks) - parseFloat(partner.clip.inPoint.ticks)) < inTolerance &&
+            pairedWith(primary, linkedCopy) && pairedWith(linkedCopy, primary));
           function describe(c, type, index) {
             return c ? { nodeId: String(c.nodeId), trackType: type, trackIndex: index, startSeconds: __ticksToSeconds(c.start.ticks), endSeconds: __ticksToSeconds(c.end.ticks), inSeconds: __ticksToSeconds(c.inPoint.ticks) } : null;
           }
