@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- The `disabledClips` count in `get_timeline_summary` now includes disabled audio clips as well as video clips. Muted tracks alone do not increase the count.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

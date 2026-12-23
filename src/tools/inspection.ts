@@ -905,7 +905,7 @@ export function getInspectionTools(bridgeOptions: BridgeOptions) {
     },
 
     get_timeline_summary: {
-      description: "Get a human-readable summary of the timeline: total duration, clip count per track, total gaps, coverage percentage, used media files, effect usage, and marker overview. Great for a quick understanding of sequence state.",
+      description: "Get a human-readable summary of the timeline: total duration, clip count per track, total gaps, coverage percentage, used media files, effect usage, and marker overview. disabledClips counts disabled video and audio track items separately. Muting a track does not disable its clips.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -988,6 +988,7 @@ export function getInspectionTools(bridgeOptions: BridgeOptions) {
             for (var c = 0; c < track.clips.numItems; c++) {
               totalAudioClips++;
               var aClip = track.clips[c];
+              if (__isClipDisabled(aClip)) disabledClips++;
               try {
                 if (aClip.projectItem) {
                   var srcName = aClip.projectItem.name;
