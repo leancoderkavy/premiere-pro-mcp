@@ -88,6 +88,7 @@ function __sourceWindowError(clip, physicalEnd, proposedIn, proposedOut, label) 
   var limit = Math.max(physicalEnd, outside);
   if (proposedIn === null) proposedIn = inside;
   if (proposedOut === null) proposedOut = outside;
+  if (isFinite(proposedIn) && proposedIn < 0) return "Clip " + String(clip.nodeId) + " has only " + __ticksToSeconds(inside) + "s of unused source before its current In, but this edit needs " + __ticksToSeconds(inside - proposedIn) + "s (invalid adjacent source range). Use a smaller offset; nothing was changed.";
   if (!isFinite(proposedIn) || !isFinite(proposedOut) || proposedIn < 0 || proposedIn >= physicalEnd || proposedOut <= proposedIn) return "Proposed " + label + " source window is invalid (invalid adjacent source range); nothing was changed.";
   if (proposedOut > limit) return "Proposed " + label + " source window would exceed physical media duration (real media duration limit), over its physical end by " + (proposedOut - physicalEnd) + " ticks (" + __ticksToSeconds(proposedOut - physicalEnd) + "s), exceeding existing padding by " + (proposedOut - limit) + " ticks. Nothing was changed.";
   return null;

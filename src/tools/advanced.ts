@@ -162,10 +162,10 @@ export function getAdvancedTools(
             var beforeIncomingIn = String(outgoing.inPoint.ticks);
             var expectedOut = __tickDigits(parseFloat(beforeOut) + offsetTicks);
             var expectedIncomingIn = __tickDigits(parseFloat(beforeIncomingIn) + offsetTicks);
-            if (!expectedOut || !expectedIncomingIn) return __editFail("The requested roll source range is not a valid tick value.");
             if (!sourceEnds[String(result.clip.nodeId)] || !sourceEnds[String(outgoing.nodeId)]) return __editFail("Adjacent edit target changed after source inspection; nothing was changed.");
-            var rollWindowError = __sourceWindowError(result.clip, sourcePhysicalEnds[String(result.clip.nodeId)], parseFloat(result.clip.inPoint.ticks), parseFloat(expectedOut), "roll target") || __sourceWindowError(outgoing, sourcePhysicalEnds[String(outgoing.nodeId)], parseFloat(expectedIncomingIn), parseFloat(outgoing.outPoint.ticks), "roll neighbour");
+            var rollWindowError = __sourceWindowError(result.clip, sourcePhysicalEnds[String(result.clip.nodeId)], parseFloat(result.clip.inPoint.ticks), parseFloat(beforeOut) + offsetTicks, "roll target") || __sourceWindowError(outgoing, sourcePhysicalEnds[String(outgoing.nodeId)], parseFloat(beforeIncomingIn) + offsetTicks, parseFloat(outgoing.outPoint.ticks), "roll neighbour");
             if (rollWindowError) return __editFail(rollWindowError);
+            if (!expectedOut || !expectedIncomingIn) return __editFail("The requested roll source range is not a valid tick value.");
             if (checkOnly) return __editOk({ checked: true, affectedNodeIds: [String(result.clip.nodeId), String(outgoing.nodeId)],
               transitionScopes: [{ type: result.trackType, index: result.trackIndex, start: Math.min(parseFloat(beforeEnd), newCutTicks), end: Math.max(parseFloat(beforeEnd), newCutTicks) }] });
 

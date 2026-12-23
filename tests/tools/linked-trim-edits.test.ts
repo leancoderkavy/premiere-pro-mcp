@@ -14,6 +14,7 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 
 import { probeMediaDurationTicks } from "../../src/tools/media-evidence.js";
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getAdvancedTools } from "../../src/tools/advanced.js";
 import { getTimelineTools } from "../../src/tools/timeline.js";
 import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
@@ -1016,5 +1017,18 @@ describe("existing terminal frame padding", () => {
   it("refuses padding when the sequence frame grid is unreadable", async () => {
     const h = padded(); h.seq.timebase = "unreadable";
     expect(await tools.roll_edit.handler({ node_id: "v1", offset_seconds: 0.5005 })).toMatchObject({ success: false, error: expect.stringMatching(/frame grid/i) });
+  });
+
+  it.each(["roll_edit", "slide_edit"] as const)("%s names the missing source when the incoming clip starts at its media start", async (operation) => {
+    const { video, audio } = host();
+    for (const clip of [video[2], audio[2]]) { clip.inPoint = { ticks: String(0.4 * TICKS) }; clip.outPoint = { ticks: String(30.4 * TICKS) }; }
+    const before = [...video, ...audio].map((clip) => clip.snapshot());
+    const result = await runWithUndoTracking(true, () => tools[operation].handler({ node_id: "v1", offset_seconds: -1 })) as Result;
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("v2 has only 0.4s of unused source before its current In");
+    expect(result.error).toContain("needs 1s");
+    expect(result.error).not.toContain("tick value");
+    expect(result.data).toMatchObject({ mutationOutcome: "not_applied" });
+    expect([...video, ...audio].map((clip) => clip.snapshot())).toEqual(before);
   });
 });
