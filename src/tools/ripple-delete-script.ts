@@ -1,7 +1,7 @@
 /**
  * Script body for an explicit, verified ripple delete of one clip (plus its
- * linked partners) in the active sequence. Pre-QE lookup failures use __refuse
- * so a stale clip ID does not lock later edits. Returns via __result/__refuse/
+ * linked partners) in the active sequence. Pre-write refusals use __refuse
+ * so a stale clip ID or blocked preflight does not lock later edits. Returns via __result/__refuse/
  * __error, so run it as a whole tool script or inside its own function. `nodeId`
  * must already be escaped for ExtendScript.
  */
@@ -42,7 +42,7 @@ export function rippleDeleteScriptBody(options: {
           // Sync-lock state is only exposed through QE, not the public DOM.
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE); cannot read sync-lock state, so the set of tracks to shift cannot be determined safely.");
+          if (!qeSeq) return __refuse("No active sequence (QE); cannot read sync-lock state, so the set of tracks to shift cannot be determined safely.");
 
           function qeTrackFor(type, idx) {
             return type === "video" ? qeSeq.getVideoTrackAt(idx) : qeSeq.getAudioTrackAt(idx);
@@ -74,7 +74,7 @@ export function rippleDeleteScriptBody(options: {
               if (qv && typeof qv.isSyncLocked === "function") slv = !!qv.isSyncLocked();
             } catch (e1) { slv = null; }
             if (slv === null) {
-              return __error("Ripple delete refused; nothing was changed. Could not read isSyncLocked() on video track " + ti + ". Pass scope 'own_track' to shift only the clip's track (this will desync other tracks).");
+              return __refuse("Ripple delete refused; nothing was changed. Could not read isSyncLocked() on video track " + ti + ". Pass scope 'own_track' to shift only the clip's track (this will desync other tracks).");
             }
             if (slv) addPart("video", ti, false);
           }
@@ -86,7 +86,7 @@ export function rippleDeleteScriptBody(options: {
               if (qa && typeof qa.isSyncLocked === "function") sla = !!qa.isSyncLocked();
             } catch (e2) { sla = null; }
             if (sla === null) {
-              return __error("Ripple delete refused; nothing was changed. Could not read isSyncLocked() on audio track " + ti + ". Pass scope 'own_track' to shift only the clip's track (this will desync other tracks).");
+              return __refuse("Ripple delete refused; nothing was changed. Could not read isSyncLocked() on audio track " + ti + ". Pass scope 'own_track' to shift only the clip's track (this will desync other tracks).");
             }
             if (sla) addPart("audio", ti, false);
           }
@@ -118,12 +118,12 @@ export function rippleDeleteScriptBody(options: {
               } catch (e3) { lk = null; }
             }
             if (lk === null) {
-              return __error("Ripple delete refused; nothing was changed. Could not read isLocked() on " + parts[pi].type + " track " + parts[pi].index + ". Unlock them or use scope 'own_track' (which will desync other tracks).");
+              return __refuse("Ripple delete refused; nothing was changed. Could not read isLocked() on " + parts[pi].type + " track " + parts[pi].index + ". Unlock them or use scope 'own_track' (which will desync other tracks).");
             }
             if (lk) lockedList.push(parts[pi].type + " track " + parts[pi].index);
           }
           if (lockedList.length) {
-            return __error("Ripple delete refused; nothing was changed. These tracks must shift but are locked: " + lockedList.join(", ") + ". Unlock them or use scope 'own_track' (which will desync other tracks).");
+            return __refuse("Ripple delete refused; nothing was changed. These tracks must shift but are locked: " + lockedList.join(", ") + ". Unlock them or use scope 'own_track' (which will desync other tracks).");
           }
 
           // Pre-flight every participating track BEFORE mutating anything.
@@ -165,7 +165,7 @@ export function rippleDeleteScriptBody(options: {
           }
 
           if (problems.length) {
-            return __error("Ripple delete refused; nothing was changed. " + problems.join("; ") + ". Trim or move the offending clip(s) first, use range_content 'delete' to also remove clips that sit entirely inside the range, or use scope 'own_track' if desyncing other tracks is acceptable.");
+            return __refuse("Ripple delete refused; nothing was changed. " + problems.join("; ") + ". Trim or move the offending clip(s) first, use range_content 'delete' to also remove clips that sit entirely inside the range, or use scope 'own_track' if desyncing other tracks is acceptable.");
           }
 
           var transitionScopes = [];
