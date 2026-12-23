@@ -251,7 +251,18 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
             }
             return snapshot;
           }
-          var before = deletionSnapshot(), target = -1;
+          // add_marker snaps a sequence marker to the frame grid, so a time between
+          // frames also matches the marker on the frame it rounds to.
+          // A marker exactly at the time still wins: the loop below replaces this.
+          var snappedTargetTicks = targetTicks;
+          ${args.node_id ? "" : "try { snappedTargetTicks = __snapSequenceTicks(seq, targetTicks); } catch (snapError) {}"}
+          function snappedMarkerIndex(snapshot) {
+            for (var si = 0; snappedTargetTicks !== targetTicks && si < snapshot.length; si++) {
+              if (Math.abs(snapshot[si].ticks - snappedTargetTicks) < TICKS_PER_SECOND * 0.01) return si;
+            }
+            return -1;
+          }
+          var before = deletionSnapshot(), target = snappedMarkerIndex(before);
           for (var i = 0; i < before.length; i++) {
             if (Math.abs(before[i].ticks - targetTicks) < TICKS_PER_SECOND * 0.01) { target = i; break; }
           }
@@ -317,12 +328,22 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
           
           var targetTicks = __secondsToTicks(${args.time_seconds});
           var markerUndoBefore = __readUndoIndex();
+          // add_marker snaps to the frame grid, so a time between frames also
+          // matches the marker on the frame it rounds to when none sits exactly there.
+          var matchTicks = targetTicks;
+          var exactMarker = seq.markers.getFirstMarker();
+          var exactFound = false;
+          while (exactMarker && !exactFound) {
+            if (Math.abs(parseFloat(exactMarker.start.ticks) - targetTicks) < TICKS_PER_SECOND * 0.01) exactFound = true;
+            exactMarker = seq.markers.getNextMarker(exactMarker);
+          }
+          if (!exactFound) { try { matchTicks = __snapSequenceTicks(seq, targetTicks); } catch (snapError) {} }
           var marker = seq.markers.getFirstMarker();
           var found = false;
           
           while (marker) {
             var markerTicks = parseFloat(marker.start.ticks);
-            if (Math.abs(markerTicks - targetTicks) < TICKS_PER_SECOND * 0.01) {
+            if (Math.abs(markerTicks - matchTicks) < TICKS_PER_SECOND * 0.01) {
               var markerBarrier = __rememberMarkerUndoBarrier(markerUndoBefore);
               if (!markerBarrier.ok) return __error(markerBarrier.error);
               ${args.name ? `marker.name = "${escapeForExtendScript(args.name)}";` : ""}
