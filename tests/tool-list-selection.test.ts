@@ -38,9 +38,9 @@ describe("PREMIERE_MCP_TOOL_LIST", () => {
     expect(() => resolveToolSelection({}, { toolList: "set_session_guard", schemaProfile: "full" })).toThrow(/unknown tool/);
   });
 
-  it("registers only the listed tools plus the two diagnostics", async () => {
+  it("registers only the listed tools plus the diagnostics and recovery pair", async () => {
     const names = await listToolNames("get_project_info,get_bin_contents,save_project");
-    expect(names).toEqual(["get_bin_contents", "get_capabilities", "get_project_info", "ping", "save_project"]);
+    expect(names).toEqual(["acknowledge_operation_recovery", "get_bin_contents", "get_capabilities", "get_project_info", "inspect_operation_recovery", "ping", "save_project"]);
   });
 
   it("composes with a pack as a union", async () => {
@@ -65,7 +65,7 @@ describe("PREMIERE_MCP_TOOL_LIST", () => {
     const selection = resolveToolSelection({ timeoutMs: 50 }, { toolList: "manage_track_state_uxp,save_project" });
     expect(selection.explicitTools).toEqual(["manage_track_state_uxp", "save_project"]);
     const names = await listToolNames("manage_track_state_uxp,save_project");
-    expect(names).toEqual(["get_capabilities", "ping", "save_project"]);
+    expect(names).toEqual(["acknowledge_operation_recovery", "get_capabilities", "inspect_operation_recovery", "ping", "save_project"]);
   });
 
   it("ships fork pack lists whose every name is a registered tool", async () => {
@@ -79,6 +79,6 @@ describe("PREMIERE_MCP_TOOL_LIST", () => {
     }
     const cleanup = readPackFile("fork/packs/cleanup.txt");
     const names = await listToolNames(cleanup.join(","));
-    expect(names).toEqual([...cleanup, "ping", "get_capabilities"].sort());
+    expect(names).toEqual([...new Set([...cleanup, "ping", "get_capabilities", "inspect_operation_recovery", "acknowledge_operation_recovery"])].sort());
   });
 });
