@@ -1366,7 +1366,7 @@ describe("issue #237 — reported mutations must be observable or fail", () => {
     expect(image).toContain("Premiere accepted the image-sequence import but no project item was added");
     expect(points).toContain("item.getInPoint");
     expect(points).toContain("Premiere did not apply the requested project-item in point");
-    expect(enabled).toContain("track.clips[c].disabled = disabled");
+    expect(enabled).toContain("writeDisabledState(track.clips[c], disabled, audio)");
     expect(enabled).toContain("No clips matched target 'selected'");
     expect(offline).toContain("item.refreshMedia()");
     expect(offline).toContain("item.isOffline()");

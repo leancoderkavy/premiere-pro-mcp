@@ -4,7 +4,7 @@ import { probeMediaDurationTicks } from "./media-evidence.js";
 import { rippleDeleteScriptBody } from "./ripple-delete-script.js";
 import { rippleTimeoutMs } from "./ripple-timeout.js";
 import { moveClipScript, type MoveClipArgs } from "./move-clip-script.js";
-import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
+import { disabledReceiptScript, buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
 
 /**
@@ -1564,7 +1564,7 @@ export function getTimelineTools(
       },
     },
     enable_disable_clip: {
-      description: "Enable or disable a clip on the timeline",
+      description: "Enable or disable a clip on the timeline. Premiere may record no undo step. Inspect undoLeaves and use each thenCall on the same sequence to restore affected clips.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1584,12 +1584,16 @@ export function getTimelineTools(
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
           if (!result) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
           
+          ${disabledReceiptScript}
           var wantDisabled = ${args.enabled ? "false" : "true"};
-          result.clip.disabled = wantDisabled;
-          var verified = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!verified) return __error("Clip state changed, but the clip could not be re-resolved for verification.");
-          if (!!verified.clip.disabled !== wantDisabled) return __error("Premiere did not persist the requested clip enabled state.");
-          return __result({ clipName: verified.clip.name, enabled: !verified.clip.disabled, verified: true });
+          try { readDisabledState(result.clip); }
+          catch (readError) { return __refuse("Cannot read the original enabled state."); }
+          try {
+            writeDisabledState(result.clip, wantDisabled, result.trackType === "audio");
+            var verified = __findClip("${escapeForExtendScript(args.node_id)}");
+            if (!verified || readDisabledState(verified.clip) !== wantDisabled) throw new Error("Clip state could not be verified.");
+            return __result(disabledReceipt({ clipName: verified.clip.name, enabled: !wantDisabled, verified: true }));
+          } catch (writeError) { return __error(String(writeError), disabledReceipt({ outcome: "committed_unverified", verified: false })); }
         `);
         return sendCommand(script, bridgeOptions);
       },
