@@ -1467,7 +1467,13 @@ function __qeTransitionObject(kind, entry) {
 // the Spanish UI vocabulary for families not yet seen live on a component
 // (Time Remapping, Panner, Shape); adding a name to this table only ever
 // prevents a removal, so vocabulary entries are fail-safe.
-var __BUILT_IN_COMPONENTS = { "Opacity": true, "Motion": true, "Time Remapping": true, "Volume": true, "Channel Volume": true, "Panner": true, "Vector Motion": true, "Text": true, "Shape": true, "Opacidad": true, "Movimiento": true, "Movimiento del vector": true, "Volumen": true, "Volumen del canal": true, "Balance": true, "Equilibrio": true, "Tiempo de reconfiguración": true, "Paneo de balance": true, "Texto": true, "Forma": true };
+// The fr-FR names were measured live on Premiere 26.5.0 macOS: Opacité /
+// Trajectoire / Mouvement vectoriel / Texte, and Volume de canal on stereo and
+// 5.1 clips (Volume and Balance read the same as in English). Forme, Remappage
+// temporel and Panoramique come from that build's own fr_FR dictionary and were
+// not seen on a component. The accent is escaped so the name does not depend on
+// how $.evalFile decodes this file.
+var __BUILT_IN_COMPONENTS = { "Opacity": true, "Motion": true, "Time Remapping": true, "Volume": true, "Channel Volume": true, "Panner": true, "Vector Motion": true, "Text": true, "Shape": true, "Opacidad": true, "Movimiento": true, "Movimiento del vector": true, "Volumen": true, "Volumen del canal": true, "Balance": true, "Equilibrio": true, "Tiempo de reconfiguración": true, "Paneo de balance": true, "Texto": true, "Forma": true, "Opacit\\u00e9": true, "Trajectoire": true, "Mouvement vectoriel": true, "Volume de canal": true, "Texte": true, "Forme": true, "Remappage temporel": true, "Panoramique": true };
 // Match names do not change with the host language. Seen live on Premiere
 // 25.2.3 (#674): video "AE.ADBE Opacity", "AE.ADBE Motion"; graphics
 // "AE.ADBE Graphic Group" (Vector Motion), "AE.ADBE Text"; audio "Internal
@@ -1500,10 +1506,10 @@ function __isBuiltInComponent(component) {
 // Volume Stereo|5.1", "Internal Audio Balance". Panner's match name is not
 // confirmed, so "Internal (Audio) Panner", the audio* / AE.ADBE intrinsic
 // match names copy_effects_between_clips already skips, and the
-// English/Spanish display names also count; Balance and Pan take raw values
+// English/Spanish/French display names also count; Balance and Pan take raw values
 // (set_clip_pan writes -100..100), so misreading them as normalized effects
 // must be avoided.
-var __INTRINSIC_AUDIO_DISPLAY_NAMES = { "Volume": true, "Channel Volume": true, "Panner": true, "Balance": true, "Volumen": true, "Volumen del canal": true, "Equilibrio": true, "Paneo de balance": true };
+var __INTRINSIC_AUDIO_DISPLAY_NAMES = { "Volume": true, "Channel Volume": true, "Panner": true, "Balance": true, "Volumen": true, "Volumen del canal": true, "Equilibrio": true, "Paneo de balance": true, "Volume de canal": true, "Panoramique": true };
 var __INTRINSIC_AUDIO_MATCH_NAMES = { "audioVolume": true, "audioChannelVolume": true, "audioPanner": true, "AE.ADBE Volume": true, "AE.ADBE Channel Volume": true, "AE.ADBE Panner": true };
 function __isIntrinsicAudioComponent(component) {
   var match = __componentMatchName(component);

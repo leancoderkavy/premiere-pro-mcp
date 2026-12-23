@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `remove_effect`, `remove_effect_by_name` and `remove_all_effects` work on a French (fr-FR) Premiere instead of refusing every video clip and every stereo or 5.1 audio clip. The French built-in names (`Opacité`, `Trajectoire`, `Mouvement vectoriel`, `Texte`, `Volume de canal`) were measured on Premiere 26.5.0 for macOS; other unmeasured locales still refuse (#674).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

@@ -773,9 +773,9 @@ describe("issue #129 — effect removal uses the targeted QE component remove an
     expect(names(list)).toEqual(["Volume", "Channel Volume"]);
   });
 
-  it("refuses on a localized audio host, since Panner's match name is not confirmed (French 5.1)", async () => {
-    const french = { Volume: "Internal Volume 5.1", "Volume des canaux": "Internal Channel Volume 5.1", "Réduction du bruit": "AE.ADBE DeNoise" };
-    const list = removalHost(["Volume", "Volume des canaux", "Réduction du bruit"], { trackType: "audio", matchNames: french });
+  it("refuses on an audio host whose localized Channel Volume name is not a measured one", async () => {
+    const unmeasured = { Volume: "Internal Volume 5.1", "Volume des canaux": "Internal Channel Volume 5.1", "Réduction du bruit": "AE.ADBE DeNoise" };
+    const list = removalHost(["Volume", "Volume des canaux", "Réduction du bruit"], { trackType: "audio", matchNames: unmeasured });
     await expect(advanced.remove_all_effects.handler({ node_id: "clip1" })).resolves.toMatchObject({ success: false, error: expect.stringContaining("localized names (Volume des canaux)") });
     expect(names(list)).toEqual(["Volume", "Volume des canaux", "Réduction du bruit"]);
   });
@@ -832,6 +832,54 @@ describe("issue #129 — effect removal uses the targeted QE component remove an
     const list = removalHost(["Opacidad", "Movimiento", "Movimiento del vector", "Texto", "Tinte"], { matchNames: graphicEs });
     await expect(advanced.remove_all_effects.handler({ node_id: "clip1" })).resolves.toMatchObject({ success: true, data: { removedEffects: ["Tinte"] } });
     expect(names(list)).toEqual(["Opacidad", "Movimiento", "Movimiento del vector", "Texto"]);
+  });
+
+  // fr-FR display and match names measured live on Premiere 26.5.0 macOS (#674).
+  // Forme, Remappage temporel and Panoramique come from its French dictionary.
+  const frenchVideo = { "Opacité": "AE.ADBE Opacity", Trajectoire: "AE.ADBE Motion", Teinte: "AE.ADBE Tint", "Flou gaussien": "AE.Impact_Blur_FX" };
+  const frenchAudio = {
+    Volume: "Internal Volume Stereo",
+    "Volume de canal": "Internal Channel Volume Stereo",
+    Balance: "Internal Audio Balance",
+    "Passe-haut": "Internal Highpass",
+    Amplifier: "f14fee7d-fe5f-4202-b790-f53209e56411",
+  };
+
+  it("removes one effect by name on a French (fr-FR) host, keeping the others", async () => {
+    const list = removalHost(["Opacité", "Trajectoire", "Teinte", "Flou gaussien"], { matchNames: frenchVideo });
+    await expect(clipboard.remove_effect_by_name.handler({ node_id: "clip1", effect_name: "Flou gaussien" })).resolves.toMatchObject({ success: true, data: { verified: true } });
+    expect(names(list)).toEqual(["Opacité", "Trajectoire", "Teinte"]);
+  });
+
+  it("removes one effect by index on a French host and refuses its built-ins", async () => {
+    const list = removalHost(["Opacité", "Trajectoire", "Teinte"], { matchNames: frenchVideo });
+    for (const effect_name of ["Opacité", "Trajectoire"]) {
+      await expect(clipboard.remove_effect_by_name.handler({ node_id: "clip1", effect_name })).resolves.toMatchObject({ success: false, error: expect.stringContaining("built-in") });
+    }
+    await expect(effects.remove_effect.handler({ node_id: "clip1", effect_index: 2 })).resolves.toMatchObject({ success: true });
+    expect(names(list)).toEqual(["Opacité", "Trajectoire"]);
+  });
+
+  it("keeps a French graphic's layers while removing effects", async () => {
+    const graphicFr = { ...frenchVideo, "Mouvement vectoriel": "AE.ADBE Graphic Group", Texte: "AE.ADBE Text", Forme: "AE.ADBE Shape", Recadrage: "AE.ADBE AECrop" };
+    const list = removalHost(["Opacité", "Trajectoire", "Mouvement vectoriel", "Recadrage", "Texte", "Forme", "Texte"], { matchNames: graphicFr });
+    await expect(advanced.remove_all_effects.handler({ node_id: "clip1" })).resolves.toMatchObject({ success: true, data: { removedEffects: ["Recadrage"] } });
+    expect(names(list)).toEqual(["Opacité", "Trajectoire", "Mouvement vectoriel", "Texte", "Forme", "Texte"]);
+  });
+
+  it("removes French audio effects, keeping Volume, Volume de canal and Balance", async () => {
+    const list = removalHost(Object.keys(frenchAudio), { trackType: "audio", matchNames: frenchAudio });
+    await expect(advanced.remove_all_effects.handler({ node_id: "clip1" })).resolves.toMatchObject({ success: true, data: { verified: true } });
+    expect(names(list)).toEqual(["Volume", "Volume de canal", "Balance"]);
+  });
+
+  it.each([
+    ["video", "Remappage temporel", "Teinte", frenchVideo],
+    ["audio", "Panoramique", "Amplifier", frenchAudio],
+  ] as const)("never removes a French %s built-in whose match name is unknown (%s)", async (trackType, builtIn, effect, matchNames) => {
+    const list = removalHost([builtIn, effect], { trackType, matchNames: { ...matchNames, [builtIn]: "unconfirmed match name" } });
+    await expect(advanced.remove_all_effects.handler({ node_id: "clip1" })).resolves.toMatchObject({ success: true, data: { removedEffects: [effect] } });
+    expect(names(list)).toEqual([builtIn]);
   });
 
   it("still refuses on locales with no measured display names (Italian)", async () => {

@@ -26,7 +26,7 @@ A registered tool or a successful API return is not evidence that a host can per
 
 ## Localized effect removal
 
-Known component match names and the measured English/es-ES built-in names are protected. The Spanish removal fix has contributor live evidence on Premiere 26.5.2; Shape protection was measured on 25.2.3. This does not establish support for every locale. Unrecognized localization remains a refusal until its built-ins can be classified safely. Time Remapping and Panner still lack confirmed component match names in the reported capture states; see [#674](https://github.com/leancoderkavy/premiere-pro-mcp/issues/674). Do not infer those match names or remove an unknown built-in.
+Known component match names and the measured English/es-ES/fr-FR built-in names are protected. The Spanish removal fix has contributor live evidence on Premiere 26.5.2; the fr-FR names were measured on 26.5.0 for macOS, except Shape, Time Remapping and Panner, which come from that build's French dictionary. Shape protection was measured on 25.2.3. This does not establish support for every locale. Unrecognized localization remains a refusal until its built-ins can be classified safely. Time Remapping and Panner still lack confirmed component match names in the reported capture states; see [#674](https://github.com/leancoderkavy/premiere-pro-mcp/issues/674). Do not infer those match names or remove an unknown built-in.
 
 ## Separate live-host gaps
 
@@ -42,7 +42,7 @@ This ledger retains the original host reports when their issues are closed. Clos
 
 - **#641:** the capability and host-observation tracker is retained here, including unsupported operations and manual checks.
 - **#729:** default CEP relink refuses before the blocking native call, satisfying the report's fail-fast alternative. Successful relink and the affected Adobe native hang remain unverified.
-- **#674:** known English/es-ES and Shape built-ins are protected; additional locales and unmeasured component match names remain unsupported until measured safely.
+- **#674:** known English/es-ES/fr-FR and Shape built-ins are protected; additional locales and unmeasured component match names remain unsupported until measured safely.
 - **#687:** the contributor demonstrated the CEP AME queue/start route. Direct scripted export initialization on the reported host remains unsupported; accepted queue requests do not prove completed renders.
 - **#735:** verified rendering of the affected QE effects on the reported host remains unsupported. Component and property presence cannot establish the requested pixels.
 
