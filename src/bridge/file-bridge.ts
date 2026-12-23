@@ -774,7 +774,7 @@ export async function sendCommand(
 }
 
 /** Hold one cooperating-process lease across a tool's inspect/apply/readback calls. */
-export async function withBridgeWorkflow<T>(options: BridgeOptions | undefined, work: () => Promise<T>): Promise<T> {
+export async function withBridgeWorkflow<T>(options: BridgeOptions | undefined, work: () => Promise<T>, readOnly = false): Promise<T> {
   const tempDir = getTempDir(options);
   assertBridgeDirectoryUsable(tempDir);
   if (ownsHostLease(tempDir)) return work();
@@ -784,7 +784,7 @@ export async function withBridgeWorkflow<T>(options: BridgeOptions | undefined, 
   return scheduleBridgeCommand(tempDir, () => withHostLease(tempDir, options?.timeoutMs || DEFAULT_TIMEOUT_MS, async () => {
     finishQueue();
     return { success: true, data: await work() };
-  })).then((result) => {
+  }, readOnly)).then((result) => {
     if (!result.success) throw new HostLeaseError("HOST_WORKFLOW_QUEUE_FULL", result.error || "Protected workflow queue is full");
     return result.data as T;
   }).finally(finishQueue);
@@ -793,11 +793,11 @@ async function executeOwnedCommand(tempDir: string, options: BridgeOptions | und
   assertBridgeDirectoryUsable(tempDir);
   const nested = ownsHostLease(tempDir);
   const finishQueue = nested ? () => {} : startStage("queue_wait");
+  const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
   const run = async () => {
     try {
       return await withHostLease(tempDir, options?.timeoutMs || DEFAULT_TIMEOUT_MS, async () => {
         finishQueue();
-        const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
         if (mutating && !getBridgeCompatibility(options).compatible) return { success: false, data: { mutationOutcome: "not_applied" }, error: "CEP_SCHEMA_INCOMPATIBLE: install the matching CEP panel before editing; no command was dispatched" };
         if (mutating && inspectHostRecovery(tempDir).recoveryRequired) return { success: false, data: { mutationOutcome: "not_applied", recoveryRequired: true }, error: "HOST_RECOVERY_REQUIRED: inspect current Premiere state and acknowledge the matching recovery revision before another edit" };
         // __refuse proves only that this command changed nothing. An earlier
@@ -809,7 +809,7 @@ async function executeOwnedCommand(tempDir: string, options: BridgeOptions | und
         // "not_applied" is a confirmed "nothing was changed" refusal; do not override it.
         if (data?.mutationOutcome === "unknown") markHostRecovery(tempDir, "unknown_command_outcome");
         return result;
-      });
+      }, !mutating);
     } catch (error) {
       if (error instanceof HostLeaseError) return { success: false, data: { mutationOutcome: error.code === "HOST_LEASE_LOST" ? "unknown" : "not_applied", ...(error.code === "HOST_LEASE_LOST" ? { recoveryRequired: true } : {}) }, error: `${error.code}: ${error.message}` };
       throw error;
@@ -858,6 +858,7 @@ async function sendCommandUnchecked(
   const busyFile = join(tempDir, `busy_${id}.json`);
   let stagedOwned = false;
   let published = false;
+  const firstDispatch = currentInvocation()?.dispatched !== true;
 
   try {
     // Write a complete command before its .jsx name makes it visible to CEP.
@@ -874,7 +875,7 @@ ${script}` : script);
     });
 
     const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
-    return await pollForResponse(resFile, busyFile, timeoutMs, options?.hostLabel, options?.mutating === false ? false : (options?.mutationOnTimeout === true || undoTrackingEnabled()), mutating);
+    return await pollForResponse(resFile, busyFile, timeoutMs, options?.hostLabel, options?.mutating === false ? false : (options?.mutationOnTimeout === true || undoTrackingEnabled()), mutating, firstDispatch);
   } finally {
     if (stagedOwned) safeUnlink(stagedCmdFile);
     if (published) {
@@ -938,6 +939,7 @@ async function sendRawCommandUnchecked(
   const busyFile = join(tempDir, `busy_${id}.json`);
   let stagedOwned = false;
   let published = false;
+  const firstDispatch = currentInvocation()?.dispatched !== true;
 
   try {
     measureStageSync("dispatch", () => {
@@ -951,7 +953,7 @@ ${script}`);
     if (options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled())) markHostDispatch();
     });
     const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
-    return await pollForResponse(resFile, busyFile, timeoutMs, options?.hostLabel, options?.mutating === false ? false : (options?.mutationOnTimeout === true || undoTrackingEnabled()), mutating);
+    return await pollForResponse(resFile, busyFile, timeoutMs, options?.hostLabel, options?.mutating === false ? false : (options?.mutationOnTimeout === true || undoTrackingEnabled()), mutating, firstDispatch);
   } finally {
     if (stagedOwned) safeUnlink(stagedCmdFile);
     if (published) {
@@ -976,6 +978,7 @@ async function pollForResponse(
   hostLabel = "Premiere Pro",
   mutationOnTimeout = false,
   mutating = false,
+  firstDispatch = false,
 ): Promise<CommandResult> {
   const start = Date.now();
   // The CEP plugin writes busy_<id>.json every ~2s while evalScript is in flight.
@@ -988,7 +991,8 @@ async function pollForResponse(
   let busyAgeMs = 0;
   let lastResponseParseError: string | undefined;
   // Captured here: the shared response watcher can call check() from another
-  // invocation's async context, which must never receive this command's heartbeat.
+  // invocation's async context, which must never receive this command's heartbeat
+  // or dispatch state.
   const invocation = currentInvocation();
   let lastHeartbeatAt = start;
   const heartbeat = (elapsed: number) => {
@@ -1111,7 +1115,11 @@ async function pollForResponse(
           return;
         }
         const cmdFile = join(dirname(resFile), basename(resFile).replace(/^res_/, "cmd_").replace(/\.json$/, ".jsx"));
-        const queuedState = cancelQueuedBehindLivePanel(cmdFile, busyFile, hardCapMs);
+        const queuedState = withdrawQueuedCommand(cmdFile, busyFile, hardCapMs, mutating && firstDispatch);
+        // Nothing reached Premiere, so a tool that rewraps this result must not
+        // be read as an edit with an unknown outcome. Use the captured invocation:
+        // this check can run in another call's async context.
+        if (queuedState === "no_panel" && invocation) invocation.dispatched = false;
         const panelHostName = hostLabel === "Premiere Pro" ? "Premiere" : hostLabel;
         if (queuedState === "unclaimed") {
           finish({
@@ -1136,12 +1144,14 @@ async function pollForResponse(
               (mutating ? ` The mutation outcome is unknown; inspect the timeline before retrying.` : ` The result, if any, will be discarded.`)
               : queuedState === "cancelled"
               ? `${panelHostName} is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when ${panelHostName} is responsive.`
+              : queuedState === "no_panel"
+                ? `No MCP connector panel in ${hostLabel} picked up this edit within ${timeoutMs}ms, so it was withdrawn and not run. Install the CEP panel if it is missing, open Window > Extensions > MCP Bridge in ${hostLabel}, then retry.`
               : queuedState === "claim_race"
                 ? `${hostLabel} is busy with an earlier command, and Premiere claimed this command while its timeout was expiring. Its outcome is unknown; inspect ${hostLabel} before retrying.`
                 : mutating
                   ? `The mutation did not return within ${timeoutMs}ms. Its outcome is unknown; inspect ${hostLabel} before retrying.`
               : `Command timed out after ${timeoutMs}ms. Is the MCP connector panel running in ${hostLabel}?`,
-          ...(mutating && queuedState === "cancelled"
+          ...(mutating && (queuedState === "cancelled" || queuedState === "no_panel")
             ? { data: { mutationOutcome: "not_applied", timelineChanged: false } }
             : mutating && (sawBusy || queuedState === "claim_race")
               ? { data: { mutationOutcome: "unknown", timelineChanged: null } }
@@ -1163,11 +1173,19 @@ async function pollForResponse(
   });
 }
 
-function cancelQueuedBehindLivePanel(
+/**
+ * Take back a command no panel has started. "cancelled" means a live panel was
+ * busy with earlier work; "unclaimed" means a live, idle panel never saw it;
+ * "no_panel" means there was no sign of a panel. withdrawWithoutPanel is false
+ * when an earlier command of the same tool call already reached the host,
+ * because the call as a whole may have changed it.
+ */
+function withdrawQueuedCommand(
   cmdFile: string,
   ownBusyFile: string,
   hardCapMs: number,
-): "cancelled" | "unclaimed" | "claim_race" | "none" {
+  withdrawWithoutPanel: boolean,
+): "cancelled" | "unclaimed" | "no_panel" | "claim_race" | "none" {
   // The panel atomically renames a command to `.claimed` immediately before
   // execution. A mere existence check races that rename, so claim the opposite
   // rename ourselves: success proves the panel did not pick up this command.
@@ -1185,14 +1203,15 @@ function cancelQueuedBehindLivePanel(
     });
     const heartbeat = getBridgeLiveness({ tempDir: directory }, now);
     const panelHeartbeatIsRecent = heartbeat.state === "running" || heartbeat.state === "waiting";
-    if (!anotherCommandIsWithinHardCap && !panelHeartbeatIsRecent) return "none";
+    const panelIsLive = anotherCommandIsWithinHardCap || panelHeartbeatIsRecent;
+    if (!panelIsLive && !withdrawWithoutPanel) return "none";
     // Cancel either way so a late panel poll cannot run a command the client
     // already treated as timed out. A live heartbeat without another busy
     // marker means the panel JS is idle — Premiere is not blocked — so the
     // command never reached the poller (wrong real folder, including MSIX
     // AppData virtualization). A busy marker older than the hard cap can still
     // be a long export, so it does not prove the panel is idle.
-    const outcome = otherBusyFiles.length ? "cancelled" : "unclaimed";
+    const outcome = !panelIsLive ? "no_panel" : otherBusyFiles.length ? "cancelled" : "unclaimed";
     const cancelledFile = `${cmdFile}.cancelled`;
     try {
       renameSync(cmdFile, cancelledFile);

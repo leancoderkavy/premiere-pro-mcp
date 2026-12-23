@@ -106,6 +106,16 @@ describe("cooperating-process Premiere execution lease", () => {
     acknowledgeHostRecovery(path, state.recoveryRevision!, true);
     expect(inspectHostRecovery(path).recoveryRequired).toBe(false);
   });
+  it("releases a dead read-only owner's lease without requiring recovery", async () => {
+    const path = directory(), lock = join(path, ".host-owner-lease"), owner = join(lock, "owner.json");
+    const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" }); await once(child, "exit");
+    let token = "";
+    await withHostLease(path, 2000, async () => { token = JSON.parse(readFileSync(owner, "utf8")).token; }, true);
+    mkdirSync(lock, { mode: 0o700 }); writeFileSync(owner, JSON.stringify({ version: 1, pid: child.pid, token }), { mode: 0o600 });
+    await expect(withHostLease(path, 2000, async () => "acquired")).resolves.toBe("acquired");
+    expect(inspectHostRecovery(path).recoveryRequired).toBe(false);
+    expect(existsSync(lock)).toBe(false);
+  });
   it("retains one private recovery nonce and rejects unsafe ownership records", async () => {
     const path = directory();
     markHostRecovery(path, "unknown_command_outcome"); const before = inspectHostRecovery(path);

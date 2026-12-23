@@ -8,6 +8,12 @@ const leases = new AsyncLocalStorage<LeaseOwnership>();
 const activeOwners = new Map<string, LeaseOwnership>();
 const LOCK_DIRECTORY = ".host-owner-lease";
 const RECOVERY_FILE = ".host-recovery.json";
+/**
+ * Marks a lease whose owner sends only commands that cannot change the project.
+ * It lives in the token because earlier versions refuse unknown record fields;
+ * they treat such a lease like any other.
+ */
+const READ_ONLY_TOKEN_PREFIX = "read:";
 export interface HostRecoveryState { version: 1; recoveryRequired: boolean; recoveryRevision: string | null; reason?: string; }
 export class HostLeaseError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = "HostLeaseError"; }
@@ -41,9 +47,9 @@ function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 /** Coordinates cooperating MCP processes only; Premiere UI and other extensions are outside this lease. */
-export async function withHostLease<T>(directory: string, timeoutMs: number, work: () => Promise<T>): Promise<T> {
+export async function withHostLease<T>(directory: string, timeoutMs: number, work: () => Promise<T>, readOnly = false): Promise<T> {
   if (ownsHostLease(directory)) return work();
-  const lock = join(directory, LOCK_DIRECTORY), token = randomUUID(), started = Date.now();
+  const lock = join(directory, LOCK_DIRECTORY), token = (readOnly ? READ_ONLY_TOKEN_PREFIX : "") + randomUUID(), started = Date.now();
   let attempted = false;
   for (;;) {
     if (attempted && Date.now() - started >= timeoutMs) throw new HostLeaseError("HOST_LEASE_BUSY", "Another cooperating MCP process owns Premiere execution; no command was dispatched");
@@ -76,7 +82,9 @@ export async function withHostLease<T>(directory: string, timeoutMs: number, wor
         if (owner?.version !== 1 || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.pid > 0x7fffffff || typeof owner.token !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(owner.token) || Object.keys(owner).some((key) => !["version", "pid", "token"].includes(key))) throw new HostLeaseError("HOST_LEASE_UNSAFE", "Invalid host owner record");
         if (!processAlive(owner.pid)) {
           // Never treat process death as proof that its accepted host edit stopped.
-          markHostRecovery(directory, "abandoned_process_lease");
+          // A read left nothing to reconcile, so closing the client while one waits
+          // must not block later edits.
+          if (!owner.token.startsWith(READ_ONLY_TOKEN_PREFIX)) markHostRecovery(directory, "abandoned_process_lease");
           // Reapers serialize separately and re-read ownership after acquiring
           // that lock. Otherwise a second reaper could remove a new live lease.
           const reaper = join(directory, ".host-owner-reaper");
