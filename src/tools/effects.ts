@@ -72,8 +72,7 @@ function applyEffectWithReadback(kind: "Video" | "Audio"): string {
     if (addError) data.hostError = addError;
     if (typeof __readUndoIndex === "function" && __undoStart !== null) {
       if (undoNow !== null && undoNow > __undoStart) {
-        data.undoSteps = undoNow - __undoStart;
-        data.undoStackIndex = undoNow;
+        __undoEvidence(data, __undoStart, undoNow);
         data.timelineChanged = true;
       }
     }

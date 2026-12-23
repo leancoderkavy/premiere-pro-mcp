@@ -57,9 +57,9 @@ export function buildPremiereInstructions(registeredTools: ReadonlySet<string>):
   route(["plan_reaction_captions", "plan_short_subscribe_cta", "plan_short_export_folder"],
     "For reaction Shorts, plan stacked speaker-colored captions without guessing unknown colors, place a subscribe overlay about two-thirds through, and export into a series-named folder created if missing. Caption-track import cannot encode speaker colors; apply reviewed graphics or a MOGRT, and keep Cafe styling off Watch Club kits.");
   route(["create_caption_track"],
-    "Caption tracks render in export_sequence by default. Import results include observed undoSteps and reversal guidance; a missing count is not permission to guess an undo count. CEP cannot remove or hide a caption track.");
+    "Caption tracks render in export_sequence by default. Import results withhold uncertain undo counts; a missing count is not permission to guess an undo count. CEP cannot remove or hide a caption track.");
   route(["create_caption_track", "multiple_undo"],
-    "To reverse a caption import, use multiple_undo only with the exact reported count and expected_undo_stack_index immediately before other edits.");
+    "To reverse a caption import, inspect the track in Premiere. Never derive a multiple_undo count from QE index movement, which can include discarded redo history.");
   route(["create_caption_track", "manage_track_state_uxp"],
     "A connected capable UXP panel can inspect the exact caption track and hide it with manage_track_state_uxp set_mute, muted true, fresh operation_id and unchanged expected guards. Muting is not deletion; verify the track and rendered output separately.");
   route(["retime_caption_file", "ripple_remove_timeline_ranges", "insert_from_source", "create_caption_track"],

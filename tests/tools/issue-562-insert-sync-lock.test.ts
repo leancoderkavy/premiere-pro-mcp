@@ -1060,8 +1060,8 @@ describe("__error with extra data", () => {
     })));
     expect(run('__error("moved", { placedOn: [1] })')).toEqual({
       success: false,
-      error: "moved Premiere recorded 2 undo entries during this command, so the project may have changed.",
-      data: { placedOn: [1], undoSteps: 2, undoStackIndex: 6, timelineChanged: true },
+      error: "moved The undo index advanced. The QE index can include discarded redo history. Its movement cannot establish an undo count. Inspect the project before undoing. The project may have changed.",
+      data: { placedOn: [1], undoSteps: null, multipleUndo: null, undoStepsNote: expect.stringContaining("discarded redo"), undoIndexDelta: 2, undoStackIndex: 6, timelineChanged: true },
     });
     expect(JSON.parse(String(runInNewContext(`${getHelpersSource()}\n__error("plain", null)`, {})))).toEqual({ success: false, error: "plain" });
   });

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext, runInNewContext } from "node:vm";
 import { buildScript, getHelpersSource } from "../../src/bridge/script-builder.js";
 import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { capabilitiesForToolInvocation } from "../../src/security/capabilities.js";
@@ -134,17 +134,86 @@ describe("undo, redo and multiple_undo step QE's undo stack and check its positi
   });
 });
 
-describe("an undo that moves the stack unexpectedly is never reported as nothing happening", () => {
-  it("a jump of two (10 -> 8) is committed_unverified and says not to retry", async () => {
-    const stack = undoHost(10, 10, { undo: () => { stack.index -= 2; return true; } });
-    const result = await project.undo.handler({ expected_undo_stack_index: 10 });
+/**
+ * Live 26.5.2 (finding 89): undoStackIndex() numbers actions, not stack slots.
+ * An edit made after undos is numbered above the discarded redo entries, so
+ * undoing it later skips that gap in one call: 5 bins took 3 -> 13, 5 undos
+ * 13 -> 8, one more bin 8 -> 15, then undos went 15 -> 14 -> 8.
+ */
+function historyHost(options: { markerAt?: number } = {}) {
+  const history = { applied: [] as number[], redo: [] as number[], maxEver: 0 };
+  const edit = (entries: number) => {
+    history.redo = [];
+    for (let i = 0; i < entries; i += 1) history.applied.push(++history.maxEver);
+  };
+  const stack = {
+    undoStackIndex: () => history.applied.at(-1) ?? 0,
+    undo: () => { const id = history.applied.pop(); if (id !== undefined) history.redo.push(id); return true; },
+    redo: () => { const id = history.redo.pop(); if (id !== undefined) history.applied.push(id); return true; },
+  };
+  edit(13);
+  for (let i = 0; i < 5; i += 1) stack.undo();
+  edit(2);
+  // One VM context for every command, as the CEP engine keeps $.global alive;
+  // barrier state must be built inside it so its arrays pass instanceof Array.
+  const context = createContext({ $: { global: {} }, app: { enableQE: () => {}, project: { documentID: "11111111-2222-3333-4444-555555555555" } }, qe: { project: stack } });
+  if (options.markerAt !== undefined) {
+    runInContext(`$.global.__premiereMcpMarkerUndoBarrierV1 = { unknownProject: false, entries: [{ projectId: "11111111-2222-3333-4444-555555555555", index: ${options.markerAt} }] };`, context);
+  }
+  mockedSendCommand.mockImplementation(async (script: string) => JSON.parse(String(runInContext(`${getHelpersSource()}\n${script}`, context))));
+  return { history, stack };
+}
+
+describe("undo steps across redo history an earlier edit discarded (finding 89)", () => {
+  it("counts the step that skips the gap and keeps going (live 15 -> 14 -> 8)", async () => {
+    const { history } = historyHost();
+    const result = await targeting.multiple_undo.handler({ count: 3, expected_undo_stack_index: 15 });
     expect(result).toMatchObject({
       success: true,
-      data: { outcome: "committed_unverified", stackStatus: "moved_unexpectedly", stackVerified: false, undone: 0, undoStackIndexAfter: 8, warning: expect.stringContaining("Do not retry") },
+      data: { undone: 3, gapSteps: 1, undoStackIndexBefore: 15, undoStackIndexAfter: 7, stackStatus: "stack_verified", stackVerified: true },
     });
-    expect(JSON.stringify(result)).not.toContain("Nothing to undo");
+    expect((result as { data: { verification: string } }).data.verification).toContain("1 by more than one");
+    // Exactly three actions came off: the two-entry edit and one older entry.
+    expect(history.applied.at(-1)).toBe(7);
+    expect(history.redo).toEqual([15, 14, 8]);
   });
 
+  it("a single undo across the gap is one verified step", async () => {
+    const { stack } = historyHost();
+    stack.undo();
+    await expect(project.undo.handler({ expected_undo_stack_index: 14 })).resolves.toMatchObject({
+      success: true,
+      data: { undone: 1, gapSteps: 1, undoStackIndexAfter: 8, stackStatus: "stack_verified", stackVerified: true },
+    });
+  });
+
+  it("redo crosses the same gap upwards", async () => {
+    const { stack } = historyHost();
+    stack.undo(); stack.undo(); stack.undo();
+    await expect(targeting.redo.handler({ count: 3, expected_undo_stack_index: 7 })).resolves.toMatchObject({
+      success: true,
+      data: { redone: 3, gapSteps: 1, undoStackIndexAfter: 15, stackStatus: "stack_verified", stackVerified: true },
+    });
+  });
+
+  it("stops before a marker write that the gap brought into reach", async () => {
+    // The first barrier check assumes one index per step (15 - 3 = 12), so it
+    // misses a marker recorded at 8. After the gap step it must look again.
+    const { history } = historyHost({ markerAt: 8 });
+    const result = await targeting.multiple_undo.handler({ count: 3, expected_undo_stack_index: 15 });
+    expect(result).toMatchObject({
+      success: true,
+      data: { undone: 2, gapSteps: 1, undoStackIndexAfter: 8, stackStatus: "marker_boundary", outcome: "committed_unverified", stackVerified: false },
+    });
+    const warning = (result as { data: { warning: string } }).data.warning;
+    expect(warning).toContain("crossed redo history an earlier edit discarded");
+    expect(warning).toContain("No further undo was attempted");
+    expect(warning).toContain("2 step(s) were undone");
+    expect(history.applied.at(-1)).toBe(8);
+  });
+});
+
+describe("an undo that moves the stack unexpectedly is never reported as nothing happening", () => {
   it("a move the wrong way is committed_unverified", async () => {
     const stack = undoHost(10, 20, { undo: () => { stack.index += 1; return true; } });
     await expect(targeting.multiple_undo.handler({ count: 2, expected_undo_stack_index: 10 })).resolves.toMatchObject({
@@ -208,13 +277,17 @@ describe("results report the undo steps a command added", () => {
   const exec = (code: string, qeProject: Record<string, unknown>, mutating = true) =>
     JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${runWithUndoTracking(mutating, () => buildScript(code))}`, { app: { enableQE: () => {} }, qe: { project: qeProject } })));
 
-  it("tags an edit that pushed undo entries (live: razor_all_tracks pushed 8)", () => {
-    const stack = { index: 401, undoStackIndex: () => stack.index };
-    const bump = () => { stack.index += 8; };
-    expect(exec("qe.project.bump(); return __result({ cut: true });", Object.assign(stack, { bump }))).toEqual({
-      success: true,
-      data: { cut: true, undoSteps: 8, undoStackIndex: 409 },
-    });
+  it.each([10, 12, 17])("withholds counts when five writes move the index by %i", delta => {
+    const stack = { index: 401, writes: 0, undoStackIndex: () => stack.index };
+    const write = () => { stack.index += stack.writes++ === 0 ? delta - 4 : 1; };
+    for (const result of ["__result({ cut: true })", '__error("late failure")']) {
+      stack.index = 401;
+      stack.writes = 0;
+      const receipt = exec("for (var i=0; i<5; i++) qe.project.write(); return " + result + ";", Object.assign(stack, { write }));
+      expect(stack.writes).toBe(5);
+      expect(receipt.data).toMatchObject({ undoSteps: null, multipleUndo: null, undoIndexDelta: delta, undoStackIndex: 401 + delta, undoStepsNote: expect.stringContaining("discarded redo") });
+      expect(receipt.error ?? "").not.toMatch(/recorded.*undo entr/);
+    }
   });
 
   it("tags a failure that came after undo entries were recorded", () => {
@@ -222,8 +295,8 @@ describe("results report the undo steps a command added", () => {
     const bump = () => { stack.index += 2; };
     expect(exec("qe.project.bump(); return __error(\"second write failed; nothing was changed.\");", Object.assign(stack, { bump }))).toEqual({
       success: false,
-      error: "second write failed; nothing was changed. Premiere recorded 2 undo entries during this command, so the project may have changed.",
-      data: { undoSteps: 2, undoStackIndex: 403, timelineChanged: true },
+      error: "second write failed; nothing was changed. The undo index advanced. The QE index can include discarded redo history. Its movement cannot establish an undo count. Inspect the project before undoing. The project may have changed.",
+      data: { undoSteps: null, multipleUndo: null, undoStepsNote: expect.stringContaining("discarded redo"), undoIndexDelta: 2, undoStackIndex: 403, timelineChanged: true },
     });
     expect(exec("return __error(\"refused\");", { undoStackIndex: () => 5 })).toEqual({ success: false, error: "refused" });
   });
@@ -240,7 +313,7 @@ describe("results report the undo steps a command added", () => {
     const runIn = (code: string, mutating: boolean) =>
       JSON.parse(String(runInNewContext(`${runWithUndoTracking(mutating, () => buildScript(code))}`, context)));
     runInNewContext(getHelpersSource(), context);
-    expect(runIn("qe.project.index += 2; return __result({ cut: true });", true)).toMatchObject({ data: { undoSteps: 2 } });
+    expect(runIn("qe.project.index += 2; return __result({ cut: true });", true)).toMatchObject({ data: { undoSteps: null, undoIndexDelta: 2 } });
     stack.undoStackIndex.mockClear();
     context.app.enableQE.mockClear();
     expect(runIn("return __result({ clips: 3 });", false)).toEqual({ success: true, data: { clips: 3 } });

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- CEP receipts no longer report an undo count. Premiere's undo index numbers actions rather than history positions: an edit made after undos is numbered above the discarded redo entries, so its index moved by its own steps plus every undone step (a five-step placement reported 10, 12 and 17), and edits made and undone by hand between calls cannot be seen. `undoSteps` and `multipleUndo` are now always `null`; receipts keep the observed `undoStackIndex` and `undoIndexDelta` as evidence only. Caption imports no longer suggest a reversal count, and ripple batches report observed movement separately.
+- `undo`, `redo` and `multiple_undo` count a step that crosses discarded redo history as one step. Undoing such an edit moves the index past the gap in one call (live: 15 → 14 → 8); these steps were reported as `moved_unexpectedly`, stopped the run and were left out of the undone count. The result now lists them as `gapSteps`, and the marker-write barrier is checked again from the new position before any further step.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

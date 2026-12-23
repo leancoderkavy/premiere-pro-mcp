@@ -27,10 +27,10 @@ function host(steps: number | undefined, afterCount: unknown = 1) {
 }
 beforeEach(() => { vi.mocked(sendCommand).mockReset(); });
 describe("caption import reversal evidence", () => {
-  it.each([1, 3, 100])("reports the observed %s undo steps and exact stack guard", async steps => {
+  it.each([1, 3, 10, 12, 17, 100])("withholds a reversal after an index advance of %s", async steps => {
     const create = host(steps);
     const result: any = await runWithUndoTracking(true, () => tool.handler({ item_id: id }));
-    expect(result).toMatchObject({ success: true, data: { verified: true, undoSteps: steps, undoStackIndex: 10 + steps, reversal: { cepRemovalAvailable: false, undo: { available: true, arguments: { count: steps, expected_undo_stack_index: 10 + steps } }, hide: { tool: "manage_track_state_uxp" } } } });
+    expect(result).toMatchObject({ success: true, data: { verified: true, undoSteps: null, undoIndexDelta: steps, undoStackIndex: 10 + steps, reversal: { cepRemovalAvailable: false, undo: { available: false, arguments: null }, hide: { tool: "manage_track_state_uxp" } } } });
     expect(result.data.exportWarning).toContain("render in export_sequence by default");
     expect(result.data.reversal.undo.evidence).toContain("does not prove action identity");
     expect(create).toHaveBeenCalledTimes(1);
@@ -43,21 +43,22 @@ describe("caption import reversal evidence", () => {
     expect(result.data.reversal.undo).toMatchObject({ available: false, arguments: null });
     expect(result.data.reversal.undo.instruction).toContain("Do not guess");
   });
-  it("retains an observed count above the single-call undo limit without suggesting invalid arguments", async () => {
+  it("retains observed movement above the single-call undo limit without suggesting invalid arguments", async () => {
     host(101);
     const result: any = await runWithUndoTracking(true, () => tool.handler({ item_id: id }));
-    expect(result.data.undoSteps).toBe(101);
+    expect(result.data.undoSteps).toBeNull();
+    expect(result.data.undoIndexDelta).toBe(101);
     expect(result.data.reversal.undo).toMatchObject({ available: false, arguments: null });
   });
   it("does not upgrade an unverified attempted import when adding reversal guidance", async () => {
     host(2, null);
     const result: any = await runWithUndoTracking(true, () => tool.handler({ item_id: id }));
-    expect(result).toMatchObject({ success: true, data: { verified: false, outcome: "committed_unverified", undoSteps: 2, reversal: { undo: { available: true } } } });
+    expect(result).toMatchObject({ success: true, data: { verified: false, outcome: "committed_unverified", undoSteps: null, reversal: { undo: { available: false, arguments: null } } } });
   });
   it("keeps failed count readback failed and describes the UXP guard requirements", async () => {
     host(2, 0);
     const result: any = await runWithUndoTracking(true, () => tool.handler({ item_id: id }));
-    expect(result).toMatchObject({ success: false, data: { verified: false, outcome: "committed_unverified", undoSteps: 2 } });
+    expect(result).toMatchObject({ success: false, data: { verified: false, outcome: "committed_unverified", undoSteps: null } });
     expect(result.data.reversal.hide.instruction).toContain("expected_sequence_id/expected_muted");
     expect(result.data.reversal.hide.instruction).toContain("Muting hides the track; it does not delete it");
   });

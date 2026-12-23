@@ -202,16 +202,13 @@ function linkedFakeTimeline(options: { pairs: Array<{ id: string; start: number;
 // Match the Node handler: every fake evalScript drives one bounded razor batch.
 function runBatchedRipple(host: { run(script: string): { success: boolean; data?: Record<string, any>; error?: string } }, args: Parameters<typeof rippleRemoveRangesScript>[0], fingerprint: string, afterCommand?: () => void) {
   const operationId = "fake-ripple-operation";
-  let undoSteps = 0;
   for (let batch = 0; batch < 1000; batch++) {
     const result = host.run(rippleRemoveRangesScript(args, true, batch === 0 ? fingerprint : "", "razor", operationId));
     afterCommand?.();
-    undoSteps += result.data?.undoSteps ?? 0;
     if (!result.success) return result;
     if (result.data?.complete) {
       const finish = host.run(rippleRemoveRangesScript(args, true, "", "finish", operationId));
       afterCommand?.();
-      if (finish.data) finish.data.undoSteps = undoSteps + (finish.data.undoSteps ?? 0);
       return finish;
     }
   }
@@ -367,7 +364,7 @@ describe("ripple_remove_timeline_ranges", () => {
     expect(result.data?.adjustments).toEqual([]);
   });
 
-  it("bounds preview samples, reports per-track counts, and returns undo steps from shared undo tracking", () => {
+  it("bounds preview samples, reports per-track counts, and keeps observed movement separate from undo counts", () => {
     const host = fakeTimeline({ clips: Array.from({ length: 100 }, (_, i) => ({ id: `clip-${i}`, start: i, end: i + 1 })) });
     const args = { ranges: [{ start: 10, end: 11 }], scope: "sync_locked" as const, range_content: "delete" as const };
     const preview = host.run(rippleRemoveRangesScript(args, false));
@@ -377,8 +374,8 @@ describe("ripple_remove_timeline_ranges", () => {
     expect(preview.data?.trackCounts).toHaveProperty("video:0");
     const applied = runBatchedRipple(host, args, String(preview.data?.timelineFingerprint));
     expect(applied.success).toBe(true);
-    expect(applied.data?.undoSteps).toBeGreaterThan(0);
-    expect(applied.data?.undoStackIndex).toBe(applied.data?.undoSteps);
+    expect(applied.data?.undoSteps).toBeNull();
+    expect(applied.data?.undoIndexDelta).toBeGreaterThan(0);
   });
 
   it("handles sequence start, adjacent intervals, and a clip fully inside a range", () => {
@@ -494,7 +491,7 @@ describe("ripple_remove_timeline_ranges", () => {
     expect(vi.mocked(sendCommand).mock.calls[2][0]).toContain('razorCalls >= 8');
     expect(vi.mocked(sendCommand).mock.calls[3][0]).toContain('"finish"');
     expect(vi.mocked(sendCommand).mock.calls[2][1]).toMatchObject({ timeoutMs: 630000, mutationOnTimeout: true });
-    expect(applied.data).toMatchObject({ undoSteps: 10 });
+    expect(applied.data).toMatchObject({ undoSteps: null, multipleUndo: null, observedUndoIndexAdvance: 10 });
     await expect(tool.handler({ ...args, dry_run: false, confirmation_token: token, allow_large_ripple: true })).resolves.toMatchObject({ success: false });
   });
 
@@ -508,7 +505,7 @@ describe("ripple_remove_timeline_ranges", () => {
     const args = { ranges: [{ start: 1, end: 2 }], scope: "sync_locked" as const, range_content: "delete" as const };
     const preview = await tool.handler(args);
     const result = await tool.handler({ ...args, dry_run: false, confirmation_token: (preview.data as { confirmationToken: string }).confirmationToken });
-    expect(result).toMatchObject({ success: false, error: "Stack overrun", data: { undoSteps: 41, timelineChanged: true } });
+    expect(result).toMatchObject({ success: false, error: "Stack overrun", data: { undoSteps: null, observedUndoIndexAdvance: 41, timelineChanged: true } });
     expect(sendCommand).toHaveBeenCalledTimes(8);
   });
 });
