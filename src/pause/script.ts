@@ -59,6 +59,8 @@ try{
  if(!left||!right||!left.normal||!right.normal||!left.staticProperties||!right.staticProperties||left.disabled!==change.before.disabled||right.disabled!==change.before.disabled)throw new Error("Pause source/range readback mismatch");
  readback.push({type:change.type,track:change.index,left:left,right:right,residualGap:change.residualGap});
  }
+ // Readbacks were collected in track order; put them in plan order so each index means the same clip in both lists.
+ var ordered=[];for(i=0;i<plan.changes.length;i++){var match=null;for(var r=0;r<readback.length;r++)if(readback[r].type===plan.changes[i].type&&readback[r].track===plan.changes[i].index)match=readback[r];if(!match)throw new Error("A selected track has no pause readback");ordered.push(match);}readback=ordered;
  for(i=0;i<readback.length;i++)for(var sideIndex=0;sideIndex<2;sideIndex++){
  var side=sideIndex?"right":"left",wantedLinks=[],originalLinks=plan.changes[i].before.links;
  for(var linkIndex=0;linkIndex<originalLinks.length;linkIndex++){var partnerIndex=-1;for(var partner=0;partner<plan.changes.length;partner++)if(plan.changes[partner].id===originalLinks[linkIndex])partnerIndex=partner;if(partnerIndex<0)throw new Error("Linked partner disappeared");wantedLinks.push(readback[partnerIndex][side].id);}

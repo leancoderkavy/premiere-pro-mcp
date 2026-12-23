@@ -3,8 +3,8 @@ import { parse } from "acorn";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
 export const TPS=254016000000n;
 export const ticks=(s:number)=>String(Math.round(s*Number(TPS)));
-export function pauseHost(linked=false,frame=TPS/25n){
- const states:any[]=[{id:'picture',origin:'picture',side:'whole',type:'video',track:0,start:ticks(0),end:ticks(10),inPoint:ticks(20),outPoint:ticks(30),links:linked?['sound']:[]},{id:'sound',origin:'sound',side:'whole',type:'audio',track:0,start:ticks(0),end:ticks(10),inPoint:'0',outPoint:ticks(10),links:linked?['picture']:[]},{id:'later',origin:'later',side:'whole',type:'video',track:0,start:ticks(12),end:ticks(15),inPoint:'0',outPoint:ticks(3),links:[]}];
+export function pauseHost(linked=false,frame=TPS/25n,extraClips:any[]=[]){
+ const states:any[]=[{id:'picture',origin:'picture',side:'whole',type:'video',track:0,start:ticks(0),end:ticks(10),inPoint:ticks(20),outPoint:ticks(30),links:linked?['sound']:[]},{id:'sound',origin:'sound',side:'whole',type:'audio',track:0,start:ticks(0),end:ticks(10),inPoint:'0',outPoint:ticks(10),links:linked?['picture']:[]},{id:'later',origin:'later',side:'whole',type:'video',track:0,start:ticks(12),end:ticks(15),inPoint:'0',outPoint:ticks(3),links:[]},...extraClips];
  const selected=new Set<string>();const controls={dropRightLinks:false,breakLinks:false,noRazor:false,throwTrim:false,recordUndo:true,locked:false,autoLinks:linked,animated:false,drift:0n};const calls:string[]=[],history:string[]=[];
  class Time{ticks='0';get seconds(){return Number(this.ticks)/Number(TPS);}set seconds(s:number){this.ticks=ticks(s);}getFormatted(){return this.ticks;}}
  const time=(t:string)=>Object.assign(new Time(),{ticks:t});const save=()=>{if(controls.recordUndo)history.push(JSON.stringify(states));};
