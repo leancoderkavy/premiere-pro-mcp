@@ -617,3 +617,8 @@ is invoked.
 ## Track transition removal and structural edit boundaries
 
 The recorded Premiere26.5.2 editing finding identifies TrackTransition.remove(false, false) as the working CEP removal shape; calling remove() without its two arguments throws. The removal tool uses that existing DOM surface without a QE fallback and checks the entire surviving span list. This is local fake-host coverage, pending native verification. Structural edits conservatively refuse transitions occupying an edited clip span or the participating ripple suffix, since no documented transition-follow-edge contract is established here. Stored span readback does not prove rendered appearance.
+
+
+## Internal pause edits
+
+`preview_tighten_pause` and `tighten_pause` use exact sequence frame ticks. Slip uses experimental QE razor as its primary split operation, then documented source In and timeline End changes. It refuses keyed/retimed clips, attached transitions, unreadable handles and incomplete linked selection. Separate audio needs no spare head: the kept tail advances its In; the removed interval becomes a reported tail gap. Range/source and unaffected downstream readback plus observed stack movement do not prove native audible sync or reversal.

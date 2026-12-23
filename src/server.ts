@@ -16,6 +16,7 @@ import { getDiscoveryTools } from "./tools/discovery.js";
 import { getProjectTools } from "./tools/project.js";
 import { getMediaTools } from "./tools/media.js";
 import { getSequenceTools } from "./tools/sequence.js";
+import { getTightenPauseTools } from "./tools/tighten-pause.js";
 import { getTimelineTools } from "./tools/timeline.js";
 import { getRippleRemoveRangesTools } from "./tools/ripple-remove-ranges.js";
 import { getEffectsTools } from "./tools/effects.js";
@@ -455,6 +456,7 @@ export function collectTools(
   }]));
   Object.assign(
     tools,
+    getTightenPauseTools(bridgeOptions, { getToolCatalog: getCompositionCatalog, capabilities }),
     getTimelineEditorialTools(bridgeOptions, { getToolCatalog: getCompositionCatalog, capabilities }),
     getExecutionWorkflowTools(bridgeOptions, { getToolCatalog: getCompositionCatalog, capabilities, uxpBridge: selectedUxpBridge }),
     getHealthTools(bridgeOptions, capabilities, () => tools, {

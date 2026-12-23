@@ -5510,5 +5510,19 @@
       "export",
       "filesystem"
     ]
+  },
+  {
+    "tool": "preview_tighten_pause",
+    "args": {},
+    "required": [
+      "inspect"
+    ]
+  },
+  {
+    "tool": "tighten_pause",
+    "args": {},
+    "required": [
+      "edit"
+    ]
   }
 ]

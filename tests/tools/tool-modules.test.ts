@@ -34,6 +34,7 @@ import { getDiscoveryTools } from "../../src/tools/discovery.js";
 import { getProjectTools } from "../../src/tools/project.js";
 import { getMediaTools } from "../../src/tools/media.js";
 import { getSequenceTools } from "../../src/tools/sequence.js";
+import { getTightenPauseTools } from "../../src/tools/tighten-pause.js";
 import { getTimelineTools } from "../../src/tools/timeline.js";
 import { getEffectsTools } from "../../src/tools/effects.js";
 import { getTransitionsTools } from "../../src/tools/transitions.js";
@@ -114,6 +115,7 @@ const ALL_MODULES: Array<{
   { name: "project", getter: getProjectTools, minTools: 20 },
   { name: "media", getter: getMediaTools, minTools: 12 },
   { name: "sequence", getter: getSequenceTools, minTools: 8 },
+  { name: "tighten-pause", getter: getTightenPauseTools, minTools: 2 },
   { name: "timeline", getter: getTimelineTools, minTools: 8 },
   { name: "effects", getter: getEffectsTools, minTools: 6 },
   { name: "transitions", getter: getTransitionsTools, minTools: 3 },
@@ -251,16 +253,16 @@ describe("Tool Module Structure", () => {
 });
 
 describe("Total Tool Count", () => {
-  it("all modules together have 440 tools", () => {
+  it("all modules together have 442 tools", () => {
     let total = 0;
     for (const mod of ALL_MODULES) {
       total += Object.keys(mod.getter(bridgeOptions)).length;
     }
-    expect(total).toBe(440);
+    expect(total).toBe(442);
   });
 
-  it("there are 64 directly enumerated modules", () => {
-    expect(ALL_MODULES.length).toBe(64);
+  it("there are 65 directly enumerated modules", () => {
+    expect(ALL_MODULES.length).toBe(65);
   });
 });
 
