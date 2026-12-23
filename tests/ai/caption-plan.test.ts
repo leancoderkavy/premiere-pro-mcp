@@ -561,6 +561,20 @@ describe("review fixes: shot changes, social chunking, hyphen limits", () => {
     expect(texts).toContain("The 10 km");
   });
 
+  it("single_word gives a short word in front of a name pair the whole pair", () => {
+    const p = plan(W([["Hi", 0, 0.1], ["Anna", 0.12, 0.6], ["Smith", 0.62, 1.2], ["today", 1.3, 1.9]]), { single_word: true, frame_rate: 24 });
+    const texts = p.captions.map((c) => c.words.map((w) => w.text).join(" "));
+    expect(texts).toEqual(["Hi Anna Smith", "today"]);
+    expect(p.changes).toContainEqual(expect.objectContaining({ rule: "single_word", action: "merged", detail: expect.stringContaining('"Hi" is under 8 frames') }));
+  });
+
+  it("single_word does not grow past three words to reach a pair", () => {
+    const p = plan(W([["a", 0, 0.05], ["b", 0.06, 0.1], ["Anna", 0.12, 0.6], ["Smith", 0.62, 1.2]]), { single_word: true, frame_rate: 24 });
+    const texts = p.captions.map((c) => c.words.map((w) => w.text).join(" "));
+    expect(texts).toContain("Anna Smith");
+    expect(p.captions.every((c) => c.words.length <= 3)).toBe(true);
+  });
+
   it("hyphen style makes no pair when single_word is on, and respects max_words", () => {
     const words = W([["Yes.", 0, 0.5, "s0"], ["No way.", 0.6, 1.2, "s1"]]);
     const base: CaptionOptions = { frame_rate: 24, speaker_style: "hyphen" };

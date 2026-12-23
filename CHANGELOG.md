@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `add_caption_graphics` `word_mode: "single"` and `"accumulate"` no longer place word clips of one to a few frames, which showed no readable text and could render blank with a template that animates in. A word shorter than `min_word_frames` (default 8, 1 to 30) shares the next word's clip, or the previous one for a caption's last word; merged clips are listed in `word_merges`. A warning names captions too short as a whole, and the parameter description says that a template with in/out animation restarts on every word clip. `min_word_frames: 1` keeps one clip per word. A word whose highlight time rounds to the same frame as the word before it, or to the caption end, now joins the clip before it instead of being dropped (#1039).
+- `plan_captions` `single_word` gives a short word in front of a name or number-and-unit pair the whole pair when the three words fit, instead of leaving it on screen for a few frames (#1039).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
