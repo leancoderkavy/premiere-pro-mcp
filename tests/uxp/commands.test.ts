@@ -183,6 +183,40 @@ describe("UXP command registry", () => {
     expect(unavailable.commands["transition.video.add"]).toMatchObject({ supported: false, reason: expect.any(String) });
   });
 
+  it("requires sequence inventory capability before creating from a preset", async () => {
+    const value = host();
+    Object.assign(value.project, { getSequences: undefined });
+    expect((await value.registry.capabilities()).commands["sequence.createPreset"].supported).toBe(false);
+    await expect(value.registry.dispatch("sequence.createPreset", {
+      name: "Delivery", presetPath: "/presets/hd.sqpreset", confirmNonUndoable: true, operationId: "no-list",
+    })).rejects.toMatchObject({ code: "UXP_COMMAND_UNAVAILABLE", noHostDispatch: true });
+    expect(value.project.createSequenceWithPresetPath).not.toHaveBeenCalled();
+  });
+
+  it("does not create from a preset with an unreadable baseline", async () => {
+    const value = host();
+    Object.assign(value.project, { getSequences: async () => null });
+    await expect(value.registry.dispatch("sequence.createPreset", {
+      name: "Delivery", presetPath: "/presets/hd.sqpreset", confirmNonUndoable: true, operationId: "no-baseline",
+    })).rejects.toMatchObject({ code: "UXP_VERIFICATION_FAILED", noHostDispatch: true });
+    expect(value.project.createSequenceWithPresetPath).not.toHaveBeenCalled();
+  });
+
+  it.each(["existing", "blank", "duplicate", "renamed"])("rejects %s preset sequence readback", async (scenario) => {
+    const value = host();
+    const guid = scenario === "existing" ? value.sequence.guid : scenario === "blank" ? "" : "sequence-2";
+    value.project.createSequenceWithPresetPath.mockImplementationOnce(async (name: string) => {
+      const observed = { ...value.sequence, guid, name: scenario === "renamed" ? "Wrong" : name };
+      value.project.getSequences.mockResolvedValueOnce(scenario === "existing" ? [observed] :
+        scenario === "duplicate" ? [value.sequence, observed, observed] : [value.sequence, observed]);
+      return { guid, name };
+    });
+    await expect(value.registry.dispatch("sequence.createPreset", {
+      name: "Delivery", presetPath: "/presets/hd.sqpreset", confirmNonUndoable: true, operationId: "bad-identity",
+    })).rejects.toMatchObject({ code: "UXP_VERIFICATION_FAILED" });
+    expect(value.project.createSequenceWithPresetPath).toHaveBeenCalledOnce();
+  });
+
   it("creates a preset sequence only after confirmation and verifies the returned identity", async () => {
     const value = host();
     const created = { guid: "sequence-2", name: "Delivery" };

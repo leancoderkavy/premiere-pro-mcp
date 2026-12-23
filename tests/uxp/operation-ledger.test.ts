@@ -173,6 +173,31 @@ describe("registry transport fault behavior", () => {
     await expect(value.registry.dispatch("test.mutate", { operationId: "dependent" })).rejects.toMatchObject({ code: "UXP_RECOVERY_REQUIRED", noHostDispatch: true, dispatchEvidence: "panel_pre_dispatch" });
     expect(nativeWrites).toBe(1);
   });
+  it("keeps post-write uncertainty for both callers sharing a failed operation", async () => {
+    const value = host();
+    let release = () => {};
+    let writes = 0;
+    value.mutation.mockImplementationOnce(async () => {
+      writes++;
+      await new Promise<void>((resolve) => { release = resolve; });
+      throw new Error("reply lost after write");
+    });
+    const args = { operationId: "shared-failure", value: 1 };
+    const first = value.registry.dispatch("test.mutate", args);
+    await vi.waitFor(() => expect(value.mutation).toHaveBeenCalledOnce());
+    const second = value.registry.dispatch("test.mutate", args);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    const results = await Promise.allSettled([first, second]);
+    for (const result of results) {
+      if (result.status !== "rejected") throw new Error("unexpected success");
+      expect(result.reason.message).toMatch(/reply lost/);
+      expect(result.reason.noHostDispatch).not.toBe(true);
+    }
+    expect(writes).toBe(1);
+    await expect(value.registry.dispatch("test.mutate", { operationId: "next" })).rejects.toMatchObject({ code: "UXP_RECOVERY_REQUIRED" });
+  });
+
   it("rejects changed arguments and concurrent IDs without a second mutation", async () => {
     const value = host(); let release = () => {};
     value.mutation.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { release = resolve; }); return { value: 1, outcome: "verified" }; });
