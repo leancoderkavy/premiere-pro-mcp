@@ -214,9 +214,9 @@ describe("add_adjustment_layer", () => {
     await expect(run(tools.add_adjustment_layer, {})).resolves.toMatchObject({ success: false, data: { outcome: "committed_unverified" } });
   });
 
-  it("refuses cleanly when neither QE API exists (Premiere 25.2.3)", async () => {
+  it("refuses cleanly, without locking later edits, when neither QE API exists (Premiere 25.2.3 and 26.5.2)", async () => {
     adjustmentHost();
-    await expect(run(tools.add_adjustment_layer, {})).resolves.toMatchObject({ success: false, error: expect.stringContaining("No supported adjustment-layer API") });
+    await expect(runWithUndoTracking(true, () => run(tools.add_adjustment_layer, {}))).resolves.toMatchObject({ success: false, error: expect.stringContaining("No supported adjustment-layer API"), data: { mutationOutcome: "not_applied", timelineChanged: false } });
   });
 
   it("places the newly created item, never an older adjustment layer, and verifies it", async () => {

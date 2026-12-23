@@ -15,14 +15,14 @@ import { reportProgress } from "../workflows/invocation-context.js";
 const IN_OUT_EDIT_PREAMBLE = `
           app.enableQE();
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("QE could not resolve the active sequence");
+          if (!qeSeq) return __refuse("QE could not resolve the active sequence");
           var inSeconds = __sequencePointSeconds(seq.getInPoint());
           var outSeconds = __sequencePointSeconds(seq.getOutPoint());
           var seqEndTicks = parseFloat(seq.end);
           var frameTicks = __sequenceFrameTicks(seq);
-          if (!isFinite(frameTicks)) return __error("The active sequence frame grid could not be read. No clips were changed.");
+          if (!isFinite(frameTicks)) return __refuse("The active sequence frame grid could not be read. No clips were changed.");
           var halfFrame = frameTicks / 2;
           if (inSeconds === null) inSeconds = 0;
           if (outSeconds === null) outSeconds = seqEndTicks / TICKS_PER_SECOND;
@@ -30,11 +30,11 @@ const IN_OUT_EDIT_PREAMBLE = `
           var outTicks = outSeconds * TICKS_PER_SECOND;
           if (Math.abs(inTicks / frameTicks - Math.round(inTicks / frameTicks)) > 0.001 ||
               Math.abs(outTicks / frameTicks - Math.round(outTicks / frameTicks)) > 0.001) {
-            return __error("The stored sequence in/out marks are off the active frame grid. Re-set them with set_sequence_in_out_points before lift or extract; no clips were changed.");
+            return __refuse("The stored sequence in/out marks are off the active frame grid. Re-set them with set_sequence_in_out_points before lift or extract; no clips were changed.");
           }
-          if (outTicks - inTicks < halfFrame) return __error("Set sequence in/out points around the range first (set_sequence_in_out_points). No clips were changed.");
+          if (outTicks - inTicks < halfFrame) return __refuse("Set sequence in/out points around the range first (set_sequence_in_out_points). No clips were changed.");
           if (inTicks <= halfFrame && outTicks >= seqEndTicks - halfFrame) {
-            return __error("The sequence in/out range spans the whole sequence (no marks set). Set in/out points around the range first; no clips were changed.");
+            return __refuse("The sequence in/out range spans the whole sequence (no marks set). Set in/out points around the range first; no clips were changed.");
           }
           // Live 26.5.2: the DOM stores sequence marks floored to the audio sample
           // grid. At 29.97 most frame starts fall between samples, so an In on a
@@ -48,9 +48,17 @@ const IN_OUT_EDIT_PREAMBLE = `
           // A floored mark is 1e6+ ticks early; seconds read back with 15 digits stay within 1000 ticks.
           var inExact = Math.abs(inTicks - inFrame * frameTicks) < 1000;
           var outExact = Math.abs(outTicks - outFrame * frameTicks) < 1000;
-          var marksRewritten = false;
+          var marksRewritten = false, marksWriteAttempted = false;
+          // These checks run before any clip edit, but the marks may already have
+          // been moved onto their exact frames: report that instead of not_applied.
+          var refuseBeforeEdit = function (message) {
+            if (!marksWriteAttempted) return __refuse(message);
+            if (!marksRewritten) return __error(message);
+            return __error(message + " The sequence in/out marks were moved onto their exact frames.", { outcome: "committed", mutationOutcome: "changed", timelineChanged: false, marksRewritten: true });
+          };
           if ((!inExact || !outExact) && typeof qeSeq.setInPoint === "function" && typeof qeSeq.setOutPoint === "function") {
             var storedIn = seq.getInPoint(), storedOut = seq.getOutPoint();
+            marksWriteAttempted = true;
             try {
               if (!inExact) qeSeq.setInPoint(__qeTimecodeForTicks(seq, String(inFrame * frameTicks)).timecode);
               if (!outExact) qeSeq.setOutPoint(__qeTimecodeForTicks(seq, String(outFrame * frameTicks)).timecode);
@@ -113,10 +121,10 @@ const IN_OUT_EDIT_PREAMBLE = `
           };
           survey(seq.videoTracks, "V");
           survey(seq.audioTracks, "A");
-          if (unreadable.length) return __error("Could not read whether " + unreadable.join(", ") + " are targeted, so the tracks Premiere will edit are unknown. No clips were changed.");
+          if (unreadable.length) return refuseBeforeEdit("Could not read whether " + unreadable.join(", ") + " are targeted, so the tracks Premiere will edit are unknown. No clips were changed.");
           var rangeHadClips = false;
           for (var tt = 0; tt < targeted.length; tt++) if (targeted[tt].overlap > halfFrame) rangeHadClips = true;
-          if (!rangeHadClips) return __error("Nothing to remove: no clips on targeted, unlocked tracks overlap the in/out range (Lift and Extract only edit targeted tracks; see set_target_track). No clips were changed.");
+          if (!rangeHadClips) return refuseBeforeEdit("Nothing to remove: no clips on targeted, unlocked tracks overlap the in/out range (Lift and Extract only edit targeted tracks; see set_target_track). No clips were changed.");
           var signatureBefore = timelineSignature();
           // Per-track signatures, to report tracks Premiere changed besides the
           // targeted ones (live 25.2.3: Extract also closed the range on an
@@ -667,10 +675,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
                   break;
                 }
               }
-              if (!sequence) return __error("The sequence project item could not be matched to a live sequence; no rename was attempted");
+              if (!sequence) return __refuse("The sequence project item could not be matched to a live sequence; no rename was attempted");
             }
           } catch (e) {
-            return __error("Could not inspect the project item before rename: " + e.toString());
+            return __refuse("Could not inspect the project item before rename: " + e.toString());
           }
           item.name = "${escapeForExtendScript(args.new_name)}";
           if (sequence) sequence.name = "${escapeForExtendScript(args.new_name)}";
@@ -714,7 +722,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
           var beforeClipIds = {};
           for (var bc = 0; bc < domTrack.clips.numItems; bc++) {
             var beforeClip = domTrack.clips[bc];
-            if (!beforeClip.nodeId) return __error("Cannot read clip identities before adding an adjustment layer; nothing was added.");
+            if (!beforeClip.nodeId) return __refuse("Cannot read clip identities before adding an adjustment layer; nothing was added.");
             beforeClipIds[String(beforeClip.nodeId)] = true;
           }
           function __layerAtPlayhead(matchId) {
@@ -744,11 +752,11 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
           // Path 2 (PPro 2026): create a project-level adjustment layer, then
           // insert it at the playhead. The new item is found by node ID, not by
           // name, so an older adjustment layer in the project is never used.
-          if (!qe.project.newAdjustmentLayer) return __error("No supported adjustment-layer API found in this Premiere version (Premiere 25.2.3 has neither qeSeq.addAdjustmentLayer nor qe.project.newAdjustmentLayer).");
+          if (!qe.project.newAdjustmentLayer) return __refuse("No supported adjustment-layer API found in this Premiere version (Premiere 25.2.3 and 26.5.2 have neither qeSeq.addAdjustmentLayer nor qe.project.newAdjustmentLayer); nothing was added.");
           var qeTrack = qeSeq.getVideoTrackAt(${track});
-          if (!qeTrack) return __error("QE video track ${track} not found; nothing was added.");
+          if (!qeTrack) return __refuse("QE video track ${track} not found; nothing was added.");
           var insertMethod = typeof qeTrack.insert === "function" ? "insert" : (typeof qeTrack.insertClip === "function" ? "insertClip" : null);
-          if (!insertMethod) return __error("No QE insertion API is available; nothing was added.");
+          if (!insertMethod) return __refuse("No QE insertion API is available; nothing was added.");
           var root = app.project.rootItem;
           var before = {};
           for (var b = 0; b < __childCount(root); b++) { var existing = __childAt(root, b); if (existing) before[String(existing.nodeId)] = true; }
@@ -1147,10 +1155,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
           try {
             currentRatio = settings.videoPixelAspectRatio;
           } catch (eRead) {
-            return __error("This Premiere host does not expose a readable sequence pixel-aspect-ratio setting: " + eRead.toString());
+            return __refuse("This Premiere host does not expose a readable sequence pixel-aspect-ratio setting: " + eRead.toString());
           }
           if (typeof currentRatio === "undefined") {
-            return __error("This Premiere host does not expose a writable sequence pixel-aspect-ratio setting. No sequence settings were changed.");
+            return __refuse("This Premiere host does not expose a writable sequence pixel-aspect-ratio setting. No sequence settings were changed.");
           }
 
           // Hosts format the ratio differently ("1", "1.0", "1:1", "1.42222"), so
@@ -1171,7 +1179,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
           try {
             settings.videoPixelAspectRatio = requestedRatio;
           } catch (eAssign) {
-            return __error("This Premiere host rejected the sequence pixel-aspect-ratio update. No sequence settings were changed: " + eAssign.toString());
+            return __refuse("This Premiere host rejected the sequence pixel-aspect-ratio update. No sequence settings were changed: " + eAssign.toString());
           }
           var settingsApplied;
           try {
@@ -1450,7 +1458,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
         const script = buildToolScript(`
           ${IN_OUT_EDIT_PREAMBLE}
           var liftName = qeSeq.lift ? "lift" : (qeSeq.left ? "left" : null);
-          if (!liftName) return __error("This Premiere host exposes no QE lift command. No clips were changed.");
+          if (!liftName) return refuseBeforeEdit("This Premiere host exposes no QE lift command. No clips were changed.");
           try {
             qeSeq[liftName]();
           } catch (eLift) {
@@ -2044,7 +2052,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
             }
           }
 
-          if (found === null) return __error("No " + "${direction}" + " edit point found");
+          if (found === null) return __refuse("No " + "${direction}" + " edit point found");
 
           seq.setPlayerPosition("" + found);
           var observed = parseFloat(seq.getPlayerPosition().ticks);

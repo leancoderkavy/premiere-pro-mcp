@@ -13,10 +13,10 @@ import { rippleDeleteScriptBody } from "./ripple-delete-script.js";
 // getLinkedItems() returns null for an unlinked clip and includes the clip itself.
 const SELECTION_LINK_PREAMBLE = `
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var selection = null;
           try { selection = seq.getSelection(); } catch (selectionError) {}
-          if (!selection || !selection.length) return __error("No clips are selected. Select clips first (for example with set_clip_selection). Nothing was changed.");
+          if (!selection || !selection.length) return __refuse("No clips are selected. Select clips first (for example with set_clip_selection). Nothing was changed.");
           function linkedIds(clip) {
             var linked = null;
             try { linked = clip.getLinkedItems(); } catch (linkedError) { return null; }
@@ -522,12 +522,12 @@ export function getAdvancedTools(
           if (!qeSeq) return __refuse("No active sequence (QE)");
 
           var result = __findClip("${nodeId}");
-          if (!result) return __error("Clip not found: ${nodeId}");
+          if (!result) return __refuse("Clip not found: ${nodeId}");
 
           var seq = app.project.activeSequence;
           var targetTracks = result.trackType === "video" ? seq.videoTracks : seq.audioTracks;
           if (${args.target_track_index} >= targetTracks.numTracks) {
-            return __error("Target track index ${args.target_track_index} is out of range: the sequence has " + targetTracks.numTracks + " " + result.trackType + " track(s).");
+            return __refuse("Target track index ${args.target_track_index} is out of range: the sequence has " + targetTracks.numTracks + " " + result.trackType + " track(s).");
           }
           if (result.trackIndex === ${args.target_track_index}) {
             return __result({ moved: false, verified: true, alreadyOnTrack: true, clipName: result.clip.name, trackIndex: result.trackIndex });
@@ -538,10 +538,10 @@ export function getAdvancedTools(
           var originTrack = targetTracks[result.trackIndex];
           var destTrack = targetTracks[${args.target_track_index}];
           if (__isTrackLocked(originTrack)) {
-            return __error("Move refused; nothing was changed. Origin " + result.trackType + " track " + result.trackIndex + " is locked.");
+            return __refuse("Move refused; nothing was changed. Origin " + result.trackType + " track " + result.trackIndex + " is locked.");
           }
           if (__isTrackLocked(destTrack)) {
-            return __error("Move refused; nothing was changed. Destination " + result.trackType + " track ${args.target_track_index} is locked.");
+            return __refuse("Move refused; nothing was changed. Destination " + result.trackType + " track ${args.target_track_index} is locked.");
           }
           var moveStart = parseFloat(result.clip.start.ticks);
           var moveEnd = parseFloat(result.clip.end.ticks);
@@ -550,7 +550,7 @@ export function getAdvancedTools(
             var occupantStart = parseFloat(occupant.start.ticks);
             var occupantEnd = parseFloat(occupant.end.ticks);
             if (occupantStart < moveEnd - __TICK_MATCH_TOL && occupantEnd > moveStart + __TICK_MATCH_TOL) {
-              return __error("Move refused; nothing was changed. The destination range " + __ticksToSeconds(moveStart) + "s-" + __ticksToSeconds(moveEnd) + "s on " + result.trackType + " track ${args.target_track_index} is already occupied by " + occupant.name + ", and moving there would overwrite it.");
+              return __refuse("Move refused; nothing was changed. The destination range " + __ticksToSeconds(moveStart) + "s-" + __ticksToSeconds(moveEnd) + "s on " + result.trackType + " track ${args.target_track_index} is already occupied by " + occupant.name + ", and moving there would overwrite it.");
             }
           }
           var movedName = result.clip.name;
@@ -577,7 +577,7 @@ export function getAdvancedTools(
           var qeTrack = result.trackType === "video"
             ? qeSeq.getVideoTrackAt(result.trackIndex)
             : qeSeq.getAudioTrackAt(result.trackIndex);
-          if (!qeTrack) return __error("QE track not found");
+          if (!qeTrack) return __refuse("QE track not found");
 
           // QE item indices count gaps ("Empty" items) alongside clips, so the
           // DOM clip index does not map onto getItemAt -- on a track with a
@@ -590,7 +590,7 @@ export function getAdvancedTools(
             if (!cand || String(cand.type) !== "Clip") continue;
             if (Math.abs(parseFloat(cand.start.ticks) - wantStart) < 1) { qeClip = cand; break; }
           }
-          if (!qeClip) return __error("Could not locate the clip among the QE track's items; cannot change track.");
+          if (!qeClip) return __refuse("Could not locate the clip among the QE track's items; cannot change track.");
 
           // QE moveToTrack takes track *deltas*, not an absolute index.
           var videoDelta = result.trackType === "video" ? (${args.target_track_index} - result.trackIndex) : 0;
@@ -602,7 +602,7 @@ export function getAdvancedTools(
           var beforeMoveInTicks = String(result.clip.inPoint.ticks);
           var beforeMoveOutTicks = String(result.clip.outPoint.ticks);
           var spanTicks = parseFloat(beforeMoveEndTicks) - parseFloat(beforeMoveStartTicks);
-          if (!(spanTicks > 0)) return __error("Clip has an empty or inverted timeline range; track move was not attempted.");
+          if (!(spanTicks > 0)) return __refuse("Clip has an empty or inverted timeline range; track move was not attempted.");
           try {
             qeClip.moveToTrack(videoDelta, audioDelta, "0", false);
           } catch (moveErr) {
@@ -977,7 +977,7 @@ export function getAdvancedTools(
       handler: async () => {
         const script = buildToolScript(`
           ${SELECTION_LINK_PREAMBLE}
-          if (selection.length < 2) return __error("Select at least two clips to link. Nothing was changed.");
+          if (selection.length < 2) return __refuse("Select at least two clips to link. Nothing was changed.");
           var hostResult = null;
           try { hostResult = seq.linkSelection(); } catch (linkError) { return __error("Premiere rejected linking the selection: " + linkError.toString()); }
           var notLinked = [];
@@ -1009,7 +1009,7 @@ export function getAdvancedTools(
           var unselectedPartners = [];
           for (var p = 0; p < selection.length; p++) {
             var ids = linkedIds(selection[p]);
-            if (!ids) return __error("Could not read the links of a selected clip. Nothing was changed.");
+            if (!ids) return __refuse("Could not read the links of a selected clip. Nothing was changed.");
             for (var q = 0; q < ids.length; q++) {
               if (ids[q] === String(selection[p].nodeId)) continue;
               anyLinked = true;
@@ -1249,7 +1249,7 @@ export function getAdvancedTools(
         const itemLookups = args.item_ids
           .map(
             (id, i) =>
-              `var item${i} = __findProjectItem("${escapeForExtendScript(id)}"); if (!item${i}) return __error("Item not found: ${escapeForExtendScript(id)}"); items.push(item${i});`,
+              `var item${i} = __findProjectItem("${escapeForExtendScript(id)}"); if (!item${i}) return __refuse("Item not found: ${escapeForExtendScript(id)}"); items.push(item${i});`,
           )
           .join("\n          ");
 
@@ -1318,8 +1318,8 @@ export function getAdvancedTools(
       },
       handler: async (args: { sequence_id?: string }) => {
         const seqLookup = args.sequence_id
-          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __error("Sequence not found");`
-          : `var seq = app.project.activeSequence; if (!seq) return __error("No active sequence");`;
+          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __refuse("Sequence not found");`
+          : `var seq = app.project.activeSequence; if (!seq) return __refuse("No active sequence");`;
 
         const script = buildToolScript(`
           ${seqLookup}
@@ -1420,8 +1420,8 @@ export function getAdvancedTools(
           return { success: false, error: "start_seconds must be a finite, non-negative number of seconds." };
         }
         const seqLookup = args.sequence_id
-          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __error("Sequence not found");`
-          : `var seq = app.project.activeSequence; if (!seq) return __error("No active sequence");`;
+          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __refuse("Sequence not found");`
+          : `var seq = app.project.activeSequence; if (!seq) return __refuse("No active sequence");`;
 
         const script = buildToolScript(`
           ${seqLookup}
@@ -1793,14 +1793,14 @@ export function getAdvancedTools(
           var expectedVideo = beforeVideo + ${v};
           var expectedAudio = beforeAudio + ${a + aMono + a51};
 
-          if (typeof app.enableQE !== "function") return __error("QE is unavailable on this Premiere build; cannot add tracks.");
+          if (typeof app.enableQE !== "function") return __refuse("QE is unavailable on this Premiere build; cannot add tracks.");
           app.enableQE();
           if (typeof qe === "undefined" || !qe.project || typeof qe.project.getActiveSequence !== "function") {
-            return __error("QE active-sequence access is unavailable on this Premiere build; cannot add tracks.");
+            return __refuse("QE active-sequence access is unavailable on this Premiere build; cannot add tracks.");
           }
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
-          if (typeof qeSeq.addTracks !== "function") return __error("QE addTracks is unavailable on this Premiere build.");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
+          if (typeof qeSeq.addTracks !== "function") return __refuse("QE addTracks is unavailable on this Premiere build.");
 
           // QE signature (verified on Premiere 25.2): addTracks(videoCount,
           // videoInsertIndex, audioCount, audioType, audioInsertIndex,
@@ -1924,17 +1924,17 @@ export function getAdvancedTools(
               break;
             }
           }
-          if (!targetComp) return __error("Component not found");
+          if (!targetComp) return __refuse("Component not found");
           
           var resolvedProperty = __resolveProperty(targetComp, "${escapeForExtendScript(args.property_name)}", ${args.property_index === undefined ? "null" : args.property_index});
-          if (resolvedProperty.error) return __error(resolvedProperty.error);
+          if (resolvedProperty.error) return __refuse(resolvedProperty.error);
           var targetProp = resolvedProperty.property;
-          if (!targetProp) return __error("Property not found");
+          if (!targetProp) return __refuse("Property not found");
           
-          if (typeof targetProp.setColorValue !== "function") return __error("That property is not a colour parameter");
+          if (typeof targetProp.setColorValue !== "function") return __refuse("That property is not a colour parameter");
           var colorIsTimeVarying = false;
-          try { colorIsTimeVarying = !!targetProp.isTimeVarying(); } catch (eColorTime) { return __error("Colour animation state could not be read; nothing was changed."); }
-          if (colorIsTimeVarying) return __error("Keyframed colour writes are not supported because CEP has no lossless time-specific colour setter; nothing was changed.");
+          try { colorIsTimeVarying = !!targetProp.isTimeVarying(); } catch (eColorTime) { return __refuse("Colour animation state could not be read; nothing was changed."); }
+          if (colorIsTimeVarying) return __refuse("Keyframed colour writes are not supported because CEP has no lossless time-specific colour setter; nothing was changed.");
           targetProp.setColorValue(${args.alpha}, ${args.red}, ${args.green}, ${args.blue}, true);
           var applied = null;
           try { applied = targetProp.getColorValue(); } catch (eRead) {}

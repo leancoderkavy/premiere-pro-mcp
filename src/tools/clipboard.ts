@@ -936,17 +936,17 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
             var requestedTrackType = "${args.track_type || "video"}";
             var requestedTrackIndex = ${args.track_index ?? 0};
             if (requestedTrackType !== effectType) {
-              return __error("Effect " + effectName + " is a " + effectType + " effect and cannot be applied to an " + requestedTrackType + " track. No mutation was attempted.");
+              return __refuse("Effect " + effectName + " is a " + effectType + " effect and cannot be applied to an " + requestedTrackType + " track. No mutation was attempted.");
             }
             var requestedTracks = requestedTrackType === "video" ? seq.videoTracks : seq.audioTracks;
-            if (requestedTrackIndex >= requestedTracks.numTracks) return __error("Track index out of range");
+            if (requestedTrackIndex >= requestedTracks.numTracks) return __refuse("Track index out of range");
             collectTracks(requestedTracks, requestedTrackType, false, requestedTrackIndex);
           } else {
             collectTracks(effectType === "video" ? seq.videoTracks : seq.audioTracks, effectType, false, null);
           }
 
           if (targets.length === 0) {
-            return __error("No compatible " + effectType + " clips matched target " + target + ". No mutation was attempted.");
+            return __refuse("No compatible " + effectType + " clips matched target " + target + ". No mutation was attempted.");
           }
 
           function findQeClip(target) {
@@ -980,7 +980,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
             var preflightTarget = targets[preflightIndex];
             preflightTarget.qeClip = findQeClip(preflightTarget);
             if (!preflightTarget.qeClip) {
-              return __error("Could not match a selected " + effectType + " clip to its QE item. No effects were applied.");
+              return __refuse("Could not match a selected " + effectType + " clip to its QE item. No effects were applied.");
             }
             preflightTarget.beforeCount = countEffectComponents(preflightTarget.clip);
           }
@@ -1099,7 +1099,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!blendProperty) return __error("The clip's Opacity effect has no Blend Mode property; nothing was changed.");
+          if (!blendProperty) return __refuse("The clip's Opacity effect has no Blend Mode property; nothing was changed.");
 
           var previous = null;
           try { var beforeMode = blendProperty.getValue(); if (typeof beforeMode === "number" && isFinite(beforeMode)) previous = beforeMode; } catch (ePrevious) {}

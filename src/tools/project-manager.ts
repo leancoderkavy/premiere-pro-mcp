@@ -80,10 +80,10 @@ export function getProjectManagerTools(bridgeOptions: BridgeOptions) {
           if (!pm || !pm.options) return __refuse("Project Manager not available");
           var project = app.project;
           if (!project) return __refuse("No project is open");
-          ${args.include_all_sequences === false ? `if (!project.activeSequence) return __error("include_all_sequences is false but there is no active sequence");` : ""}
+          ${args.include_all_sequences === false ? `if (!project.activeSequence) return __refuse("include_all_sequences is false but there is no active sequence");` : ""}
 
           var destination = new Folder("${destination}");
-          if (destination.exists && !__isDirectory("${destination}")) return __error("destination_path ${destination} is a file, not a folder");
+          if (destination.exists && !__isDirectory("${destination}")) return __refuse("destination_path ${destination} is a file, not a folder");
           if (!destination.exists && !destination.create()) return __error("Could not create destination_path ${destination}");
           var outputName = "Copied_" + String(project.name).replace(/\\.prproj$/i, "");
           var output = new Folder("${destination}/" + outputName);

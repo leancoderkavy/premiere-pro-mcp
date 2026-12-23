@@ -875,7 +875,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var markMediaType = __markMediaTypeForItem(item, ${mediaType});
 
           var originalMarks = __itemMarksForRestore(item, markMediaType);
-          if (!originalMarks) return __error("Project-item marks could not be read reliably for restoration; nothing was changed.");
+          if (!originalMarks) return __refuse("Project-item marks could not be read reliably for restoration; nothing was changed.");
           var hadOriginalIn = true, hadOriginalOut = true;
           var originalInSeconds = originalMarks.inSeconds, originalOutSeconds = originalMarks.outSeconds;
           var originalInTicks = originalMarks.inTicks, originalOutTicks = originalMarks.outTicks;
@@ -1060,7 +1060,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
                 if (__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Position")) {
                   var pointProp = clip.components[i].properties[p];
                   var pointScale = __motionPointScale(pointProp, __sequenceFrameSize(app.project.activeSequence), "${escapeForExtendScript(args.units ?? "pixels")}");
-                  if (!pointScale) return __error("The sequence frame size is unreadable, so pixels cannot be converted to Premiere's normalized position; nothing was changed.");
+                  if (!pointScale) return __refuse("The sequence frame size is unreadable, so pixels cannot be converted to Premiere's normalized position; nothing was changed.");
                   var written = [${args.x} * pointScale.x, ${args.y} * pointScale.y];
                   pointProp.setValue(written, true);
                   var readBack = pointProp.getValue();
@@ -1074,7 +1074,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!set) return __error("Could not set position");
+          if (!set) return __refuse("This clip has no Motion Position property (for example an audio clip); nothing was changed.");
           return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized, units: "${escapeForExtendScript(args.units ?? "pixels")}", warning: __pointUnitsWarning(${args.x}, ${args.y}, ${args.units !== undefined}, app.project.activeSequence) });
         `);
         return sendCommand(script, bridgeOptions);
@@ -1109,7 +1109,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var candidate = clip.components[i];
             if (candidate.matchName === "AE.ADBE Motion" || candidate.displayName === "Motion") { motion = candidate; break; }
           }
-          if (!motion) return __error("The clip has no Motion component; nothing was changed.");
+          if (!motion) return __refuse("The clip has no Motion component; nothing was changed.");
           var scaled = __setMotionScale(motion, ${args.scale});
           if (!scaled.ok) return __error(scaled.error);
           return __result({ scale: ${args.scale}, clip: clip.name, uniformScale: scaled.uniform, verified: true });
@@ -1144,7 +1144,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
           var clip = result.clip;
           var prop = __clipParam(clip);
-          if (!prop) return __error(__clipParam.error || "This clip has no Motion > Rotation property; nothing was changed.");
+          if (!prop) return __refuse(__clipParam.error || "This clip has no Motion > Rotation property; nothing was changed.");
           var write = __setParamVerified(prop, ${args.degrees}, 0.001);
           if (!write.ok) {
             return __jsonStringify({ success: false, error: "Premiere stored Rotation " + write.read + " instead of ${args.degrees}.", data: { degrees: write.read, requestedDegrees: ${args.degrees}, timelineChanged: write.changed, outcome: write.attemptedOnly ? "failed" : (write.changed === false ? "not_applied" : "committed_unverified"), mutationAttempted: true, mutationOutcome: write.attemptedOnly ? "unknown" : undefined, verified: false } });
@@ -1192,7 +1192,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
                 if (__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Anchor Point")) {
                   var pointProp = clip.components[i].properties[p];
                   var pointScale = __motionPointScale(pointProp, __clipSourceFrameSize(clip, app.project.activeSequence), "${escapeForExtendScript(args.units ?? "pixels")}");
-                  if (!pointScale) return __error("The source frame size is unreadable, so pixels cannot be converted to Premiere's normalized anchor point; nothing was changed.");
+                  if (!pointScale) return __refuse("The source frame size is unreadable, so pixels cannot be converted to Premiere's normalized anchor point; nothing was changed.");
                   var written = [${args.x} * pointScale.x, ${args.y} * pointScale.y];
                   pointProp.setValue(written, true);
                   var readBack = pointProp.getValue();
@@ -1206,7 +1206,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!set) return __error("Could not set anchor point");
+          if (!set) return __refuse("This clip has no Motion Anchor Point property (for example an audio clip); nothing was changed.");
           return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized, units: "${escapeForExtendScript(args.units ?? "pixels")}", warning: __pointUnitsWarning(${args.x}, ${args.y}, ${args.units !== undefined}, app.project.activeSequence) });
         `);
         return sendCommand(script, bridgeOptions);
@@ -1241,7 +1241,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
           var clip = result.clip;
           var prop = __clipParam(clip);
-          if (!prop) return __error(__clipParam.error || "This clip has no Opacity property; nothing was changed.");
+          if (!prop) return __refuse(__clipParam.error || "This clip has no Opacity property; nothing was changed.");
           var write = __setParamVerified(prop, ${args.opacity}, 0.001);
           if (!write.ok) {
             return __jsonStringify({ success: false, error: "Premiere stored Opacity " + write.read + " instead of ${args.opacity}.", data: { opacity: write.read, requestedOpacity: ${args.opacity}, timelineChanged: write.changed, outcome: write.attemptedOnly ? "failed" : (write.changed === false ? "not_applied" : "committed_unverified"), mutationAttempted: true, mutationOutcome: write.attemptedOnly ? "unknown" : undefined, verified: false } });
@@ -1495,7 +1495,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             }
             if (panProperty) break;
           }
-          if (!panProperty) return __error("Audio clip does not expose a writable Balance or Pan property (checked Panner, Channel Volume, and other audio components).");
+          if (!panProperty) return __refuse("Audio clip does not expose a writable Balance or Pan property (checked Panner, Channel Volume, and other audio components).");
           var writeResult = panProperty.setValue(${args.pan}, true);
           var appliedPan = Number(panProperty.getValue());
           if (isNaN(appliedPan) || Math.abs(appliedPan - ${args.pan}) > 0.0001) {
@@ -1573,13 +1573,13 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
           // QE track items include gaps, so the DOM clip index is not a QE
           // index. Match every target by timeline start before renaming any.
-          if (!qeTrack) return __error("QE track not found; nothing was changed.");
+          if (!qeTrack) return __refuse("QE track not found; nothing was changed.");
           var targets = [];
           for (var c = 0; c < track.clips.numItems; c++) {
             var clip = track.clips[c];
             ${args.selected_only ? `if (!clip.isSelected()) continue;` : ""}
             var matchedQeClip = __findQeClipByDomClip(qeTrack, clip);
-            if (!matchedQeClip) return __error("Could not match the QE clip for " + clip.name + " by timeline start; nothing was changed.");
+            if (!matchedQeClip) return __refuse("Could not match the QE clip for " + clip.name + " by timeline start; nothing was changed.");
             targets.push({ clip: clip, qeClip: matchedQeClip });
           }
 
@@ -1713,7 +1713,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           collect(seq.videoTracks);
           collect(seq.audioTracks);
 
-          if (!toRemove.length) return __error("No clips are selected; nothing was removed.");
+          if (!toRemove.length) return __refuse("No clips are selected; nothing was removed.");
           var ids = [];
           for (var n = 0; n < toRemove.length; n++) ids.push(String(toRemove[n].nodeId));
           for (var i = 0; i < toRemove.length; i++) {
@@ -2153,7 +2153,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var found = __findProjectItem(ids[i]);
             if (found) items.push(found); else missing.push(ids[i]);
           }
-          if (missing.length) return __error("Project item(s) not found: " + missing.join(", ") + ". Nothing was moved.");
+          if (missing.length) return __refuse("Project item(s) not found: " + missing.join(", ") + ". Nothing was moved.");
 
           // treePath names the containing bin (live 25.2.3: "\\Project.prproj\\Bin\\item").
           var moved = 0;
@@ -2210,7 +2210,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             }
           }
 
-          if (!antiFlicker) return __error("The clip Motion component does not expose an Anti-flicker Filter parameter.");
+          if (!antiFlicker) return __refuse("The clip Motion component does not expose an Anti-flicker Filter parameter.");
           var requestedValue = ${args.enabled ? 1 : 0};
           antiFlicker.setValue(requestedValue, 1);
           var observedValue = Number(antiFlicker.getValue());
@@ -2255,7 +2255,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
           var clip = result.clip;
           var prop = __clipParam(clip);
-          if (!prop) return __error(__clipParam.error || "Uniform Scale property not found");
+          if (!prop) return __refuse(__clipParam.error || "Uniform Scale property not found");
           prop.setValue(${args.uniform}, true);
           var read = null;
           try { read = prop.getValue(); } catch (eRead) {}
@@ -2307,7 +2307,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           for (var i = 0; i < clip.components.numItems; i++) {
             if (clip.components[i].displayName === "Motion") { motion = clip.components[i]; break; }
           }
-          if (!motion) return __error("Motion component not found");
+          if (!motion) return __refuse("Motion component not found");
 
           // With Uniform Scale off, Premiere keeps the height in "Scale" and the
           // width in "Scale Width"; there is no separate "Scale Height" (#642).
@@ -2319,11 +2319,11 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             else if (prop.displayName === "Scale Width") { width = prop; widthIndices.push(p); }
             else if (prop.displayName === "Scale Height" || prop.displayName === "Scale") { height = prop; heightIndices.push(p); }
           }
-          if (uniformIndices.length > 1) return __error("Motion Uniform Scale is ambiguous at property indices [" + uniformIndices.join(", ") + "]; nothing was changed.");
-          if (widthIndices.length > 1) return __error("Motion Scale Width is ambiguous at property indices [" + widthIndices.join(", ") + "]; nothing was changed.");
-          if (heightIndices.length > 1) return __error("Motion Scale is ambiguous at property indices [" + heightIndices.join(", ") + "]; nothing was changed.");
+          if (uniformIndices.length > 1) return __refuse("Motion Uniform Scale is ambiguous at property indices [" + uniformIndices.join(", ") + "]; nothing was changed.");
+          if (widthIndices.length > 1) return __refuse("Motion Scale Width is ambiguous at property indices [" + widthIndices.join(", ") + "]; nothing was changed.");
+          if (heightIndices.length > 1) return __refuse("Motion Scale is ambiguous at property indices [" + heightIndices.join(", ") + "]; nothing was changed.");
           if (!uniform || !width || !height) {
-            return __error("Motion is missing Uniform Scale, Scale Width, or Scale on this Premiere build. Nothing was changed.");
+            return __refuse("Motion is missing Uniform Scale, Scale Width, or Scale on this Premiere build. Nothing was changed.");
           }
 
           var readNumber = function (target) {
