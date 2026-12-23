@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CAPTION_SAFE_AREAS } from "./caption-fit.js";
 import { digestWordTimeline, normalizeToken, sentenceRanges, validateWordTimeline, type TranscriptWord, type WordTimeline } from "./word-timeline.js";
 
 /**
@@ -14,7 +15,7 @@ export type CaptionFormat = (typeof CAPTION_FORMATS)[number];
 export const CAPTION_STYLE_PRESETS = ["clean", "bold_pop", "karaoke", "podcast", "lecture"] as const;
 export type CaptionStylePreset = (typeof CAPTION_STYLE_PRESETS)[number];
 
-export const SAFE_ZONE_PLATFORMS = ["tiktok", "instagram_reels", "youtube_shorts", "instagram_feed", "youtube", "linkedin", "x"] as const;
+export const SAFE_ZONE_PLATFORMS = ["reels_9_16", "tiktok", "instagram_reels", "youtube_shorts", "instagram_feed", "youtube", "linkedin", "x"] as const;
 export type SafeZonePlatform = (typeof SAFE_ZONE_PLATFORMS)[number];
 
 export const SAFE_ZONE_ELEMENT_KINDS = ["caption", "title", "logo", "graphic"] as const;
@@ -164,6 +165,8 @@ type PlatformProfile = {
   orientation: "vertical" | "horizontal" | "any";
   zones: PlatformZone[];
   recommended_caption_anchor: { x: number; y: number };
+  /** Set on the 9:16 app profiles: the numbers are approximate, from public ad specs and templates. */
+  note?: string;
 };
 
 const EDGE_MARGIN = 0.05;
@@ -174,8 +177,27 @@ const titleSafeZones = (): PlatformZone[] => [
   { id: "right_margin", x: 1 - EDGE_MARGIN, y: 0, width: EDGE_MARGIN, height: 1, description: "Title-safe right margin (5%)." },
 ];
 
+/**
+ * Occlusion zones for "everything outside the safe box": four bands around it, so one source of truth
+ * (CAPTION_SAFE_AREAS in caption-fit.ts) serves this check and the caption fit tools.
+ */
+const zonesOutsideBox = (box: { left: number; top: number; right: number; bottom: number }): PlatformZone[] => [
+  { id: "top_ui", x: 0, y: 0, width: 1, height: box.top, description: "Top interface band (status bar, tabs, search) on at least one of the three apps." },
+  { id: "bottom_ui", x: 0, y: box.bottom, width: 1, height: 1 - box.bottom, description: "Bottom interface band (username, caption, sound, navigation) on at least one of the three apps." },
+  { id: "left_margin", x: 0, y: box.top, width: box.left, height: box.bottom - box.top, description: "Left margin kept clear on at least one of the three apps." },
+  { id: "right_ui", x: box.right, y: box.top, width: 1 - box.right, height: box.bottom - box.top, description: "Right action rail (like, comment, share) on at least one of the three apps." },
+];
+const REELS_BOX = CAPTION_SAFE_AREAS.reels_9_16;
+const APPROXIMATE_9_16 = "Approximate: from public ad specs and third-party templates, not an official guide; re-check yearly and test on a device.";
+
 /** Approximate platform UI occlusion zones as normalized rects (x, y top-left). Verify against current platform overlay guides. */
 export const PLATFORM_SAFE_ZONES: Record<SafeZonePlatform, PlatformProfile> = {
+  reels_9_16: {
+    orientation: "vertical",
+    zones: zonesOutsideBox(REELS_BOX),
+    recommended_caption_anchor: { x: 0.5, y: Math.round((REELS_BOX.bottom - 0.04) * 10000) / 10000 },
+    note: `The shared safe box that is clear on TikTok, Instagram Reels and YouTube Shorts at once (x 120-888, y 288-1248 at 1080x1920). ${APPROXIMATE_9_16}`,
+  },
   tiktok: {
     orientation: "vertical",
     zones: [
@@ -184,6 +206,7 @@ export const PLATFORM_SAFE_ZONES: Record<SafeZonePlatform, PlatformProfile> = {
       { id: "bottom_caption_area", x: 0, y: 0.78, width: 1, height: 0.22, description: "Username, caption text, sound ticker, and tab bar." },
     ],
     recommended_caption_anchor: { x: 0.5, y: 0.68 },
+    note: `This app's own overlays. ${APPROXIMATE_9_16}`,
   },
   instagram_reels: {
     orientation: "vertical",
@@ -193,6 +216,7 @@ export const PLATFORM_SAFE_ZONES: Record<SafeZonePlatform, PlatformProfile> = {
       { id: "bottom_caption_area", x: 0, y: 0.8, width: 1, height: 0.2, description: "Username, caption, audio attribution, and tab bar." },
     ],
     recommended_caption_anchor: { x: 0.5, y: 0.7 },
+    note: `This app's own overlays. ${APPROXIMATE_9_16}`,
   },
   youtube_shorts: {
     orientation: "vertical",
@@ -202,6 +226,7 @@ export const PLATFORM_SAFE_ZONES: Record<SafeZonePlatform, PlatformProfile> = {
       { id: "bottom_caption_area", x: 0, y: 0.82, width: 1, height: 0.18, description: "Channel, title, sound, and navigation bar." },
     ],
     recommended_caption_anchor: { x: 0.5, y: 0.7 },
+    note: `This app's own overlays. ${APPROXIMATE_9_16}`,
   },
   instagram_feed: { orientation: "any", zones: titleSafeZones(), recommended_caption_anchor: { x: 0.5, y: 0.86 } },
   youtube: { orientation: "horizontal", zones: titleSafeZones(), recommended_caption_anchor: { x: 0.5, y: 0.86 } },
@@ -381,7 +406,7 @@ function trackStyleSaveSteps(name: string): string[] {
     "Scrub through the track and confirm that the other captions show the new style.",
     `Reuse: select a caption on the caption track in another sequence and pick "${name}" from the Track Style dropdown.`,
     `The style is a project item in the Project panel. Move "${name}" into a shared bin (for example "Caption Styles") so other sequences and projects can reuse it.`,
-    "Verify the rendered look with export_frame or export_sequence_review_frames.",
+    "Verify the rendered look with a short burn-in export or playback (see render_verification); still-frame exports can omit caption tracks.",
   ];
 }
 
@@ -446,9 +471,70 @@ export const CAPTION_TRACK_STYLE_GUIDANCE = {
   limitations: [
     "Premiere Pro exposes no documented ExtendScript, QE DOM, or UXP API that creates, edits, or applies caption styles, so these steps must be performed in the Premiere UI.",
     "These steps target Premiere Pro 2024 and later. Earlier versions lack the Track Style workflow described here and were not checked; panel labels can also differ between versions and UI languages.",
-    "Verify the rendered result with export_frame or export_sequence_review_frames; this tool cannot read the applied style back.",
+    "This tool cannot read the applied style back. Still-frame exports can omit caption tracks, so they are not caption render evidence; follow render_verification.",
   ],
 } as const;
+
+/**
+ * Graphics and Titles > Upgrade Caption to Graphic is a Premiere menu command.
+ * Adobe documents no ExtendScript, QE DOM, or UXP call that runs it, and the
+ * UXP CaptionTrack API (25.6-26.5) has no caption item text or style access.
+ */
+export const CAPTION_GRAPHIC_UPGRADE_GUIDANCE = {
+  menu_path: "Graphics and Titles > Upgrade Caption to Graphic",
+  available_through_mcp: false,
+  steps: [
+    "Apply the Track Style first; upgrading copies the current caption look into each graphic.",
+    "In the Timeline, select the captions to upgrade (one, several, or Cmd/Ctrl+A on the caption track). The Timeline or Properties panel must have focus; the command is disabled without a caption selection.",
+    "Choose Graphics and Titles > Upgrade Caption to Graphic.",
+    "Each caption becomes an editable text graphic clip on the top video track (a new track is added on collisions). Edit text, per-word colour, and layout in the Program Monitor and Properties panel.",
+    "Keep or mute the original caption track deliberately: upgraded graphics no longer export as sidecar captions, and edits to the graphics do not flow back to the caption track.",
+  ],
+  limitations: [
+    "MCP for Adobe Premiere Pro cannot run Upgrade Caption to Graphic: Premiere exposes no documented menu-command API, and the UXP caption API has no caption item text or style access.",
+    "After an upgrade, the graphics are ordinary video-track clips, so timeline inspection tools can read their placement. Their text and per-word styling have no documented edit API.",
+  ],
+} as const;
+
+export const CAPTION_RENDER_VERIFICATION_GUIDANCE = {
+  frame_exports_render_caption_tracks: false,
+  still_frames: "Premiere's Export Frame path has omitted caption tracks since about 25.6 (community reports through 26.x; also seen on 26.5.2). Treat export_frame, capture_frame, and export_sequence_*_review_frames images as missing captions, not as proof of caption absence or appearance.",
+  burn_in_export: "For rendered evidence, first save the sequence's current In/Out with get_sequence_in_out_points. If exactly one mark is set (In-only or Out-only), stop this automated recipe before changing marks and use playback or a manual export instead. Otherwise, set In/Out around a few captions with set_sequence_in_out_points, then call export_sequence with range in_to_out and a preset_path (.epr) saved from Export settings with Captions set to Burn Captions Into Video. Inspect frames decoded from that file. Burn-in through presets is host-dependent; confirm the captions are present in the file before relying on it.",
+  restore_marks: "export_sequence does not restore sequence In/Out. After the render, read the marks again with get_sequence_in_out_points: if they still match the temporary range, put back both saved marks with set_sequence_in_out_points when both were set, or use clear_sequence_in_out when neither was set. Never pass a saved null counterpart to set_sequence_in_out_points; an In-only or Out-only state must have stopped the recipe before any mark change. If they changed in the meantime, leave them and tell the user instead of overwriting.",
+  upgraded_graphics: "Captions upgraded to graphics are video-track clips. Confirm with one still that your Premiere version renders them before using still-frame tools as evidence.",
+  playback: "Playback review in Premiere remains the direct check for timing, line breaks, and readability.",
+} as const;
+
+export const MAX_HIGHLIGHT_WORDS = 24;
+const MAX_HIGHLIGHT_WORD_LENGTH = 64;
+
+export type CaptionKeywordHighlight = { words: string[]; color: string };
+
+export function validateKeywordHighlight(value: unknown): CaptionKeywordHighlight {
+  const raw = plainObject(value, "keyword_highlight", ["words", "color"]);
+  if (!Array.isArray(raw.words) || raw.words.length < 1 || raw.words.length > MAX_HIGHLIGHT_WORDS) fail(`keyword_highlight.words must be an array of 1 to ${MAX_HIGHLIGHT_WORDS} words`);
+  const words: string[] = [];
+  raw.words.forEach((word, index) => {
+    const text = boundedText(word, `keyword_highlight.words[${index}]`, MAX_HIGHLIGHT_WORD_LENGTH);
+    if (/[\u0000-\u001f\u007f]/.test(text)) fail(`keyword_highlight.words[${index}] must not contain control characters`);
+    if (!words.some((existing) => existing.toLocaleLowerCase() === text.toLocaleLowerCase())) words.push(text);
+  });
+  return { words, color: hexColor(raw.color, "keyword_highlight.color") };
+}
+
+/** Manual per-word highlight steps. Premiere has no API for per-word caption styling. */
+export function buildKeywordHighlightSteps(highlight: CaptionKeywordHighlight): string[] {
+  const list = highlight.words.map((word) => `"${word}"`).join(", ");
+  return numbered([
+    "Finish and apply the Track Style first. Applying a Track Style or whole-caption style later overwrites per-word colour.",
+    `Find each caption containing ${list} (search the Text panel's Captions tab, or read_sequence_captions for the track structure).`,
+    "Optional: upgrade those captions to graphics first (graphic_upgrade) if the editor wants them as editable graphic clips; the per-word steps are the same.",
+    "Move the playhead onto the caption, double-click the caption text in the Program Monitor, and select only the keyword.",
+    `In the Properties panel (or Essential Graphics > Edit), set Appearance > Fill to ${highlight.color} for the selection only.`,
+    "Repeat for each occurrence; there is no find-and-style command.",
+    "Verify with playback or a burn-in export (render_verification).",
+  ]);
+}
 
 export function captionSafeZoneRecommendation(): Record<SafeZonePlatform, { x: number; y: number }> {
   return safeZoneRecommendation();
@@ -842,6 +928,7 @@ export function checkCaptionSafeZone(input: { platform: unknown; frame: unknown;
       "Overlay zones are approximate normalized rectangles derived from typical mobile app layouts; verify against current platform overlay guides.",
       "Overlay placement varies by device, app version, locale, and caption length; keep a margin beyond the listed zones.",
       "Suggested positions minimize top-left displacement and do not account for other on-screen elements.",
+      ...(profile.note ? [`${platform}: ${profile.note}`] : []),
     ],
     warnings,
     plan_revision: `sha256:${createHash("sha256").update(JSON.stringify({ platform, frame: { width, height }, elements })).digest("hex")}`,

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 vi.mock("../../src/bridge/file-bridge.js", () => ({
   sendCommand: vi.fn(),
@@ -337,6 +339,22 @@ describe("paste_clip_attributes", () => {
     expect(whiteBalance.getColorValue()).toEqual([255, 192, 192, 192]);
   });
 
+  it("refuses a missing source effect before writing and does not lock later edits", async () => {
+    const host = makeHost(() => ({
+      source: makeClip("src", "Source", 0, 0, [makeComponent("Motion", "AE.ADBE Motion", [makeProp("Scale", 100)])]),
+      target: makeClip("tgt", "Target", 0, 10, [makeComponent("Lumetri Color", "AE.ADBE Lumetri", [makeProp("Exposure", 0)])]),
+    }));
+    const result = await runWithUndoTracking(true, () => {
+      mockedSendCommand.mockImplementationOnce(async (script: string) =>
+        JSON.parse(runInContext(getHelpersSource() + "\n" + script, host.context) as string) as never);
+      return getClipboardTools(bridgeOptions).copy_effect_values.handler({
+        source_node_id: "src", target_node_id: "tgt", effect_name: "Lumetri Color",
+      });
+    }) as { success: boolean; error?: string; data?: Record<string, unknown> };
+    expect(result.error).toContain("Effect not found on source clip: Lumetri Color");
+    expectNotApplied(result, "copy_effect_values");
+  });
+
   it("refuses animated colour values in static effect-value copying without changing target keys", async () => {
     const host = makeHost(() => ({
       source: makeClip("src", "Source", 0, 0, [makeComponent("Lumetri Color", "AE.ADBE Lumetri", [makeProp("White Balance", 1, { color: [255, 192, 192, 192], keys: [[0, 1]] })])]),
@@ -480,6 +498,42 @@ describe("paste_clip_attributes", () => {
     }));
     const { result } = await run(host, { source_node_id: hostile, target_node_id: "tgt" });
     expect(result).toMatchObject({ success: false, error: expect.stringContaining("Source clip not found") });
+  });
+
+  function expectNotApplied(result: { success: boolean; data?: Record<string, unknown> }, toolName: string) {
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, toolName).outcome).toBe("not_applied");
+  }
+
+  it("refuses a missing source clip before writing and does not lock later edits", async () => {
+    const host = makeHost(() => ({
+      source: makeClip("src", "Source", 0, 0, []),
+      target: makeClip("tgt", "Target", 0, 0, []),
+    }));
+    const { result } = await runWithUndoTracking(true, () => run(host, { source_node_id: "missing", target_node_id: "tgt" }));
+    expect(result.error).toContain("Source clip not found");
+    expectNotApplied(result, "paste_clip_attributes");
+  });
+
+  it("refuses a missing target clip before writing and does not lock later edits", async () => {
+    const host = makeHost(() => ({
+      source: makeClip("src", "Source", 0, 0, []),
+      target: makeClip("tgt", "Target", 0, 0, []),
+    }));
+    const { result } = await runWithUndoTracking(true, () => run(host, { source_node_id: "src", target_node_id: "missing" }));
+    expect(result.error).toContain("Target clip not found");
+    expectNotApplied(result, "paste_clip_attributes");
+  });
+
+  it("refuses a track-type mismatch before writing and does not lock later edits", async () => {
+    const host = makeHost(() => ({
+      source: makeClip("src", "Source", 0, 0, []),
+      target: makeClip("tgt", "Target", 0, 0, []),
+      targetTrack: "audio",
+    }));
+    const { result } = await runWithUndoTracking(true, () => run(host, { source_node_id: "src", target_node_id: "tgt" }));
+    expect(result.error).toContain("only copies between clips of the same track type");
+    expectNotApplied(result, "paste_clip_attributes");
   });
 
   it("documents the mask limitation in the tool description", () => {

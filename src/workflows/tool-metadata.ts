@@ -21,6 +21,7 @@ const READ_ONLY_TOOLS = new Set([
   "preview_after_effects_render",
   "preview_mogrt_premiere_handoff",
   "preview_after_effects_render_handoff",
+  "preview_send_clip_to_after_effects",
   "validate_project_for_export",
   "verify_delivery_conformance",
   "read_sequence_captions",
@@ -60,7 +61,7 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 const DESTRUCTIVE_PREFIXES = ["delete_", "remove_", "ripple_delete", "close_"];
 const DESTRUCTIVE_TOOLS = new Set(["manage_project_context"]);
-const OPEN_WORLD_TOOLS = new Set(["execute_extendscript", "send_raw_script"]);
+const OPEN_WORLD_TOOLS = new Set(["execute_extendscript", "send_raw_script", "transcribe_audio"]);
 
 /** Conservative MCP hints. They describe expected behavior, never authorization. */
 export function annotationsForTool(name: string, explicit?: ToolAnnotations): ToolAnnotations {

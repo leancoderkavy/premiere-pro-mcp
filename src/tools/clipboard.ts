@@ -22,6 +22,11 @@ type PasteClipAttributesArgs = {
   apply_missing_effects?: boolean;
 };
 
+/** Pre-write refusal after a dispatched listing, so later Premiere edits are not locked. */
+function notApplied(error: string) {
+  return { success: false as const, error, data: { mutationOutcome: "not_applied" as const, timelineChanged: false as const } };
+}
+
 /** Maximum keyframes copied per property; larger curves are reported instead of truncated. */
 const PASTE_ATTRIBUTES_MAX_KEYS_PER_PROPERTY = 500;
 
@@ -68,11 +73,11 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
     var OPAQUE_REASON = "Premiere did not expose this parameter as a readable number, boolean, string, or numeric array, so it cannot be copied or verified (masks, curves, and custom effect data fall in this group).";
 
     var srcFound = __findClip(SOURCE_ID);
-    if (!srcFound) return __error("Source clip not found in the active sequence: " + SOURCE_ID);
+    if (!srcFound) return __refuse("Source clip not found in the active sequence: " + SOURCE_ID);
     var tgtFound = __findClip(TARGET_ID);
-    if (!tgtFound) return __error("Target clip not found in the active sequence: " + TARGET_ID);
+    if (!tgtFound) return __refuse("Target clip not found in the active sequence: " + TARGET_ID);
     if (srcFound.trackType !== tgtFound.trackType) {
-      return __error("Source is on a " + srcFound.trackType + " track but target is on a " + tgtFound.trackType + " track; paste_clip_attributes only copies between clips of the same track type. No changes were made.");
+      return __refuse("Source is on a " + srcFound.trackType + " track but target is on a " + tgtFound.trackType + " track; paste_clip_attributes only copies between clips of the same track type. No changes were made.");
     }
     var trackType = srcFound.trackType;
     var src = srcFound.clip;
@@ -163,7 +168,7 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
     }
     function makeTime(ticks) {
       var t = new Time();
-      t.ticks = String(ticks);
+      if (!__setTimeTicks(t, ticks)) throw new Error("keyframe time is not a valid non-negative tick value");
       return t;
     }
 
@@ -246,7 +251,7 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
           return skip(base);
         }
         var mapped = parseFloat(keys[k].ticks) - srcIn + tgtIn;
-        if (isNaN(mapped) || mapped < 0) {
+        if (isNaN(mapped) || mapped < 0 || !__tickDigits(mapped)) {
           base.reason = "A source keyframe maps before the target media start, so the curve cannot be reproduced.";
           return skip(base);
         }
@@ -529,9 +534,9 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
         // and reads every written value back.
         const listing = await sendCommand(buildToolScript(`
           var srcResult = __findClip("${escapeForExtendScript(args.source_node_id)}");
-          if (!srcResult) return __error("Source clip not found");
+          if (!srcResult) return __refuse("Source clip not found");
           var tgtResult = __findClip("${escapeForExtendScript(args.target_node_id)}");
-          if (!tgtResult) return __error("Target clip not found");
+          if (!tgtResult) return __refuse("Target clip not found");
           var effectFilter = ${args.effect_name ? `"${escapeForExtendScript(args.effect_name)}"` : "null"};
           var intrinsic = ["Motion", "Opacity", "Time Remapping", "Volume", "Channel Volume", "Panner"];
           var intrinsicMatches = ["AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping", "ADBE Motion", "ADBE Opacity", "ADBE Time Remapping", "AE.ADBE Volume", "AE.ADBE Channel Volume", "AE.ADBE Panner", "audioVolume", "audioChannelVolume", "audioPanner"];
@@ -552,10 +557,10 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
         if (!listing.success) return listing;
         const found = listing.data as { names: string[]; source: string; target: string };
         if (!found || !Array.isArray(found.names)) {
-          return { success: false, error: "Premiere returned an invalid source effect list; no effects were copied." };
+          return notApplied("Premiere returned an invalid source effect list; no effects were copied.");
         }
         if (!found.names.length) {
-          return { success: false, error: args.effect_name ? `The source clip has no ${args.effect_name} effect; nothing was changed.` : "The source clip has no non-intrinsic effects to copy; nothing was changed." };
+          return notApplied(args.effect_name ? `The source clip has no ${args.effect_name} effect; nothing was changed.` : "The source clip has no non-intrinsic effects to copy; nothing was changed.");
         }
         const pasted = await tools.paste_clip_attributes.handler({
           source_node_id: args.source_node_id,
@@ -565,16 +570,28 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
           apply_missing_effects: true,
         });
         if (!pasted.success) return pasted;
-        const data = pasted.data as { status?: string; summary?: Record<string, number>; components?: unknown[] };
+        const data = pasted.data as {
+          status?: string; summary?: Record<string, number>; components?: unknown[];
+          verified?: boolean; outcome?: string; mutationOutcome?: string;
+          recoveryRequired?: boolean; stateUnknown?: boolean;
+        };
+        const verified = data.status === "verified" && data.verified !== false &&
+          data.recoveryRequired !== true && data.stateUnknown !== true &&
+          (data.outcome === undefined || data.outcome === "verified") &&
+          (data.mutationOutcome === undefined || data.mutationOutcome === "verified");
         return {
           success: true,
           data: {
             status: data.status,
-            verified: data.status === "verified",
+            ...(data.outcome === undefined ? {} : { outcome: data.outcome }),
+            ...(data.mutationOutcome === undefined ? {} : { mutationOutcome: data.mutationOutcome }),
+            ...(data.recoveryRequired === undefined ? {} : { recoveryRequired: data.recoveryRequired }),
+            ...(data.stateUnknown === undefined ? {} : { stateUnknown: data.stateUnknown }),
+            verified,
             requestedEffects: found.names.length,
-            copiedEffects: data.status === "verified" ? found.names.length : 0,
-            copied: data.status === "verified" ? found.names : [],
-            valuesCopied: data.status === "verified",
+            copiedEffects: verified ? found.names.length : 0,
+            copied: verified ? found.names : [],
+            valuesCopied: verified,
             source: found.source,
             target: found.target,
             summary: data.summary,
@@ -648,7 +665,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
 
     copy_effect_values: {
       description:
-        "Copy verified scalar and colour effect-property values from one effect to the matching effect on another clip. Both clips must already have the same effect applied. Properties are matched by position, then by unique display name, because effects such as Lumetri Color repeat names across sections. Legacy CEP deliberately refuses Blend Mode because Premiere can corrupt its enum value on cross-clip writes.",
+        "Copy verified scalar, numeric-array and colour effect-property values from one effect to the matching effect on another clip. Both clips must already have the same effect applied. Properties are matched by position, then by unique display name, because effects such as Lumetri Color repeat names across sections. Legacy CEP deliberately refuses Blend Mode because Premiere can corrupt its enum value on cross-clip writes.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -670,9 +687,9 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { source_node_id: string; target_node_id: string; effect_name: string }) => {
         const script = buildToolScript(`
           var srcResult = __findClip("${escapeForExtendScript(args.source_node_id)}");
-          if (!srcResult) return __error("Source clip not found");
+          if (!srcResult) return __refuse("Source clip not found");
           var tgtResult = __findClip("${escapeForExtendScript(args.target_node_id)}");
-          if (!tgtResult) return __error("Target clip not found");
+          if (!tgtResult) return __refuse("Target clip not found");
 
           var srcComp = null;
           var tgtComp = null;
@@ -682,7 +699,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!srcComp) return __error("Effect not found on source clip: ${escapeForExtendScript(args.effect_name)}");
+          if (!srcComp) return __refuse("Effect not found on source clip: ${escapeForExtendScript(args.effect_name)}");
 
           for (var i = 0; i < tgtResult.clip.components.numItems; i++) {
             if (tgtResult.clip.components[i].displayName === "${escapeForExtendScript(args.effect_name)}") {
@@ -690,11 +707,16 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!tgtComp) return __error("Effect not found on target clip: ${escapeForExtendScript(args.effect_name)}");
+          if (!tgtComp) return __refuse("Effect not found on target clip: ${escapeForExtendScript(args.effect_name)}");
 
           function valuesMatch(left, right) {
             if (typeof left === "number" && typeof right === "number") return Math.abs(left - right) < 0.000001;
-            return String(left) === String(right);
+            if (left instanceof Array || right instanceof Array) {
+              if (!(left instanceof Array) || !(right instanceof Array) || left.length !== right.length) return false;
+              for (var component = 0; component < left.length; component++) if (typeof left[component] !== "number" || typeof right[component] !== "number" || !isFinite(left[component]) || !isFinite(right[component]) || Math.abs(left[component] - right[component]) >= 0.000001) return false;
+              return true;
+            }
+            return typeof left === typeof right && left === right;
           }
           var copied = 0;
           var skipped = [];
@@ -767,7 +789,12 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
                 // Section headers and opaque data (curves, blobs) are not readable values.
                 continue;
               }
-              if (valuesMatch(tgtProp.getValue(0, 0), val)) {
+              var targetValue = tgtProp.getValue(0, 0);
+              if ((val instanceof Array || targetValue instanceof Array) && (!(val instanceof Array) || !(targetValue instanceof Array) || targetValue.length !== val.length || !isCopyable(targetValue))) {
+                skipped.push({ property: srcProp.displayName, reason: "The target numeric-array shape does not match the source; no write was attempted." });
+                continue;
+              }
+              if (valuesMatch(targetValue, val)) {
                 copied++;
                 continue;
               }
@@ -870,9 +897,9 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           app.enableQE();
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
 
           var effectName = "${escapeForExtendScript(args.effect_name)}";
           var qeEffect = qe.project.getVideoEffectByName(effectName);
@@ -881,7 +908,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
             qeEffect = qe.project.getAudioEffectByName(effectName);
             effectType = "audio";
           }
-          if (!qeEffect) return __error("Effect not found: " + effectName);
+          if (!qeEffect) return __refuse("Effect not found: " + effectName);
 
           var target = "${args.target}";
           var targets = [];
@@ -1006,20 +1033,23 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { node_id: string; effect_name: string }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           var effectName = "${escapeForExtendScript(args.effect_name)}";
-          if (__BUILT_IN_COMPONENTS[effectName]) return __error(effectName + " is a built-in clip component, not an effect, and cannot be removed.");
+          if (__BUILT_IN_COMPONENTS[effectName]) return __refuse(effectName + " is a built-in clip component, not an effect, and cannot be removed.");
           var found = 0;
           var builtIn = 0;
           for (var i = 0; i < result.clip.components.numItems; i++) {
             if (result.clip.components[i].displayName !== effectName) continue;
-            if (__isBuiltInComponent(result.clip.components[i])) builtIn++; else found++;
+            if (__isBuiltInComponentForClip(result.clip.components[i], result.trackType)) builtIn++; else found++;
           }
-          if (!found && builtIn) return __error(effectName + " is a built-in clip component, not an effect, and cannot be removed.");
-          if (!found) return __error("Effect not found: " + effectName);
+          if (!found && builtIn) return __error(effectName + " is a built-in clip component, not an effect, and cannot be removed.", { mutationOutcome: "not_applied", timelineChanged: false });
+          if (!found) return __error("Effect not found: " + effectName, { mutationOutcome: "not_applied", timelineChanged: false });
           var removal = __removeClipComponents(result, function (name) { return name === effectName; });
-          if (removal.unsupported) return __error("Capability error: " + removal.unsupported + " Nothing was removed; remove effects in Effect Controls.");
-          if (removal.failures.length && removal.nothingRemoved) return __error("Capability error: Premiere exposes neither Component.remove() nor a matching QE component for every " + effectName + " instance. No matching components were removed; remove them in Effect Controls.");
+          var failureReceipt = removal.mutationAttempted === false
+            ? { mutationOutcome: "not_applied", timelineChanged: false }
+            : { mutationOutcome: "unknown", timelineChanged: null };
+          if (removal.unsupported) return __error("Capability error: " + removal.unsupported + " Nothing was removed; remove effects in Effect Controls.", failureReceipt);
+          if (removal.failures.length && removal.nothingRemoved) return __error(removal.mutationAttempted === false ? "Capability error: Premiere exposes neither Component.remove() nor a matching QE component for every " + effectName + " instance. No matching components were removed; remove them in Effect Controls." : "A removal was attempted, but Premiere did not confirm completion. Inspect the component stack before any retry.", failureReceipt);
           if (removal.failures.length) return __error("The clip changed: Premiere removed " + removal.removed.length + " of " + found + " " + effectName + " instance(s); " + removal.failures.length + " remain. Inspect Effect Controls.");
           if (!removal.verified) return __error((removal.remaining.join("|") === removal.before.join("|") ? "Premiere's removal did not take effect: the clip still has " : "Premiere's removal did not take effect as expected: the clip's components read back as ") + removal.remaining.join(", ") + ". Inspect Effect Controls.");
           return __result({ removed: removal.removed.length, verified: true, effect: effectName, remaining: removal.remaining });
@@ -1056,7 +1086,7 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
 
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var blendProperty = null;

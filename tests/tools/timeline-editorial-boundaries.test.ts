@@ -84,7 +84,7 @@ describe("compound token and dispatch boundaries", () => {
     const s = snapshot(), plan = (step: any) => ({ project_path: "/project.prproj", snapshot: s, steps: [step] });
     expect(() => predictEdits(s, [{ type: "split", clip_id: "clip", at_ticks: "1", right_id: "right" }])).toThrow("sliver");
     expect(() => validateExtendedEditPlan(plan({ tool: "split_clip", clip_id: "clip", args: { time_seconds: 0.01, track_type: "video", track_index: 0 } }))).toThrow("sliver");
-    const trim = { tool: "trim_clip", clip_id: "clip", args: { node_id: "clip", new_in_seconds: 1.5, keyframe_policy: "preserve" } }; expect(validateExtendedEditPlan(plan(trim)).steps[0].args.include_linked).toBe(false);
+    const trim = { tool: "trim_clip", clip_id: "clip", args: { node_id: "clip", new_in_seconds: 1.5, keyframe_policy: "preserve" } }; expect(validateExtendedEditPlan(plan(trim)).steps[0].args.include_linked).toBe(false); expect(validateExtendedEditPlan(plan({ ...trim, args: { ...trim.args, keyframe_policy: "hold_last_value" } })).steps[0].args.keyframe_policy).toBe("hold_last_value");
     for (const step of [{ ...trim, args: { ...trim.args, new_out_seconds: 2 } }, { ...trim, args: { ...trim.args, include_linked: true } }, { ...trim, args: { ...trim.args, include_linked: "false" } }, { ...trim, args: { ...trim.args, keyframe_policy: "unknown" } }, { tool: "enable_disable_clip", clip_id: "clip", args: { node_id: "different", enabled: false } }, { tool: "enable_disable_clip", clip_id: "clip", args: { node_id: "clip", enabled: 0 } }]) expect(() => validateExtendedEditPlan(plan(step))).toThrow();
     s.clips[0].effects = [{ identity: "e", match_name: "Match", display_name: "Display", built_in: false, parameters: [{ identity: "p", display_name: "Value", type: "number", units: null, animated: false, writable: true }] }]; revise(s); const effect: any = { tool: "set_effect_property", clip_id: "clip", effect_identity: "e", parameter_identity: "p", args: { node_id: "clip", effect_name: "Match", property_name: "Value", property_index: 0, value: 2 } };
     s.clips[0].effects[0].parameters.push({ ...s.clips[0].effects[0].parameters[0], identity: "q" }); revise(s); expect(() => validateExtendedEditPlan(plan(effect))).toThrow("Duplicate parameter"); s.clips[0].effects[0].parameters.pop(); s.clips[0].effects[0].built_in = true; revise(s); expect(() => validateExtendedEditPlan(plan(effect))).toThrow("Built-in"); s.clips[0].effects[0].built_in = false; s.clips[0].effects[0].parameters[0].animated = true; revise(s); expect(() => validateExtendedEditPlan(plan(effect))).toThrow("animation");
@@ -132,5 +132,23 @@ describe("camera tool session and token boundaries", () => {
     await expect(tools.preview_stacked_camera_edit.handler(args)).rejects.toThrow("current-session"); const inspected = await tools.inspect_timeline_snapshot.handler({ sequence_id: "s" }); const current = { ...args, snapshot: inspected.data }; const preview = await tools.preview_stacked_camera_edit.handler(current); send.mockResolvedValueOnce(no("bridge disappeared") as any); expect(await tools.apply_stacked_camera_edit.handler({ confirmation_token: preview.data.confirmation_token })).toMatchObject({ success: false }); await expect(tools.apply_stacked_camera_edit.handler({ confirmation_token: preview.data.confirmation_token })).rejects.toThrow("consumed");
     const expired = await tools.preview_stacked_camera_edit.handler(current); now = 600001; await expect(tools.apply_stacked_camera_edit.handler({ confirmation_token: expired.data.confirmation_token })).rejects.toThrow("expired");
     send.mockResolvedValueOnce(no("offline") as any); await expect(tools.inspect_timeline_snapshot.handler({ sequence_id: "s" })).rejects.toThrow("offline"); send.mockResolvedValueOnce(ok({ frame_duration_ticks: "0" }) as any); await expect(tools.inspect_timeline_snapshot.handler({ sequence_id: "s" })).rejects.toThrow("frame grid");
+  });
+});
+
+
+describe("compound trim keeps existing terminal padding", () => {
+  function paddedPlan() {
+    const s = snapshot(); s.frame_rate = { numerator: 30000, denominator: 1001 };
+    Object.assign(s.clips[0], { in_ticks: sec(5.005), out_ticks: sec(15.015), end_ticks: sec(10.01), source_duration_ticks: sec(15) }); revise(s);
+    return { project_path: "/project.prproj", snapshot: s, steps: [{ tool: "trim_clip", clip_id: "clip", args: { node_id: "clip", new_in_seconds: 5.5055, include_linked: false } }] };
+  }
+  it("allows a trim inside the padded existing Out", () => { expect(() => validateExtendedEditPlan(paddedPlan())).not.toThrow(); });
+  it("refuses extending farther beyond the physical end", () => {
+    const p = paddedPlan(); p.steps[0].args = { node_id: "clip", new_out_seconds: 15.015 + 1001 / 30000, include_linked: false } as any;
+    expect(() => validateExtendedEditPlan(p)).toThrow("SOURCE_HANDLE_BOUNDARY");
+  });
+  it("refuses one full frame of existing padding", () => {
+    const p = paddedPlan(); p.snapshot.clips[0].out_ticks = sec(15 + 1001 / 30000); revise(p.snapshot);
+    expect(() => validateExtendedEditPlan(p)).toThrow(/exceeds source duration/);
   });
 });

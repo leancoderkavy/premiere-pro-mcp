@@ -6,14 +6,18 @@ import { BridgeOptions } from "../../src/bridge/file-bridge.js";
 vi.mock("../../src/bridge/file-bridge.js", () => ({
   sendCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
   sendRawCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
+  sendPanelCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
   getTempDir: vi.fn().mockReturnValue("/tmp/test"),
   cleanupTempDir: vi.fn(),
+  getStartupBridgeDirectoryRefusal: vi.fn().mockReturnValue(null),
+  BridgeDirectoryRefusedError: class BridgeDirectoryRefusedError extends Error {},
 }));
 
-import { sendCommand, sendRawCommand } from "../../src/bridge/file-bridge.js";
+import { sendCommand, sendRawCommand, sendPanelCommand } from "../../src/bridge/file-bridge.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const mockedSendRawCommand = vi.mocked(sendRawCommand);
+const mockedSendPanelCommand = vi.mocked(sendPanelCommand);
 
 const bridgeOptions: BridgeOptions = { tempDir: "/tmp/test-bridge", timeoutMs: 5000 };
 
@@ -22,6 +26,7 @@ import { getTimelineEditorialTools } from "../../src/tools/timeline-editorial.js
 import { getInterchangeWorkflowTools } from "../../src/tools/interchange-workflows.js";
 import { getTemporalRenderEvidenceTools } from "../../src/tools/temporal-render-evidence.js";
 import { getOperationRecoveryTools } from "../../src/tools/operation-recovery.js";
+import { getSessionGuardTools, SessionGuardStore } from "../../src/tools/session-guard.js";
 import { getEditorialReviewTools } from "../../src/tools/editorial-review.js";
 
 // Import all tool modules
@@ -76,6 +81,10 @@ import { getMaskFitTools } from "../../src/tools/mask-fit.js";
 import { getRhythmPlanTools } from "../../src/tools/rhythm-plans.js";
 import { getShortsIntelligenceTools } from "../../src/tools/shorts-intelligence.js";
 import { getCaptionAuthoringTools } from "../../src/tools/caption-authoring.js";
+import { getCaptionPlanningTools } from "../../src/tools/caption-planning.js";
+import { getCaptionTranscriptionTools } from "../../src/tools/caption-transcription.js";
+import { getAudioTransitionTools } from "../../src/tools/audio-transitions.js";
+import { getCaptionGraphicsTools } from "../../src/tools/caption-graphics.js";
 import { getReactionShortsTools } from "../../src/tools/reaction-shorts.js";
 import { getTranscriptWordEditTools } from "../../src/tools/transcript-word-edits.js";
 import type { Telemetry, TelemetryProperties } from "../../src/telemetry.js";
@@ -99,6 +108,7 @@ const ALL_MODULES: Array<{
   { name: "interchange-workflows", getter: getInterchangeWorkflowTools, minTools: 8 },
   { name: "temporal-render-evidence", getter: getTemporalRenderEvidenceTools, minTools: 1 },
   { name: "operation-recovery", getter: opts => getOperationRecoveryTools(undefined, opts), minTools: 2 },
+  { name: "session-guard", getter: () => getSessionGuardTools(new SessionGuardStore()), minTools: 1 },
   { name: "editorial-review", getter: getEditorialReviewTools, minTools: 5 },
   { name: "discovery", getter: getDiscoveryTools, minTools: 8 },
   { name: "project", getter: getProjectTools, minTools: 20 },
@@ -128,7 +138,7 @@ const ALL_MODULES: Array<{
   { name: "track-targeting", getter: getTrackTargetingTools, minTools: 20 },
   { name: "utility", getter: getUtilityTools, minTools: 15 },
   { name: "health", getter: getHealthTools, minTools: 3 },
-  { name: "workspace", getter: getWorkspaceTools, minTools: 2 },
+  { name: "workspace", getter: getWorkspaceTools, minTools: 4 },
   { name: "captions", getter: getCaptionTools, minTools: 1 },
   { name: "playback", getter: getPlaybackTools, minTools: 3 },
   { name: "project-manager", getter: getProjectManagerTools, minTools: 1 },
@@ -145,6 +155,10 @@ const ALL_MODULES: Array<{
   { name: "platform-delivery", getter: getPlatformDeliveryTools, minTools: 2 },
   { name: "transcript-word-edits", getter: getTranscriptWordEditTools, minTools: 4 },
   { name: "caption-authoring", getter: getCaptionAuthoringTools, minTools: 2 },
+  { name: "caption-planning", getter: getCaptionPlanningTools, minTools: 2 },
+  { name: "caption-transcription", getter: getCaptionTranscriptionTools, minTools: 1 },
+  { name: "audio-transitions", getter: getAudioTransitionTools, minTools: 2 },
+  { name: "caption-graphics", getter: getCaptionGraphicsTools, minTools: 1 },
   { name: "reaction-shorts", getter: getReactionShortsTools, minTools: 3 },
   { name: "shorts-intelligence", getter: getShortsIntelligenceTools, minTools: 2 },
   { name: "rhythm-plans", getter: getRhythmPlanTools, minTools: 2 },
@@ -237,16 +251,16 @@ describe("Tool Module Structure", () => {
 });
 
 describe("Total Tool Count", () => {
-  it("all modules together have 422 tools", () => {
+  it("all modules together have 440 tools", () => {
     let total = 0;
     for (const mod of ALL_MODULES) {
       total += Object.keys(mod.getter(bridgeOptions)).length;
     }
-    expect(total).toBe(422);
+    expect(total).toBe(440);
   });
 
-  it("there are 59 directly enumerated modules", () => {
-    expect(ALL_MODULES.length).toBe(59);
+  it("there are 64 directly enumerated modules", () => {
+    expect(ALL_MODULES.length).toBe(64);
   });
 });
 
@@ -401,7 +415,7 @@ describe("Tool Handler Behavior", () => {
       expect(mockedSendCommand).not.toHaveBeenCalled();
     });
 
-    it("merges XMP patches through AdobeXMPScript and reparses host readback", async () => {
+    it("merges XMP patches through AdobeXMPScript and compares field readback", async () => {
       const tools = getMetadataTools(bridgeOptions);
       await tools.set_xmp_metadata.handler({
         item_id: "source-1",
@@ -417,7 +431,7 @@ describe("Tool Handler Behavior", () => {
       // Regression for #611: the boolean-flag form throws "Bad argument list" in AdobeXMPScript.
       expect(script).not.toMatch(/appendProperties\([^)]*(true|false)/);
       expect(script).toContain("var writtenPacket = String(item.getXMPMetadata() || \"\")");
-      expect(script).toContain('verification: "readback_xmp_packet_reparsed"');
+      expect(script).toContain('verification: "field_value_readback"');
     });
   });
 
@@ -539,6 +553,32 @@ describe("Tool Handler Behavior", () => {
       const script = mockedSendCommand.mock.calls[0][0];
       expect(script).toContain('My \\"Custom\\" Workspace');
       expect(script).toContain("app.setWorkspace");
+    });
+
+    it("list_extensions is a panel command, not ExtendScript", async () => {
+      const tools = getWorkspaceTools(bridgeOptions);
+      await (tools.list_extensions.handler as any)({});
+      expect(mockedSendPanelCommand.mock.calls.at(-1)).toEqual([{ action: "list_extensions" }, bridgeOptions]);
+      expect(mockedSendCommand).not.toHaveBeenCalled();
+    });
+
+    it("open_extension sends the trimmed id and refuses an empty one", async () => {
+      const tools = getWorkspaceTools(bridgeOptions);
+      await (tools.open_extension.handler as any)({ extension_id: " com.example.panel " });
+      expect(mockedSendPanelCommand.mock.calls.at(-1)).toEqual([
+        { action: "open_extension", extensionId: "com.example.panel", params: "" },
+        bridgeOptions,
+      ]);
+      const calls = mockedSendPanelCommand.mock.calls.length;
+      const refused = await (tools.open_extension.handler as any)({ extension_id: "  " });
+      expect(refused.success).toBe(false);
+      expect(mockedSendPanelCommand.mock.calls.length).toBe(calls);
+    });
+
+    it("the workspace module does not carry the opt-in extension-action tools", () => {
+      const tools = getWorkspaceTools(bridgeOptions) as Record<string, unknown>;
+      expect(tools.list_extension_actions).toBeUndefined();
+      expect(tools.call_extension_action).toBeUndefined();
     });
   });
 

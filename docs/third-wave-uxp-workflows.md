@@ -78,8 +78,16 @@ configured interval.
 `manage_project_sessions_uxp` targets open projects by documented GUID instead of
 assuming that the active Project view is the intended project. Listing is capped at
 64 views, deduplicates projects, and redacts paths unless the caller explicitly asks
-for them. Create, open, Save As, and branch destinations must pass the approved UXP
-workspace's canonical-path check.
+for them. Open and branch sources must pass the approved UXP workspace's
+canonical-path check. Create, Save As, and branch destinations use the workspace's
+write-target mode: the parent folder must already exist inside the approved folder
+and pass the same canonical check, and the new `.prproj` file name is validated by
+name (no separators, reserved characters, control characters, trailing dot or space,
+or Windows device names such as `CON`). A destination is treated as new only when
+the host positively reports it absent; an existing destination gets the full
+canonical check, so a link out of the folder is refused. Missing parent folders are
+never created. Refusals before any Premiere write report `not_applied` and do not
+block later writes.
 
 Every external write requires explicit confirmation. Existing Premiere project
 destinations require a separate overwrite confirmation. Because Adobe documents that

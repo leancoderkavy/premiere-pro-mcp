@@ -11,7 +11,9 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 }));
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getAdvancedTools } from "../../src/tools/advanced.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const bridgeOptions: BridgeOptions = { tempDir: "/tmp/ripple-sync-lock", timeoutMs: 5000 };
@@ -71,6 +73,7 @@ function makeTrack(clips: ReturnType<typeof makeClip>[], syncLocked = true, lock
   };
   reindex();
   const track = {
+    transitions: { numItems: 0 },
     clips: clipsCol,
     isLocked() { return track._locked; },
     _arr: arr,
@@ -99,10 +102,12 @@ function rippleHost(options: {
   targetAudio?: "linked" | "unlinked";
   /** Sync lock on A1 (default true). */
   audioSyncLocked?: boolean;
+  /** Put a clip on V2 that straddles the target's out-point so a ripple would slice it. */
+  spanRipple?: boolean;
 } = {}) {
   const target = makeClip("v1-target", 0, 4);
   const v1 = makeTrack([target, makeClip("v1-later", 4, 10)], true, false);
-  const v2 = makeTrack([makeClip("v2-later", 4, 8)], true, (options.lockedVideo ?? []).includes(1));
+  const v2 = makeTrack([makeClip("v2-later", options.spanRipple ? 2 : 4, 8)], true, (options.lockedVideo ?? []).includes(1));
   const targetAudio = makeClip("a1-target", 0, 4);
   const a1 = makeTrack([...(options.targetAudio ? [targetAudio] : []), makeClip("a1-later", 4, 10)], options.audioSyncLocked ?? true, false);
   if (options.targetAudio === "linked") {
@@ -284,5 +289,43 @@ describe("ripple_delete and the clip's linked partners", () => {
     expect(rangesOf(v1)).toEqual([[0, 6]]);
     expect(rangesOf(v2)).toEqual([[4, 8]]);
     expect(rangesOf(a1)).toEqual([[0, 4], [4, 10]]);
+  });
+});
+
+describe("ripple_delete refuses a spanning neighbour without locking recovery", () => {
+  it("keeps a spanning-clip refusal as not_applied so later edits are not locked", async () => {
+    const script = await runWithUndoTracking(true, () => scriptFor({ node_id: "v1-target", dry_run: true }));
+    const { sandbox, v1, v2 } = rippleHost({ spanRipple: true });
+    const result = runScript(script, sandbox);
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("spans the ripple point"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "remove_from_timeline").outcome).toBe("not_applied");
+    expect(rangesOf(v1)).toEqual([[0, 4], [4, 10]]);
+    expect(rangesOf(v2)).toEqual([[2, 8]]);
+  });
+});
+
+describe("ripple_delete refuses a stale clip before QE without locking recovery", () => {
+  it("keeps a missing node_id as not_applied so later edits are not locked", async () => {
+    let qeSequenceLookups = 0;
+    mockedSendCommand.mockImplementation(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      app: {
+        enableQE() {},
+        project: { activeSequence: { videoTracks: { numTracks: 0 }, audioTracks: { numTracks: 0 } } },
+      },
+      qe: { project: { undoStackIndex() { return 0; }, getActiveSequence() { qeSequenceLookups++; return null; } } },
+    }))));
+    const result = await runWithUndoTracking(true, () => getAdvancedTools(bridgeOptions).ripple_delete.handler({ node_id: "stale-clip", dry_run: true } as never));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Clip not found"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "ripple_delete").outcome).toBe("not_applied");
+    expect(qeSequenceLookups).toBe(0);
+    expect(String(mockedSendCommand.mock.calls[0][0])).toContain('return __refuse("Clip not found: stale-clip")');
   });
 });

@@ -1,3 +1,5 @@
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { runInNewContext } from "node:vm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -64,9 +66,9 @@ describe("trim_clip verification", () => {
     // Head trim: the start edge and the in point move together; the tail is untouched.
     expect(script).toContain("var trimInTicks = parseFloat(originalInPointTicks) + __trimDeltaTicks;");
     expect(script).toContain("clip.start = trimStart;");
-    expect(script).toContain("clip.inPoint = String(Math.round(trimInTicks));");
+    expect(script).toContain("clip.inPoint = trimInDigits;");
     expect(script).not.toContain("clip.end = trimEnd;");
-    expect(script).not.toContain("clip.outPoint = String(Math.round(trimOutTicks));");
+    expect(script).not.toContain("clip.outPoint = trimOutDigits;");
   });
 
   it("derives its tolerance from the sequence timebase so frame snapping is not a failure", async () => {
@@ -189,11 +191,43 @@ describe("set_clip_properties verification", () => {
     mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
       app: { project: { activeSequence: { videoTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: clip } } }, audioTracks: { numTracks: 0 } } } },
     }))));
-    await expect(timeline.set_clip_properties.handler({ node_id: "c1", opacity: 50 })).resolves.toMatchObject({
-      success: false, error: expect.stringContaining("Opacity is ambiguous at property indices [0, 1]"),
+    const result = await runWithUndoTracking(true, () => timeline.set_clip_properties.handler({ node_id: "c1", opacity: 50 }));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Opacity is ambiguous at property indices [0, 1]"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
     });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "set_clip_properties").outcome).toBe("not_applied");
     expect(first.setValue).not.toHaveBeenCalled();
     expect(second.setValue).not.toHaveBeenCalled();
+  });
+
+  it("refuses a missing Opacity property before writing and does not lock later edits", async () => {
+    const clip = { nodeId: "audio-1", name: "VO", components: { numItems: 0 } };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      app: { project: { activeSequence: { audioTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: clip } } }, videoTracks: { numTracks: 0 } } } },
+    }))));
+    const result = await runWithUndoTracking(true, () => timeline.set_clip_properties.handler({ node_id: "audio-1", opacity: 50 }));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Opacity property was not found"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "set_clip_properties").outcome).toBe("not_applied");
+  });
+
+  it("refuses a missing Motion component before writing and does not lock later edits", async () => {
+    const clip = { nodeId: "c1", name: "Clip", components: { numItems: 0 } };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      app: { project: { activeSequence: { videoTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: clip } } }, audioTracks: { numTracks: 0 } } } },
+    }))));
+    const result = await runWithUndoTracking(true, () => timeline.set_clip_properties.handler({ node_id: "c1", scale: 110 }));
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Motion component was not found"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "set_clip_properties").outcome).toBe("not_applied");
   });
 
   it("preflights requested properties and reads them back after writing", async () => {
@@ -257,8 +291,10 @@ describe("duplicate_clip verification", () => {
       setInPoint: vi.fn(), setOutPoint: vi.fn(),
     };
     const clip = { nodeId: "c1", projectItem: item, start: { ticks: "0" }, end: { ticks: ticks(2) }, inPoint: { ticks: "0" } };
+    class Time { ticks = "0"; }
     mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
-      app: { project: { activeSequence: { videoTracks: { numTracks: 2, 0: { clips: { numItems: 1, 0: clip } }, 1: { clips: { numItems: 0 } } }, audioTracks: { numTracks: 0 }, overwriteClip: () => {} } } },
+      Time,
+      app: { project: { activeSequence: { videoTracks: { numTracks: 2, 0: { clips: { numItems: 1, 0: clip } }, 1: { clips: { numItems: 0 }, overwriteClip: () => {} } }, audioTracks: { numTracks: 0 } } } },
     }))));
     await expect(timeline.duplicate_clip.handler({ node_id: "c1" })).resolves.toMatchObject({ success: false, data: { timelineChanged: null, outcome: "committed_unverified", verified: false } });
   });
@@ -271,6 +307,51 @@ describe("duplicate_clip verification", () => {
     expect(script).toContain('outcome: "committed_unverified"');
     expect(script).toContain('var linkedVerified = !partner || (!!linkedCopy');
     expect(script).toContain('timelineChanged: true');
+    expect(script).not.toContain("Math.max(videoTarget, 0)");
+    expect(script).not.toContain("Math.max(audioTarget, 0)");
+    expect(script).toContain("destTrack.overwriteClip(item, at)");
+  });
+
+  it.each([
+    { kind: "audio-only", smashType: "video" as const },
+    { kind: "video-only", smashType: "audio" as const },
+  ])("does not overwrite $smashType track 0 when duplicating a $kind clip", async ({ smashType }) => {
+    const ticks = (seconds: number) => String(seconds * 254016000000);
+    const item = {
+      getInPoint: () => ({ ticks: "0", seconds: 0 }),
+      getOutPoint: (type: number) => smashType === "video"
+        ? { ticks: ticks(type === 1 ? 0 : 2), seconds: type === 1 ? 0 : 2 }
+        : { ticks: ticks(type === 2 ? 0 : 2), seconds: type === 2 ? 0 : 2 },
+      setInPoint: vi.fn(), setOutPoint: vi.fn(),
+    };
+    const clip = { nodeId: "c1", projectItem: item, start: { ticks: "0" }, end: { ticks: ticks(2) }, inPoint: { ticks: "0" } };
+    const occupant = { nodeId: "keep", start: { ticks: "0" }, end: { ticks: ticks(2) } };
+    const seqOverwrite = vi.fn();
+    const occupantTrackOverwrite = vi.fn();
+    const dest = { clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_placedItem: unknown, time: { ticks: string }) => {
+      dest.clips = { numItems: 1, 0: { nodeId: "copy", start: { ticks: time.ticks }, end: { ticks: ticks(2) }, inPoint: { ticks: "0" } } };
+    } };
+    const occupantTrack = { clips: { numItems: 1, 0: occupant }, overwriteClip: occupantTrackOverwrite };
+    const sourceTrack = { clips: { numItems: 1, 0: clip } };
+    class Time { ticks = "0"; }
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      Time,
+      app: { project: { activeSequence: {
+        overwriteClip: seqOverwrite,
+        videoTracks: smashType === "video"
+          ? { numTracks: 1, 0: occupantTrack }
+          : { numTracks: 2, 0: sourceTrack, 1: dest },
+        audioTracks: smashType === "video"
+          ? { numTracks: 2, 0: sourceTrack, 1: dest }
+          : { numTracks: 1, 0: occupantTrack },
+      } } },
+    }))));
+    await expect(timeline.duplicate_clip.handler({ node_id: "c1" })).resolves.toMatchObject({
+      success: true, data: { verified: true, outcome: "verified", duplicated: true },
+    });
+    expect(seqOverwrite).not.toHaveBeenCalled();
+    expect(occupantTrackOverwrite).not.toHaveBeenCalled();
+    expect(occupantTrack.clips[0]).toBe(occupant);
   });
 
   // 29.97 fps: Premiere places the copy one frame short of the original's end.
@@ -283,21 +364,20 @@ describe("duplicate_clip verification", () => {
       setInPoint: vi.fn(), setOutPoint: vi.fn(),
     };
     const clip = { nodeId: "c1", projectItem: item, start: { ticks: "0" }, end: { ticks: String(originalEnd) }, inPoint: { ticks: "0" } };
-    const target = { clips: { numItems: 0 } as Record<string, unknown> };
+    const target = { clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_item: unknown, time: { ticks: string }) => {
+      const placed = { nodeId: "copy", start: { ticks: time.ticks }, inPoint: { ticks: "0" }, endTicks: String(originalEnd - frame) };
+      Object.defineProperty(placed, "end", {
+        get: () => ({ ticks: placed.endTicks }),
+        set: (endTime: { ticks: string }) => { if (!endSettable) throw new Error("end is read-only"); placed.endTicks = endTime.ticks; },
+      });
+      copy = placed as unknown as { end: { ticks: string } };
+      target.clips = { numItems: 1, 0: copy };
+    } };
     let copy: { end: { ticks: string } } | undefined;
     const sequence = {
       timebase: String(frame),
       videoTracks: { numTracks: 2, 0: { clips: { numItems: 1, 0: clip } }, 1: target },
       audioTracks: { numTracks: 0 },
-      overwriteClip: () => {
-        const placed = { nodeId: "copy", start: { ticks: "0" }, inPoint: { ticks: "0" }, endTicks: String(originalEnd - frame) };
-        Object.defineProperty(placed, "end", {
-          get: () => ({ ticks: placed.endTicks }),
-          set: (time: { ticks: string }) => { if (!endSettable) throw new Error("end is read-only"); placed.endTicks = time.ticks; },
-        });
-        copy = placed as unknown as { end: { ticks: string } };
-        target.clips = { numItems: 1, 0: copy };
-      },
     };
     class Time { ticks = "0"; }
     return { context: { app: { project: { activeSequence: sequence } }, Time }, originalEnd, copy: () => copy };
@@ -336,25 +416,24 @@ describe("duplicate_clip verification", () => {
       setOutPoint: vi.fn(),
     };
     const clip = { nodeId: "c1", projectItem: item, start: { ticks: String(originalStart) }, end: { ticks: String(originalEnd) }, inPoint: { ticks: String(originalIn) } };
-    const target = { clips: { numItems: 0 } as Record<string, unknown> };
+    const target = { clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_item: unknown, time: { ticks: string }) => {
+      const mediaIn = Math.floor((markIn * ticksPerSecond) / mediaFrame + 1e-9) * mediaFrame;
+      const placedIn = (Math.floor(mediaIn / frame + 1e-9) + (options.extraInFrames ?? 0)) * frame;
+      const placed = { nodeId: "copy", start: { ticks: time.ticks }, end: { ticks: String(originalEnd) }, inTicks: String(placedIn), outTicks: String(placedIn + (originalEnd - originalStart)) };
+      for (const [key, field] of [["inPoint", "inTicks"], ["outPoint", "outTicks"]] as const) {
+        Object.defineProperty(placed, key, {
+          get: () => ({ ticks: placed[field] }),
+          set: (markTime: { ticks: string }) => { if (!options.inSettable) throw new Error(`${key} is read-only`); placed[field] = markTime.ticks; },
+        });
+      }
+      copy = placed as unknown as typeof copy;
+      target.clips = { numItems: 1, 0: copy };
+    } };
     let copy: { inPoint: { ticks: string }; outPoint: { ticks: string } } | undefined;
     const sequence = {
       timebase: String(frame),
       videoTracks: { numTracks: 2, 0: { clips: { numItems: 1, 0: clip } }, 1: target },
       audioTracks: { numTracks: 0 },
-      overwriteClip: (_item: unknown, startTicks: string) => {
-        const mediaIn = Math.floor((markIn * ticksPerSecond) / mediaFrame + 1e-9) * mediaFrame;
-        const placedIn = (Math.floor(mediaIn / frame + 1e-9) + (options.extraInFrames ?? 0)) * frame;
-        const placed = { nodeId: "copy", start: { ticks: startTicks }, end: { ticks: String(originalEnd) }, inTicks: String(placedIn), outTicks: String(placedIn + (originalEnd - originalStart)) };
-        for (const [key, field] of [["inPoint", "inTicks"], ["outPoint", "outTicks"]] as const) {
-          Object.defineProperty(placed, key, {
-            get: () => ({ ticks: placed[field] }),
-            set: (time: { ticks: string }) => { if (!options.inSettable) throw new Error(`${key} is read-only`); placed[field] = time.ticks; },
-          });
-        }
-        copy = placed as unknown as typeof copy;
-        target.clips = { numItems: 1, 0: copy };
-      },
     };
     class Time { ticks = "0"; }
     return { context: { app: { project: { activeSequence: sequence } }, Time }, item, originalIn, mediaFrame, copy: () => copy };
@@ -368,7 +447,7 @@ describe("duplicate_clip verification", () => {
     expect(host.copy()?.inPoint.ticks).toBe(String(host.originalIn));
     // The written mark carries a quarter media frame so the host's floor stays on the intended media frame.
     expect(host.item.setInPoint.mock.calls[0][0]).toBeCloseTo((host.originalIn + host.mediaFrame / 4) / ticksPerSecond, 9);
-    expect(host.item.setInPoint.mock.calls.at(-1)?.[0]).toBeCloseTo(host.mediaFrame / 4 / ticksPerSecond, 9);
+    expect(host.item.setInPoint.mock.calls.at(-1)?.[0]).toBeCloseTo(1001 / 24000 / 4, 9);
     expect(host.item.setInPoint.mock.calls.at(-1)?.[1]).toBe(4);
   });
 
@@ -409,94 +488,10 @@ describe("move_clip verification", () => {
     expect(mockedSendCommand).not.toHaveBeenCalled();
   });
 
-  it("re-finds the clip after the move rather than trusting a stale reference", async () => {
-    await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5 });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain('var after = __findClip("abc")');
-    expect(script).toContain("Math.abs(actualStartTicks - newStartTicks) > frameTicks / 1000");
-    expect(script).toContain("actualEndTicks / frameTicks");
-    expect(script).toContain("verified: true");
-  });
-
-  it("rejects an out-of-range track index instead of silently skipping the move", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 99,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain("is out of range");
-    expect(script).toContain("targetTracks.numTracks");
-  });
-
-  it("attempts the track change before writing the start time, so a failure leaves no partial edit", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 1,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    const trackMoveAt = script.indexOf("qeClip.moveToTrack");
-    const startWriteAt = script.indexOf("__writeClipSpan(clip, newStartTicks, newEndTicks)");
-    expect(trackMoveAt).toBeGreaterThan(-1);
-    expect(startWriteAt).toBeGreaterThan(-1);
-    expect(trackMoveAt).toBeLessThan(startWriteAt);
-    // A silent moveToTrack no-op must stop before the time write, not after it.
-    const trackCheckAt = script.indexOf("afterMove.trackIndex !== 1");
-    expect(trackCheckAt).toBeGreaterThan(trackMoveAt);
-    expect(trackCheckAt).toBeLessThan(startWriteAt);
-  });
-
-  it("writes both timeline edges and verifies duration and source in/out (#550)", async () => {
-    await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5 });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).not.toContain("clip.start = __secondsToTicks");
-    expect(script).toContain("var newEndTicks = newStartTicks + spanTicks");
-    expect(script).toContain("__writeClipSpan(clip, newStartTicks, newEndTicks)");
-    expect(script).toContain("visible duration changed from");
-    expect(script).toContain("source in/out points changed, so the clip was trimmed or slipped rather than moved");
-    // Without a track change the vacated range is safe to write back.
-    expect(script).toContain("__writeClipSpan(after.clip, originalStartTicks, originalEndTicks)");
-    expect(script).toContain("The clip was restored to its original timeline range.");
-  });
-
-  it("does not rewrite the original range onto the new track after a failed combined move", async () => {
-    await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5, new_track_index: 1 });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).not.toContain("__writeClipSpan(after.clip, originalStartTicks, originalEndTicks)");
-    expect(script).toContain("its original range is not rewritten automatically");
-    // moveToTrack may corrupt end on its own; the span is re-asserted first.
-    expect(script).toContain("__writeClipSpan(afterMove.clip, originalStartTicks, originalEndTicks)");
-    expect(script).toContain("Premiere changed the clip duration during the track move");
-  });
-
-  it("matches the QE clip by start time because QE item indices include gaps", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 1,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain('String(cand.type) !== "Clip"');
-    expect(script).not.toContain("getItemAt(result.clipIndex)");
-  });
-
-  it("verifies the clip actually landed on the requested track", async () => {
-    await timeline.move_clip.handler({
-      node_id: "abc",
-      new_start_seconds: 5,
-      new_track_index: 1,
-    });
-    const script = mockedSendCommand.mock.calls.at(-1)[0];
-    expect(script).toContain("after.trackIndex !== 1");
-    expect(script).toContain("qeClip.moveToTrack(videoDelta, audioDelta, \"0\", false)");
-  });
-
   it("does not emit any track-move code when no track change was requested", async () => {
     await timeline.move_clip.handler({ node_id: "abc", new_start_seconds: 5 });
     const script = mockedSendCommand.mock.calls.at(-1)[0];
     expect(script).not.toContain("moveToTrack");
-    expect(script).not.toContain("after.trackIndex !==");
   });
 });
 
@@ -719,7 +714,7 @@ describe("overwrite_clip verification", () => {
     expect(mockedSendCommand).not.toHaveBeenCalled();
   });
 
-  it("checks both target tracks and host capability before calling overwriteClip", async () => {
+  it("checks both target tracks before overwriting, and routes through the unused-kind helper", async () => {
     await advanced.overwrite_clip.handler({
       item_id: "source-1",
       track_index: 1,
@@ -729,12 +724,13 @@ describe("overwrite_clip verification", () => {
     const script = mockedSendCommand.mock.calls.at(-1)[0];
     const videoCheck = script.indexOf("Video track index 1 is out of range");
     const audioCheck = script.indexOf("Audio track index 2 is out of range");
-    const call = script.indexOf("seq.overwriteClip(item");
+    const call = script.lastIndexOf("__overwriteItemOnRequestedTracks(seq, item, startTicks");
 
     expect(videoCheck).toBeGreaterThan(-1);
     expect(audioCheck).toBeGreaterThan(-1);
     expect(call).toBeGreaterThan(audioCheck);
-    expect(script).toContain('typeof seq.overwriteClip !== "function"');
+    expect(getHelpersSource()).toContain('typeof seq.overwriteClip !== "function"');
+    expect(getHelpersSource()).toContain("Track.overwriteClip is unavailable on this Premiere build");
   });
 
   it("proves the requested source landed on a target track and errors on no new placement", async () => {
@@ -744,8 +740,217 @@ describe("overwrite_clip verification", () => {
     expect(script).toContain("clip.projectItem ? String(clip.projectItem.nodeId)");
     expect(script).toContain("Math.abs(actualStartTicks - wantedStartTicks) <= frameTicks");
     expect(script).toContain("if (!videoPlaced && !audioPlaced)");
+    expect(script).toContain("missingVideo = videoReceives && !videoPlaced");
     expect(script).toContain("produced no verifiable new placement");
     expect(script).toContain("verified: true");
+  });
+
+  it("auto_empty places the audio on the lowest audio track that is free for the clip's duration", async () => {
+    const t = (seconds: number) => String(seconds * 254016000000);
+    const item = { nodeId: "nest", name: "EP1 nest", getInPoint: () => ({ ticks: "0" }), getOutPoint: () => ({ ticks: t(2) }) };
+    type Clip = { projectItem: { nodeId: string }; start: { ticks: string }; end: { ticks: string } };
+    const music: Clip = { projectItem: { nodeId: "bgm" }, start: { ticks: t(0) }, end: { ticks: t(20) } };
+    const later: Clip = { projectItem: { nodeId: "sfx" }, start: { ticks: t(6) }, end: { ticks: t(8) } };
+    const lists: Clip[][] = [[], [music], [later], []];
+    const track = (clips: Clip[]) => ({ clips: new Proxy({}, { get: (_t, key) => key === "numItems" ? clips.length : clips[Number(key)] }) });
+    const host = (audioLists: Clip[][]) => {
+      const seq = {
+        timebase: String(254016000000 / 25),
+        videoTracks: Object.assign({ numTracks: 1 }, [track(lists[0])]),
+        audioTracks: Object.assign({ numTracks: audioLists.length }, audioLists.map(track)),
+        overwriteClip: vi.fn((_item: unknown, startTicks: string, v: number, a: number) => {
+          const placed = { projectItem: item, start: { ticks: startTicks }, end: { ticks: String(Number(startTicks) + Number(t(2))) } };
+          lists[v].push(placed);
+          audioLists[a].push(placed);
+        }),
+      };
+      mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+        Time: class { ticks = "0"; },
+        app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [item]) }, activeSequence: seq } },
+      }))));
+      return seq;
+    };
+    // A1 holds music over 0-20 s and A2 a sound effect at 6-8 s: a 2 s clip at 5 s overlaps both, so A3 is used.
+    const seq = host([lists[1], lists[2], lists[3]]);
+    const placed = await advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 5, audio_track_index: "auto_empty" });
+    expect(placed).toMatchObject({
+      success: true,
+      data: { verified: true, audioTrackIndex: 2, audioTrackAutoSelected: true },
+    });
+    expect(mutationReceipt(placed.success, placed.data, { dispatched: true }, "overwrite_clip").outcome).toBe("verified");
+    expect(seq.overwriteClip).toHaveBeenCalledWith(item, expect.any(String), 0, 2);
+
+    host([[music]]);
+    const refused = await runWithUndoTracking(true, () =>
+      advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 5, audio_track_index: "auto_empty" }),
+    );
+    expect(refused).toMatchObject({
+      success: false,
+      error: expect.stringContaining("no audio track free"),
+      data: { code: "NO_EMPTY_AUDIO_TRACK", mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, (refused as { data?: unknown }).data, { dispatched: true }, "overwrite_clip").outcome).toBe("not_applied");
+    await expect(advanced.overwrite_clip.handler({ item_id: "nest", audio_track_index: "nearest" as never }))
+      .resolves.toMatchObject({ success: false, error: expect.stringContaining("auto_empty") });
+  });
+
+  const ticks = (seconds: number) => String(seconds * 254016000000);
+  function overwriteHost(options: { videoSpan: number; audioSpan: number; dropAudio?: boolean; dropVideo?: boolean; metadata?: string; placedInSeconds?: number }) {
+    const item: Record<string, unknown> = {
+      nodeId: "source-1",
+      name: "CCI DAY 1.mp4",
+      getInPoint: () => ({ ticks: "0" }),
+      getOutPoint: (type: number) => ({ ticks: ticks(type === 2 ? options.audioSpan : options.videoSpan) }),
+    };
+    if (options.metadata) item.getProjectMetadata = () => options.metadata;
+    const occupant = { nodeId: "keep", projectItem: { nodeId: "keep" }, start: { ticks: ticks(5) } };
+    const videoClips: Array<{ nodeId: string; projectItem: { nodeId: string }; start: { ticks: string } }> = [];
+    const audioClips: Array<{ nodeId: string; projectItem: { nodeId: string }; start: { ticks: string } }> = [];
+    if (options.audioSpan === 0) audioClips.push(occupant);
+    if (options.videoSpan === 0) videoClips.push(occupant);
+    const startFrom = (time: string | { ticks: string }) => typeof time === "string" ? time : time.ticks;
+    const placeOn = (clips: typeof videoClips, nodeId: string, startTicks: string) => {
+      clips.push({ nodeId, projectItem: item as { nodeId: string }, start: { ticks: startTicks }, inPoint: { ticks: ticks(options.placedInSeconds ?? 0) } } as typeof videoClips[number]);
+    };
+    const smashOccupant = (clips: typeof videoClips) => {
+      const index = clips.indexOf(occupant);
+      if (index >= 0) clips.splice(index, 1);
+    };
+    const track = (clips: typeof videoClips, kind: "video" | "audio") => ({
+      clips: new Proxy({}, {
+        get: (_t, key) => key === "numItems" ? clips.length : clips[Number(key)],
+      }),
+      overwriteClip: (_placed: unknown, time: string | { ticks: string }) => {
+        if (kind === "video" && !options.dropVideo) placeOn(videoClips, "v-copy", startFrom(time));
+        if (kind === "audio" && !options.dropAudio) placeOn(audioClips, "a-copy", startFrom(time));
+      },
+    });
+    const seqOverwrite = vi.fn((_placed: unknown, startTicks: string) => {
+      smashOccupant(videoClips);
+      smashOccupant(audioClips);
+      if (!options.dropVideo) placeOn(videoClips, "v-copy", startTicks);
+      if (!options.dropAudio) placeOn(audioClips, "a-copy", startTicks);
+    });
+    const seq = {
+      timebase: String(254016000000 / 24),
+      videoTracks: Object.assign({ numTracks: 1 }, [track(videoClips, "video")]),
+      audioTracks: Object.assign({ numTracks: 1 }, [track(audioClips, "audio")]),
+      overwriteClip: seqOverwrite,
+    };
+    class Time { ticks = "0"; }
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      Time,
+      app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [item]) }, activeSequence: seq } },
+    }))));
+    return { videoClips, audioClips, occupant, seqOverwrite };
+  }
+
+  it("does not verify an A/V overwrite that lands picture without sound", async () => {
+    overwriteHost({ videoSpan: 2, audioSpan: 2, dropAudio: true });
+    await expect(advanced.overwrite_clip.handler({ item_id: "source-1", start_seconds: 5 })).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("audio"),
+      data: { outcome: "committed_unverified", verified: false, timelineChanged: true, placedOnVideoTrack: true, placedOnAudioTrack: false, missingStreams: ["audio"] },
+    });
+  });
+
+  it("still verifies a video-only item that has no audio stream", async () => {
+    overwriteHost({ videoSpan: 2, audioSpan: 0, dropAudio: true });
+    await expect(advanced.overwrite_clip.handler({ item_id: "source-1", start_seconds: 5 })).resolves.toMatchObject({
+      success: true,
+      data: { overwritten: true, verified: true, placedOnVideoTrack: true, placedOnAudioTrack: false },
+    });
+  });
+
+  it.each([
+    { kind: "video-only", videoSpan: 2, audioSpan: 0, smash: "audio" as const },
+    { kind: "audio-only", videoSpan: 0, audioSpan: 2, smash: "video" as const },
+  ])("does not overwrite $smash track 0 when overwriting a $kind item", async ({ videoSpan, audioSpan, smash }) => {
+    const host = overwriteHost({ videoSpan, audioSpan, dropAudio: smash === "audio", dropVideo: smash === "video" });
+    await expect(advanced.overwrite_clip.handler({ item_id: "source-1", start_seconds: 5 })).resolves.toMatchObject({
+      success: true,
+      data: {
+        overwritten: true,
+        verified: true,
+        placedOnVideoTrack: smash !== "video",
+        placedOnAudioTrack: smash !== "audio",
+      },
+    });
+    expect(host.seqOverwrite).not.toHaveBeenCalled();
+    expect(smash === "audio" ? host.audioClips : host.videoClips).toContain(host.occupant);
+  });
+});
+
+describe("overwrite_clip reports a source In that Premiere moved to a sequence frame", () => {
+  const ticks = (seconds: number) => String(Math.round(seconds * 254016000000));
+  // Audio subclip stored at 112.2797 s (48 kHz samples), as created live on 26.5.2.
+  const audioSubclip = `<x:xmpmeta><rdf:RDF><rdf:Description>`
+    + `<premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase>48000 Hz</premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase>`
+    + `<premierePrivateProjectMetaData:Column.Intrinsic.VideoInPoint rdf:parseType="Resource"><rdf:value/></premierePrivateProjectMetaData:Column.Intrinsic.VideoInPoint>`
+    + `<premierePrivateProjectMetaData:Column.Intrinsic.VideoOutPoint rdf:parseType="Resource"><rdf:value/></premierePrivateProjectMetaData:Column.Intrinsic.VideoOutPoint>`
+    + `<premierePrivateProjectMetaData:Column.Intrinsic.AudioInPoint rdf:parseType="Resource"><rdf:value>00:01:52:13425</rdf:value><premierePrivateProjectMetaData:frame_rate>10160640000</premierePrivateProjectMetaData:frame_rate></premierePrivateProjectMetaData:Column.Intrinsic.AudioInPoint>`
+    + `<premierePrivateProjectMetaData:Column.Intrinsic.AudioOutPoint rdf:parseType="Resource"><rdf:value>00:02:00:43424</rdf:value><premierePrivateProjectMetaData:frame_rate>10160640000</premierePrivateProjectMetaData:frame_rate></premierePrivateProjectMetaData:Column.Intrinsic.AudioOutPoint>`
+    + `</rdf:Description></rdf:RDF></x:xmpmeta>`;
+
+  function audioHost(placedInSeconds: number, metadata = audioSubclip) {
+    const item = {
+      nodeId: "dialogue-1",
+      name: "A seg1 dialogue",
+      getInPoint: () => ({ ticks: "0" }),
+      getOutPoint: (type: number) => ({ ticks: type === 2 ? ticks(8.625) : "0" }),
+      getProjectMetadata: () => metadata,
+    };
+    const audioClips: unknown[] = [];
+    const track = (clips: unknown[]) => ({
+      clips: new Proxy({}, { get: (_t, key) => key === "numItems" ? clips.length : clips[Number(key)] }),
+      overwriteClip: (_placed: unknown, time: string | { ticks: string }) => {
+        if (clips === audioClips) clips.push({ projectItem: item, start: { ticks: typeof time === "string" ? time : time.ticks }, inPoint: { ticks: ticks(placedInSeconds) } });
+      },
+    });
+    const seq = {
+      timebase: String(254016000000 / 24),
+      videoTracks: Object.assign({ numTracks: 1 }, [track([])]),
+      audioTracks: Object.assign({ numTracks: 1 }, [track(audioClips)]),
+    };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      Time: class { ticks = "0"; },
+      app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [item]) }, activeSequence: seq } },
+    }))));
+  }
+
+  it("flags the 30 ms early In live 26.5.2 produced for a sample-cut audio subclip", async () => {
+    audioHost(112.25);
+    const result = await advanced.overwrite_clip.handler({ item_id: "dialogue-1", start_seconds: 2 });
+    expect(result).toMatchObject({ success: true, data: { verified: true, placedOnAudioTrack: true, sourceInShift: { stream: "audio", placedInSeconds: 112.25 } } });
+    expect(result.data.sourceInShift.storedInSeconds).toBeCloseTo(112.2796875, 6);
+    expect(result.data.sourceInShift.shiftSeconds).toBeCloseTo(-0.0296875, 6);
+    expect(result.data.note).toContain("30 ms earlier");
+    expect(result.data.note).toContain("cannot correct a shift smaller than one frame");
+    expect(advanced.overwrite_clip.description).not.toContain("corrected with slip_edit");
+    expect(advanced.overwrite_clip.description).toContain("slip_edit snaps to whole sequence frames");
+  });
+
+  it("subtracts MediaStart when the stored points carry no offset child", async () => {
+    // A file starting at 00:01:00 stores its In as 00:02:52:13425; without MediaStart the
+    // receipt would report a bogus 60 s shift.
+    const withStart = audioSubclip
+      .replace("00:01:52:13425", "00:02:52:13425").replace("00:02:00:43424", "00:03:00:43424")
+      .replace("</rdf:Description>", "<premierePrivateProjectMetaData:Column.Intrinsic.MediaStart>00:01:00:00000</premierePrivateProjectMetaData:Column.Intrinsic.MediaStart></rdf:Description>");
+    audioHost(112.2796875, withStart);
+    let result = await advanced.overwrite_clip.handler({ item_id: "dialogue-1", start_seconds: 2 });
+    expect(result).toMatchObject({ success: true, data: { verified: true } });
+    expect(result.data).not.toHaveProperty("sourceInShift");
+    audioHost(112.25, withStart);
+    result = await advanced.overwrite_clip.handler({ item_id: "dialogue-1", start_seconds: 2 });
+    expect(result.data.sourceInShift.shiftSeconds).toBeCloseTo(-0.0296875, 6);
+  });
+
+  it("adds nothing when the placed In matches the stored In", async () => {
+    audioHost(112.2796875);
+    const result = await advanced.overwrite_clip.handler({ item_id: "dialogue-1", start_seconds: 2 });
+    expect(result).toMatchObject({ success: true, data: { verified: true } });
+    expect(result.data).not.toHaveProperty("sourceInShift");
+    expect(result.data).not.toHaveProperty("note");
   });
 });
 

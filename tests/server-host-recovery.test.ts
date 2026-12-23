@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Full catalog setup can contend with other processes on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+// Each real bridge command re-verifies the private directory ACL by starting
+// powershell.exe (about 0.5 s idle, several seconds under load), so a single
+// write can take well over 2 s before the fixture observes it.
+const BRIDGE_WAIT = { timeout: 20_000 };
 import { existsSync, readdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -11,7 +18,7 @@ vi.mock("../src/tools/project.js", async () => {
   const { sendCommand } = await import("../src/bridge/file-bridge.js");
   const { assertInvocationNotCancelled, currentInvocation, markHostDispatch } = await import("../src/workflows/invocation-context.js");
   const parameters = { type: "object", additionalProperties: false, properties: {
-    mode: { type: "string", enum: ["verified", "throw", "cancel", "unknown", "preflight"], description: "Workflow boundary under test." },
+    mode: { type: "string", enum: ["verified", "throw", "cancel", "unknown", "preflight", "refused", "write_then_refused"], description: "Workflow boundary under test." },
   }, required: ["mode"] };
   return { getProjectTools: (options: { tempDir?: string; timeoutMs?: number }) => ({
     set_host_recovery_fixture: {
@@ -19,9 +26,11 @@ vi.mock("../src/tools/project.js", async () => {
       operationalCapability: { backend: "CEP/ExtendScript", backends: ["cep"] },
       handler: async (args: { mode: string }) => {
         if (args.mode === "preflight") throw new Error("fixture preflight refusal");
+        if (args.mode === "refused") return sendCommand("/* fixture-host-refusal */ var missing = true;", { ...options, mutating: true });
         const write = await sendCommand("/* fixture-host-mutation */ var accepted = true;", { ...options, mutating: true });
         if (!write.success) return write;
         controls.afterWrite?.();
+        if (args.mode === "write_then_refused") return sendCommand("/* fixture-host-refusal */ var missing = true;", { ...options, mutating: true });
         if (args.mode === "throw") throw new Error("fixture readback failed after write");
         if (args.mode === "cancel") {
           const signal = currentInvocation()?.signal;
@@ -61,6 +70,22 @@ async function connected() {
       try { script = readFileSync(join(tempDir, commandName), "utf8"); } catch { continue; }
       replied.add(commandName);
       if (script.includes("fixture-host-mutation")) accepted.push(commandName);
+      // What __refuse returns when a lookup fails before any write.
+      // If this refusal comes after a mutation (write_then_refused), __refuse would detect
+      // that the undo history moved and NOT set refusedBeforeChange.
+      if (script.includes("fixture-host-refusal")) {
+        const isAfterMutation = accepted.length > 0;
+        writeFileSync(join(tempDir, commandName.replace(/^cmd_/, "res_").replace(/\.jsx$/, ".json")), JSON.stringify({ 
+          success: false, 
+          error: "Clip not found: stale", 
+          data: { 
+            mutationOutcome: isAfterMutation ? undefined : "not_applied", 
+            timelineChanged: isAfterMutation ? null : false, 
+            ...(isAfterMutation ? {} : { refusedBeforeChange: true })
+          } 
+        }), { mode: 0o600 });
+        continue;
+      }
       const snapshot = script.includes("snapshot.clips.push")
         ? { projectId: "project-1", sequenceId: "sequence-1", clips: [] }
         : { outcome: "verified" };
@@ -71,7 +96,10 @@ async function connected() {
   // The production panel polls commands. Keep that fallback here as directory
   // watch notifications are hints rather than a reliable execution queue.
   const panelPoll = setInterval(respondToPublishedCommands, 25);
-  const server = createServer({ tempDir, timeoutMs: 500 }, {
+  // The simulated panel shares this process's event loop with the synchronous
+  // ACL checks, so a 500 ms response window can expire before it gets a turn on
+  // a loaded machine and turn an accepted fixture write into "not_applied".
+  const server = createServer({ tempDir, timeoutMs: 10_000 }, {
     toolPacks: "full", telemetry: { enabled: false, capture() {}, async shutdown() {} },
   });
   const client = new Client({ name: "server-workflow-recovery-test", version: "1.0.0" });
@@ -93,6 +121,21 @@ async function reviewedAcknowledge(client: Client) {
 }
 
 describe("server persists uncertain multi-command host workflows under their lease", () => {
+  it("does not lock the bridge when the host refuses before changing anything", async () => {
+    const { client, tempDir, accepted } = await connected();
+    const refused = await client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "refused" } });
+    expect(refused).toMatchObject({ isError: true, structuredContent: { error: expect.stringContaining("Clip not found"), receipt: { outcome: "not_applied" } } });
+    expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(false);
+    await expect(client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "verified" } })).resolves.toMatchObject({ structuredContent: { receipt: { outcome: "verified" } } });
+    expect(accepted).toHaveLength(1);
+  });
+  it("keeps a refusal after an accepted write in the same call unknown and locked", async () => {
+    const { client, tempDir, accepted } = await connected();
+    const refused = await client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "write_then_refused" } });
+    expect(refused).toMatchObject({ isError: true, structuredContent: { receipt: { outcome: "unknown" } } });
+    expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(true);
+    expect(accepted).toHaveLength(1);
+  });
   it.each(["throw", "unknown"])("blocks later edits after a write followed by %s until exact reviewed acknowledgement", async (mode) => {
     const { client, tempDir, accepted } = await connected();
     const failed = await client.callTool({ name: "set_host_recovery_fixture", arguments: { mode } });
@@ -114,15 +157,15 @@ describe("server persists uncertain multi-command host workflows under their lea
     const abort = new AbortController();
     const cancelled = client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "cancel" } }, { signal: abort.signal });
     const observedCancellation = cancelled.then(() => "returned", () => "cancelled");
-    await vi.waitFor(() => expect(firstWriteAccepted).toBe(true), { timeout: 2000 });
+    await vi.waitFor(() => expect(firstWriteAccepted).toBe(true), BRIDGE_WAIT);
     const queued = client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "verified" } });
     abort.abort();
     expect(await observedCancellation).toBe("cancelled");
-    await vi.waitFor(() => expect(cancellationHandled).toBe(true), { timeout: 2000 });
+    await vi.waitFor(() => expect(cancellationHandled).toBe(true), BRIDGE_WAIT);
     expect(await queued).toMatchObject({ isError: true, structuredContent: { error: expect.stringContaining("HOST_RECOVERY_REQUIRED") } });
     expect(accepted).toHaveLength(1);
     expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(true);
-    await vi.waitFor(() => expect(existsSync(join(tempDir, ".host-owner-lease"))).toBe(false), { timeout: 2000 });
+    await vi.waitFor(() => expect(existsSync(join(tempDir, ".host-owner-lease"))).toBe(false), BRIDGE_WAIT);
     await reviewedAcknowledge(client);
     const resumed = await client.callTool({ name: "set_host_recovery_fixture", arguments: { mode: "verified" } });
     expect(resumed.structuredContent?.error).toBeUndefined();

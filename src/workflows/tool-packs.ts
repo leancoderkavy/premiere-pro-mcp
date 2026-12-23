@@ -19,6 +19,11 @@ export interface ToolPackSelection {
   source: ToolPackSource;
   selected: readonly WorkflowToolPackName[];
   fullCatalog: boolean;
+  /**
+   * Tool names listed explicitly through PREMIERE_MCP_TOOL_LIST. Present only
+   * when a list was configured; it unions with the selected packs.
+   */
+  explicitTools?: readonly string[];
 }
 
 export interface WorkflowToolPack {
@@ -32,6 +37,7 @@ export interface ToolPackReport {
   source: ToolPackSource;
   selected: readonly (WorkflowToolPackName | "full")[];
   fullCatalog: boolean;
+  explicitTools: readonly string[];
   available: ReadonlyArray<Pick<WorkflowToolPack, "name" | "title" | "description">>;
   note: string;
 }
@@ -65,6 +71,8 @@ export const WORKFLOW_TOOL_PACKS: readonly WorkflowToolPack[] = [
       "save_project",
       "validate_project_for_export",
       "export_sequence",
+      "export_sequence_job_start",
+      "get_export_job_status",
       "verify_delivery_file",
       "verify_delivery_conformance",
       "export_and_verify",
@@ -100,6 +108,7 @@ export const WORKFLOW_TOOL_PACKS: readonly WorkflowToolPack[] = [
       "get_render_queue_status",
       "diff_sequence_snapshots",
       "audit_timeline_health",
+      "audit_project_structure",
       "list_sequence_checkpoints",
     ],
   },
@@ -112,6 +121,8 @@ export const WORKFLOW_TOOL_PACKS: readonly WorkflowToolPack[] = [
       "validate_project_for_export",
       "validate_export_preset",
       "export_sequence",
+      "export_sequence_job_start",
+      "get_export_job_status",
       "export_frame",
       "export_sequence_review_frames",
       "export_sequence_marker_review_frames",
@@ -139,9 +150,11 @@ export const WORKFLOW_TOOL_PACKS: readonly WorkflowToolPack[] = [
     name: "captions",
     title: "Caption review",
     description:
-      "Caption-track creation, supported caption readback, sequence structure, and review-frame evidence.",
+      "Caption planning to a published standard, transcription, caption-track creation, burned-in MOGRT captions, caption QA, supported caption readback, sequence structure, and review-frame evidence.",
     tools: [
       "create_caption_track",
+      "multiple_undo",
+      "manage_track_state_uxp",
       "read_sequence_captions",
       "get_active_sequence",
       "get_sequence_structure",
@@ -150,6 +163,15 @@ export const WORKFLOW_TOOL_PACKS: readonly WorkflowToolPack[] = [
       "export_sequence_clip_review_frames",
       "build_caption_artifact",
       "check_caption_safe_zone",
+      "retime_caption_file",
+      "plan_captions",
+      "check_captions",
+      "add_caption_graphics",
+      "transcribe_audio",
+      "get_caption_style_guidance",
+      "get_sequence_settings",
+      "detect_scene_edits",
+      "import_mogrt",
       "plan_reaction_captions",
       "plan_short_subscribe_cta",
       "plan_short_export_folder",
@@ -164,7 +186,7 @@ export const WORKFLOW_TOOL_PACKS: readonly WorkflowToolPack[] = [
       "verify_premiere_connection", "get_clip_transcript_uxp", "search_clip_transcript_uxp",
       "review_dialogue_candidates", "review_quote_paper_edit", "review_text_changes", "review_sync_evidence", "review_broll_placements",
       "detect_silence", "analyze_dialogue_edit_candidates", "preview_derived_dialogue_sequence_uxp",
-      "apply_derived_dialogue_sequence_uxp", "create_caption_track", "auto_reframe_sequence",
+      "apply_derived_dialogue_sequence_uxp", "create_caption_track", "multiple_undo", "manage_track_state_uxp", "auto_reframe_sequence",
       "get_sequence_structure", "inspect_sequence_review_report",
       "plan_filler_word_removal",
       "plan_pause_tightening",
@@ -194,7 +216,7 @@ export const WORKFLOW_TOOL_PACKS: readonly WorkflowToolPack[] = [
     description: "Session-scoped watched-folder monitoring, path-redacted proposals, deliberate import, and project inspection.",
     tools: [
       "verify_premiere_connection", "manage_media_watch", "preview_watched_media_import",
-      "import_project_media_uxp", "get_project_info", "get_premiere_state",
+      "import_project_media_uxp", "get_project_info", "get_premiere_state", "audit_project_structure",
       "search_workflow_recipes", "preview_workflow_recipe",
     ],
   },
@@ -230,24 +252,75 @@ function parseToolPackNames(value: string): WorkflowToolPackName[] {
   return [...selected];
 }
 
+const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * PREMIERE_MCP_TOOL_LIST names individual tools. Names are separated by commas
+ * (whitespace and newlines are accepted too, so a pack file can be pasted in),
+ * so the shape of a name is checked here while membership in the registered
+ * catalog is checked by the server at startup.
+ */
+export function parseExplicitToolList(value: string | undefined): string[] {
+  if (value === undefined || value.trim() === "") return [];
+  const names = new Set<string>();
+  for (const rawName of value.split(/[,\s]+/u)) {
+    const name = rawName.trim();
+    if (!name) continue;
+    if (!TOOL_NAME_PATTERN.test(name)) {
+      throw new Error(
+        `PREMIERE_MCP_TOOL_LIST entry is not a tool name: ${JSON.stringify(name)} (expected lowercase letters, digits, and underscores)`,
+      );
+    }
+    names.add(name);
+  }
+  return [...names];
+}
+
 export function resolveToolPacks(
   value: string | undefined = process.env.PREMIERE_MCP_TOOL_PACKS,
-  source: ToolPackSource = value === undefined || value.trim() === ""
-    ? "default"
-    : "environment",
+  source?: ToolPackSource,
+  toolListValue: string | undefined = process.env.PREMIERE_MCP_TOOL_LIST,
 ): ToolPackSelection {
-  if (value === undefined || value.trim() === "" || value.trim().toLowerCase() === "full") {
-    return { source, selected: [], fullCatalog: true };
+  const explicitTools = parseExplicitToolList(toolListValue);
+  const packsConfigured = value !== undefined && value.trim() !== "";
+  const resolvedSource: ToolPackSource = source
+    ?? (packsConfigured || explicitTools.length > 0 ? "environment" : "default");
+  if (!packsConfigured || value.trim().toLowerCase() === "full") {
+    // An explicit list adds nothing to the full catalog; it only narrows when
+    // no pack (or a non-full pack) is selected.
+    if (packsConfigured || explicitTools.length === 0) {
+      return { source: resolvedSource, selected: [], fullCatalog: true, ...(explicitTools.length ? { explicitTools } : {}) };
+    }
+    return { source: resolvedSource, selected: [], fullCatalog: false, explicitTools };
   }
-  return { source, selected: parseToolPackNames(value), fullCatalog: false };
+  const selection: ToolPackSelection = {
+    source: resolvedSource,
+    selected: parseToolPackNames(value),
+    fullCatalog: false,
+  };
+  return explicitTools.length > 0 ? { ...selection, explicitTools } : selection;
+}
+
+/**
+ * Names from PREMIERE_MCP_TOOL_LIST that no registered tool matches. The
+ * server turns a non-empty result into a startup error so a typo never
+ * silently drops a tool from the session.
+ */
+export function unknownExplicitTools(
+  selection: ToolPackSelection,
+  knownToolNames: Iterable<string>,
+): string[] {
+  const known = knownToolNames instanceof Set ? knownToolNames : new Set(knownToolNames);
+  return (selection.explicitTools ?? []).filter((name) => !known.has(name));
 }
 
 export function isToolInSelectedPacks(
   toolName: string,
   selection: ToolPackSelection,
 ): boolean {
-  if (selection.fullCatalog) return true;
+  if (selection.fullCatalog || toolName === "set_session_guard") return true;
   if (ALWAYS_ADVERTISED_DIAGNOSTIC_TOOLS.has(toolName)) return true;
+  if (selection.explicitTools?.includes(toolName)) return true;
   return selection.selected.some((name) => PACK_BY_NAME.get(name)?.tools.includes(toolName));
 }
 
@@ -256,12 +329,13 @@ export function buildToolPackReport(selection: ToolPackSelection): ToolPackRepor
     source: selection.source,
     selected: selection.fullCatalog ? ["full"] : [...selection.selected],
     fullCatalog: selection.fullCatalog,
+    explicitTools: [...(selection.explicitTools ?? [])],
     available: WORKFLOW_TOOL_PACKS.map(({ name, title, description }) => ({
       name,
       title,
       description,
     })),
     note:
-      "Tool packs narrow tool discovery and registration for this session. They do not grant capabilities; every registered call remains subject to the configured authority profile.",
+      "Tool packs and PREMIERE_MCP_TOOL_LIST narrow tool discovery and registration for this session. They do not grant capabilities; every registered call remains subject to the configured authority profile.",
   };
 }

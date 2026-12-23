@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
+
+// Full catalog setup can contend with other processes on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 import { z } from "zod";
 
 // We need to test jsonSchemaToInputSchema which is not exported directly.
@@ -92,7 +95,7 @@ vi.mock("../src/tools/track-targeting.js", () => ({
 }));
 vi.mock("../src/tools/utility.js", () => ({ getUtilityTools: () => ({}) }));
 vi.mock("../src/tools/health.js", () => ({ getHealthTools: () => ({}) }));
-vi.mock("../src/tools/workspace.js", () => ({ getWorkspaceTools: () => ({}) }));
+vi.mock("../src/tools/workspace.js", () => ({ getWorkspaceTools: () => ({}), getExtensionActionTools: () => ({}), extensionActionsEnabled: () => false }));
 vi.mock("../src/tools/captions.js", () => ({ getCaptionTools: () => ({}) }));
 vi.mock("../src/tools/playback.js", () => ({ getPlaybackTools: () => ({}) }));
 vi.mock("../src/tools/project-manager.js", () => ({

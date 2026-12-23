@@ -5,6 +5,8 @@ import {
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
 import { applyScratchDisks } from "./scratch-disks.js";
 import { readScratchDisks } from "./project-file.js";
+import { createSourceFreezeFrameTool, type SourceFreezeFrameDependencies } from "./source-freeze-frame.js";
+import { reportProgress } from "../workflows/invocation-context.js";
 
 // Shared set-up for lift/extract: resolve the sequence in/out range, refuse a
 // range that spans the whole sequence (Premiere reports cleared marks as
@@ -227,32 +229,52 @@ export function sequenceFrameTicks(frameRate: number): { ticks: number; ntsc: bo
   return { ticks, ntsc: false, exactFrameRate: TICKS_PER_SECOND_EXACT / ticks };
 }
 
-export function getUtilityTools(bridgeOptions: BridgeOptions) {
+export interface UtilityToolDependencies extends SourceFreezeFrameDependencies {
+  /** Clock for the delete batch progress interval; tests inject a fake one. */
+  now?: () => number;
+}
+
+/** delete_multiple_project_items: items per host command, so one slow chunk never holds one command open for minutes. */
+export const DELETE_BATCH_CHUNK_SIZE = 25;
+/** delete_multiple_project_items: hard cap per call. */
+export const DELETE_BATCH_MAX_ITEMS = 500;
+/** delete_multiple_project_items: a progress notification at least this often while chunks run. */
+export const DELETE_BATCH_PROGRESS_INTERVAL_MS = 10_000;
+
+interface PlannedDeletion { nodeId: string; name: string; kind: "bin" | "sequence" | "item"; timelineClips: number }
+interface DeletedItem { nodeId: string; name: string; alreadyGone?: boolean }
+
+export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: UtilityToolDependencies = {}) {
+  const now = dependencies.now ?? Date.now;
   return {
     delete_project_item: {
       description:
         "Delete a project item (bin, sequence, clip or file) from the project panel and read back that it is gone. " +
         "organize_project_items_uxp with action 'remove' (authenticated UXP bridge) is the preferred, documented route. This CEP fallback deletes a clip or file by moving it into a temporary bin and deleting that bin, which cannot be undone here. " +
-        "Deleting media also removes its clips from every sequence, so an item (or a bin whose contents are) used on a timeline is refused unless confirm_remove_from_sequences is true.",
+        "Deleting media also removes its clips from every sequence, so an item (or a bin whose contents are) used on a timeline is refused unless confirm_remove_from_sequences is true. A sequence nested on another timeline is refused the same way.",
       parameters: {
         type: "object" as const,
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item to delete",
+            description: "Node ID or name of the project item to delete, or the sequence ID of a sequence",
           },
           confirm_remove_from_sequences: {
             type: "boolean",
             description: "Delete even when the item (or something inside the bin) is used in a sequence, which also removes those timeline clips (default: false).",
           },
+          allow_offline: {
+            type: "boolean",
+            description: "Also delete offline (missing-media) items. Premiere can open a modal while deleting missing media, and the modal blocks every later bridge command until it is closed in Premiere, so these are refused by default (default: false).",
+          },
         },
         required: ["item_id"],
       },
-      handler: async (args: { item_id: string; confirm_remove_from_sequences?: boolean }) => {
+      handler: async (args: { item_id: string; confirm_remove_from_sequences?: boolean; allow_offline?: boolean }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found: ${escapeForExtendScript(args.item_id)}");
-          if (item === app.project.rootItem) return __error("The project root cannot be deleted");
+          if (!item) return __refuse("Item not found: ${escapeForExtendScript(args.item_id)}");
+          if (item === app.project.rootItem) return __refuse("The project root cannot be deleted");
 
           var nodeId = String(item.nodeId);
           var name = item.name;
@@ -268,16 +290,23 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
           }
 
           var usage = { clips: 0, sequences: [] };
-          if (!sequence && (item.type === 1 || item.type === 2 || item.type === 4)) {
+          if (item.type === 1 || item.type === 2 || item.type === 4) {
             usage = __projectItemUsage(item);
             if (usage.clips > 0 && ${args.confirm_remove_from_sequences === true ? "false" : "true"}) {
-              return __error(name + (item.type === 2 ? " holds media used by " : " is used by ") + usage.clips + " timeline clip(s) in " + usage.sequences.join(", ") + ". Deleting it would remove those clips too, and this cannot be undone here, so nothing was deleted. Remove the clips first, or pass confirm_remove_from_sequences: true.");
+              return __jsonStringify({ success: false, error: name + (item.type === 2 ? " holds media used by " : " is used by ") + usage.clips + " timeline clip(s) in " + usage.sequences.join(", ") + ". Deleting it would remove those clips too, and this cannot be undone here, so nothing was deleted. Remove the clips first, or pass confirm_remove_from_sequences: true.", data: { code: "ITEM_IN_USE", usages: usage.details, mutationOutcome: "not_applied", timelineChanged: false } });
+            }
+            if (!sequence) {
+              var offline = __offlineItemsIn(item);
+              if (offline.length > 0 && ${args.allow_offline === true ? "false" : "true"}) {
+                return __jsonStringify({ success: false, error: (item.type === 2 ? name + " holds offline media: " : "Offline media: ") + offline.join(", ") + ". Premiere can open a modal while deleting missing media, which blocks the bridge, so nothing was deleted. Use organize_project_items_uxp with action 'remove', delete it in the Project panel, or pass allow_offline: true.", data: { code: "ITEM_OFFLINE", offlineItems: offline, mutationOutcome: "not_applied", timelineChanged: false } });
+              }
             }
           }
           if (item.type === 2) {
             item.deleteBin();
           } else if (sequence) {
-            var accepted = app.project.deleteSequence(sequence);
+            mutationAttempted = true;
+                var accepted = app.project.deleteSequence(sequence);
             if (accepted === false) return __error("Premiere rejected deletion of sequence: " + name);
           } else if (item.type === 1 || item.type === 4) {
             var removal = __deleteProjectItemViaBin(item);
@@ -285,7 +314,8 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
           } else {
             return __error(
               "Legacy CEP cannot safely delete this project item type through a documented API. " +
-              "No deletion was attempted; use organize_project_items_uxp with action 'remove' when the authenticated UXP bridge is connected, or remove it in Premiere's Project panel."
+              "No deletion was attempted; use organize_project_items_uxp with action 'remove' when the authenticated UXP bridge is connected, or remove it in Premiere's Project panel.",
+              { mutationOutcome: "not_applied", timelineChanged: false }
             );
           }
 
@@ -298,84 +328,310 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
       },
     },
 
-    delete_multiple_project_items: {
+    find_item_usages: {
       description:
-        "Delete several project items (bins, sequences, clips or files) and read back that each is gone. Every item is checked before any is deleted. " +
-        "organize_project_items_uxp with action 'remove' (authenticated UXP bridge) is the preferred, documented route; this CEP fallback deletes clips and files through a temporary bin, which cannot be undone here. " +
-        "Items (or bins whose contents are) used on a timeline are refused unless confirm_remove_from_sequences is true.",
+        "Read-only: list where project items are used on timelines, as sequence name/ID, track type/index and clip count. A bin counts everything inside it, including sequences stored there (every clip on those timelines), because deleting a bin deletes those sequences even when their media lives in another bin. Run this before deleting or reorganizing bins, especially after import_fcp_xml, which can reuse existing project items for its sequences. Also reports offline (missing-media) items inside each target.",
       parameters: {
         type: "object" as const,
         properties: {
           item_ids: {
             type: "array",
             items: { type: "string" },
-            description: "Array of node IDs or names of items to delete",
+            minItems: 1,
+            maxItems: 100,
+            description: "Node IDs or names of project items or bins to check (1-100)",
+          },
+        },
+        required: ["item_ids"],
+      },
+      handler: async (args: { item_ids: string[] }) => {
+        if (!Array.isArray(args.item_ids) || args.item_ids.length < 1 || args.item_ids.length > 100 || !args.item_ids.every((id) => typeof id === "string" && id.trim())) {
+          return { success: false, error: "item_ids must be an array of 1-100 non-empty node IDs or names" };
+        }
+        const idsJson = "[" + args.item_ids.map(id => `"${escapeForExtendScript(id)}"`).join(",") + "]";
+        const script = buildToolScript(`
+          var ids = ${idsJson};
+          var results = [];
+          var usedCount = 0;
+          for (var i = 0; i < ids.length; i++) {
+            var item = __findProjectItem(ids[i]);
+            if (!item) return __error("Item not found: " + ids[i]);
+            var usage = __projectItemUsage(item);
+            if (usage.clips > 0) usedCount++;
+            results.push({
+              query: ids[i],
+              nodeId: String(item.nodeId),
+              name: String(item.name),
+              isBin: __isBinItem(item),
+              used: usage.clips > 0,
+              timelineClips: usage.clips,
+              sequences: usage.details,
+              offlineItems: __offlineItemsIn(item)
+            });
+          }
+          return __result({ items: results, usedItems: usedCount, safeToDelete: usedCount === 0, sequencesScanned: app.project.sequences.numSequences });
+        `);
+        return sendCommand(script, bridgeOptions);
+      },
+    },
+
+    delete_multiple_project_items: {
+      description:
+        "Delete several project items (bins, sequences, clips or files) and read back that each is gone. Every item is checked before any is deleted, against one timeline-usage index built in a single pass over every sequence (the same scan get_unused_media uses), so 100 items cost one scan instead of 100. " +
+        "Deletions then run in chunks of " + DELETE_BATCH_CHUNK_SIZE + " items per host command with per-chunk readback and a progress notification at least every " + DELETE_BATCH_PROGRESS_INTERVAL_MS / 1000 + " s; up to " + DELETE_BATCH_MAX_ITEMS + " items per call. A chunk that fails stops the batch and the reply counts what was deleted before it. " +
+        "organize_project_items_uxp with action 'remove' (authenticated UXP bridge) is the preferred, documented route; this CEP fallback deletes clips and files through a temporary bin, which cannot be undone here. " +
+        "Items (or bins whose contents are) used on a timeline are refused unless confirm_remove_from_sequences is true. Nested sequences count as in use on the parent timeline.",
+      parameters: {
+        type: "object" as const,
+        properties: {
+          item_ids: {
+            type: "array",
+            items: { type: "string" },
+            minItems: 1,
+            maxItems: DELETE_BATCH_MAX_ITEMS,
+            description: "Node IDs or names of items to delete (1-" + DELETE_BATCH_MAX_ITEMS + "); duplicates are deleted once",
           },
           confirm_remove_from_sequences: {
             type: "boolean",
             description: "Delete even when an item (or something inside a bin) is used in a sequence, which also removes those timeline clips (default: false).",
           },
+          allow_offline: {
+            type: "boolean",
+            description: "Also delete offline (missing-media) items. Premiere can open a modal while deleting missing media, and the modal blocks every later bridge command until it is closed in Premiere, so these are refused by default (default: false).",
+          },
         },
         required: ["item_ids"],
       },
-      handler: async (args: { item_ids: string[]; confirm_remove_from_sequences?: boolean }) => {
-        const idsJson = JSON.stringify(args.item_ids);
-        const script = buildToolScript(`
+      handler: async (args: { item_ids: string[]; confirm_remove_from_sequences?: boolean; allow_offline?: boolean }) => {
+        if (!Array.isArray(args.item_ids) || args.item_ids.length < 1 || args.item_ids.length > DELETE_BATCH_MAX_ITEMS || !args.item_ids.every((id) => typeof id === "string" && id.trim())) {
+          return { success: false, error: `item_ids must be an array of 1-${DELETE_BATCH_MAX_ITEMS} non-empty node IDs or names. No project items were deleted.`, data: { mutationOutcome: "not_applied" } };
+        }
+        const idsJson = "[" + args.item_ids.map(id => `"${escapeForExtendScript(id)}"`).join(",") + "]";
+        // Phase 1, read-only: resolve every item and check usage and offline
+        // media against one index, so a refusal happens before any deletion.
+        const planScript = buildToolScript(`
+          var documentId = app.project.documentID;
+          if (typeof documentId !== "string" || !documentId.length) return __refuse("Cannot read project document identity.");
           var ids = ${idsJson};
+          var index;
+          try { index = __buildTimelineUsageIndex(); } catch (usageError) { return __refuse("Cannot safely determine timeline usage: " + String(usageError)); }
           var planned = [];
+          var seen = {};
           for (var i = 0; i < ids.length; i++) {
             var item = __findProjectItem(ids[i]);
-            if (!item) return __error("Item not found: " + ids[i] + ". No project items were deleted.");
-            if (item === app.project.rootItem) return __error("The project root cannot be deleted. No project items were deleted.");
-            var sequence = null;
-            for (var s = 0; s < app.project.sequences.numSequences; s++) {
-              var candidate = app.project.sequences[s];
-              try {
-                if (candidate.projectItem && String(candidate.projectItem.nodeId) === String(item.nodeId)) {
-                  sequence = candidate;
-                  break;
-                }
-              } catch (e) {}
-            }
-            if (item.type !== 2 && !sequence && item.type !== 1 && item.type !== 4) {
+            if (!item) return __error("Item not found: " + ids[i] + ". No project items were deleted.", { mutationOutcome: "not_applied", timelineChanged: false });
+            if (item === app.project.rootItem) return __error("The project root cannot be deleted. No project items were deleted.", { mutationOutcome: "not_applied", timelineChanged: false });
+            var nodeId = item.nodeId;
+            if (typeof nodeId !== "string" || nodeId.length === 0) return __error("A project item has no readable node ID. No project items were deleted.", { mutationOutcome: "not_applied", verified: false, projectChanged: false });
+            if (seen[nodeId]) continue;
+            seen[nodeId] = true;
+            var isSequence = index.sequenceItemIds[nodeId] !== undefined;
+            if (item.type !== 2 && !isSequence && item.type !== 1 && item.type !== 4) {
               return __error(
                 "Legacy CEP cannot safely delete project item: " + item.name + ". " +
-                "No project items were deleted; use organize_project_items_uxp with action 'remove' for generic project-item deletion."
+                "No project items were deleted; use organize_project_items_uxp with action 'remove' for generic project-item deletion.",
+                { mutationOutcome: "not_applied", timelineChanged: false }
               );
             }
-            if (!sequence) {
-              var itemUsage = __projectItemUsage(item);
+            var timelineClips = 0;
+            if (item.type === 2 || item.type === 1 || item.type === 4) {
+              var itemUsage = __projectItemUsageFromIndex(item, index);
+              timelineClips = itemUsage.clips;
               if (itemUsage.clips > 0 && ${args.confirm_remove_from_sequences === true ? "false" : "true"}) {
-                return __error(item.name + (item.type === 2 ? " holds media used by " : " is used by ") + itemUsage.clips + " timeline clip(s) in " + itemUsage.sequences.join(", ") + ". Deleting it would remove those clips too, and this cannot be undone here. No project items were deleted; pass confirm_remove_from_sequences: true to delete anyway.");
+                return __jsonStringify({ success: false, error: item.name + (item.type === 2 ? " holds media used by " : " is used by ") + itemUsage.clips + " timeline clip(s) in " + itemUsage.sequences.join(", ") + ". Deleting it would remove those clips too, and this cannot be undone here. No project items were deleted; pass confirm_remove_from_sequences: true to delete anyway.", data: { code: "ITEM_IN_USE", item: String(item.name), usages: itemUsage.details, mutationOutcome: "not_applied", timelineChanged: false } });
+              }
+              if (!isSequence) {
+                var offlineItems = __offlineItemsIn(item);
+                if (offlineItems.length > 0 && ${args.allow_offline === true ? "false" : "true"}) {
+                  return __jsonStringify({ success: false, error: "Offline media in " + item.name + ": " + offlineItems.join(", ") + ". Premiere can open a modal while deleting missing media, which blocks the bridge. No project items were deleted; use organize_project_items_uxp with action 'remove', the Project panel, or pass allow_offline: true.", data: { code: "ITEM_OFFLINE", item: String(item.name), offlineItems: offlineItems, mutationOutcome: "not_applied", timelineChanged: false } });
+                }
               }
             }
-            planned.push({ nodeId: String(item.nodeId), name: item.name, item: item, sequence: sequence });
+            var kind = "item";
+            if (item.type === 2) kind = "bin";
+            else if (isSequence) kind = "sequence";
+            planned.push({ nodeId: nodeId, name: String(item.name), kind: kind, timelineClips: timelineClips });
           }
-          for (var p = 0; p < planned.length; p++) {
-            var target = planned[p];
-            // A selected child can already be gone after its selected parent bin is
-            // deleted; that still satisfies the requested postcondition.
-            if (!__findProjectItem(target.nodeId)) continue;
-            if (target.item.type === 2) {
-              target.item.deleteBin();
-            } else if (target.sequence) {
-              var accepted = app.project.deleteSequence(target.sequence);
-              if (accepted === false) return __error("Premiere rejected deletion of sequence: " + target.name);
-            } else {
-              var viaBin = __deleteProjectItemViaBin(target.item);
-              if (!viaBin.ok) return __error(viaBin.error + (p || viaBin.changed ? " The project changed: " + p + " item(s) before this one were deleted." : " No project items were deleted."));
-            }
-          }
-          var deleted = [];
-          for (var q = 0; q < planned.length; q++) {
-            if (__findProjectItem(planned[q].nodeId)) {
-              return __error("Premiere did not remove project item: " + planned[q].name + ". The batch is not reported as successful.");
-            }
-            deleted.push({ nodeId: planned[q].nodeId, name: planned[q].name });
-          }
-          return __result({ deleted: deleted.length, total: ids.length, items: deleted, verified: true });
+          return __result({ projectDocumentId: documentId, planned: planned, total: ids.length, sequencesScanned: index.sequences.length });
         `);
-        return sendCommand(script, bridgeOptions);
+        const startedAt = now();
+        const plan = await sendCommand(planScript, bridgeOptions);
+        if (!plan.success) return plan;
+        const planData = plan.data as { projectDocumentId?: string; planned?: PlannedDeletion[]; sequencesScanned?: number } | undefined;
+        const planned = planData?.planned;
+        if (!Array.isArray(planned) || typeof planData?.projectDocumentId !== "string" || !planData.projectDocumentId.length) {
+          return { success: false, error: "The host did not return a deletion plan. No project items were deleted.", data: { mutationOutcome: "not_applied" } };
+        }
+        // Phase 2: delete in chunks, one host command each, verifying every
+        // chunk before the next so a failure names what is already gone.
+        const deleted: DeletedItem[] = [];
+        let chunksCompleted = 0;
+        let lastProgressAt = startedAt;
+        for (let offset = 0; offset < planned.length; offset += DELETE_BATCH_CHUNK_SIZE) {
+          const chunk = planned.slice(offset, offset + DELETE_BATCH_CHUNK_SIZE).map(({ nodeId, name, kind }) => ({ nodeId, name, kind }));
+          const chunkScript = buildToolScript(`
+            var targets = [${chunk.map(target => `{nodeId:"${escapeForExtendScript(target.nodeId)}",name:"${escapeForExtendScript(target.name)}",kind:"${escapeForExtendScript(target.kind)}"}`).join(",")}];
+            if (app.project.documentID !== "${escapeForExtendScript(planData.projectDocumentId)}") return __error("Project document changed since deletion planning.", { mutationOutcome: "not_applied", projectChanged: false });
+            var deleted = [];
+            function findReadableItem(id) {
+              var found = null;
+              var seenIds = {};
+              var pending = [app.project.rootItem];
+              var visited = 0;
+              while (pending.length) {
+                var bin = pending.pop();
+                var children = bin.children;
+                var count = children.numItems;
+                if (typeof count !== "number" || !isFinite(count) || count < 0 || Math.floor(count) !== count) throw new Error("Unreadable project tree");
+                visited += count;
+                if (visited > 100000) throw new Error("Project tree readback limit exceeded");
+                for (var i = 0; i < count; i++) {
+                  var child = children[i];
+                  if (!child || typeof child.nodeId !== "string" || !child.nodeId) throw new Error("Unreadable project item");
+                  if (seenIds["$" + child.nodeId]) throw new Error("Duplicate project item node ID");
+                  seenIds["$" + child.nodeId] = true;
+                  if (child.nodeId === id) found = child;
+                  if (child.type === 2) pending.push(child);
+                  else if (child.type !== 1 && child.type !== 4) throw new Error("Unreadable project item type");
+                }
+                if (children.numItems !== count) throw new Error("Project tree changed during readback");
+              }
+              return found;
+            }
+            function stopped(message, p, uncertain) {
+              return __jsonStringify({ success: false, error: message + " " + p + " item(s) in this chunk were deleted before it; the batch stopped.", data: { code: "DELETE_CHUNK_STOPPED", mutationOutcome: uncertain ? "unknown" : (deleted.length > 0 ? "committed_unverified" : "not_applied"), verified: false, projectChanged: uncertain ? null : deleted.length > 0, deletedInChunk: deleted.length, items: deleted } });
+            }
+            try {
+              var currentIndex = __buildTimelineUsageIndex();
+              for (var check = 0; check < targets.length; check++) {
+                var currentItem = findReadableItem(targets[check].nodeId);
+                if (!currentItem) continue;
+                var currentUsage = __projectItemUsageFromIndex(currentItem, currentIndex);
+                if (currentUsage.clips > 0 && ${args.confirm_remove_from_sequences === true ? "false" : "true"}) return stopped("Item is now in use: " + targets[check].name, 0);
+                if (currentIndex.sequenceItemIds[currentItem.nodeId] === undefined && __offlineItemsIn(currentItem).length > 0 && ${args.allow_offline === true ? "false" : "true"}) return stopped("Item is now offline: " + targets[check].name, 0);
+              }
+            } catch (safetyError) { return stopped("Cannot revalidate deletion safety: " + String(safetyError), 0); }
+            for (var p = 0; p < targets.length; p++) {
+              var target = targets[p];
+              var mutationAttempted = false;
+              try {
+              var item;
+              try { item = findReadableItem(target.nodeId); }
+              catch (lookupError) { return stopped("Project tree could not be read before deletion: " + String(lookupError), deleted.length); }
+              // A selected child can already be gone after its selected parent bin is
+              // deleted; that still satisfies the requested postcondition.
+              if (!item) { deleted.push({ nodeId: target.nodeId, name: target.name, alreadyGone: true }); continue; }
+              if (target.kind === "bin") {
+                mutationAttempted = true;
+                item.deleteBin();
+              } else if (target.kind === "sequence") {
+                var sequence = null;
+                for (var s = 0; s < app.project.sequences.numSequences; s++) {
+                  var candidate = app.project.sequences[s];
+                  try {
+                    if (candidate.projectItem && String(candidate.projectItem.nodeId) === target.nodeId) { sequence = candidate; break; }
+                  } catch (e) {}
+                }
+                if (!sequence) return stopped("Sequence " + target.name + " no longer matches a live sequence.", p);
+                mutationAttempted = true;
+                var accepted = app.project.deleteSequence(sequence);
+                if (accepted === false) {
+                  var remaining = findReadableItem(target.nodeId);
+                  if (!remaining) deleted.push({ nodeId: target.nodeId, name: target.name });
+                  return stopped("Premiere rejected deletion of sequence: " + target.name + ".", deleted.length);
+                }
+              } else {
+                mutationAttempted = true;
+                var viaBin = __deleteProjectItemViaBin(item);
+                if (!viaBin.ok) return stopped(viaBin.error, p, true);
+              }
+              var remainingItem;
+              try { remainingItem = findReadableItem(target.nodeId); }
+              catch (readbackError) {
+                return __jsonStringify({ success: false, error: "Deletion returned, but the project tree could not be read reliably. Inspect the Project panel before retrying. " + String(readbackError), data: { code: "DELETE_CHUNK_UNVERIFIED", verified: false, outcome: "committed_unverified", mutationOutcome: "committed_unverified", projectChanged: null, deletedInChunk: deleted.length, items: deleted } });
+              }
+              if (remainingItem) return stopped("Premiere did not remove project item: " + target.name + ".", deleted.length);
+              deleted.push({ nodeId: target.nodeId, name: target.name });
+              } catch (itemError) { return stopped(String(itemError), deleted.length, mutationAttempted); }
+            }
+            var remainingIds = {};
+            try {
+              var pendingBins = [app.project.rootItem];
+              var walkedItems = 0;
+              while (pendingBins.length) {
+                var parent = pendingBins.pop();
+                if (!parent || !parent.children) throw new Error("A project bin has no readable children collection.");
+                var children = parent.children;
+                var childCount = children.numItems;
+                if (typeof childCount !== "number" || !isFinite(childCount) || childCount < 0 || Math.floor(childCount) !== childCount) throw new Error("A project bin has an unreadable item count.");
+                walkedItems += childCount;
+                if (walkedItems > 100000) throw new Error("The project tree exceeds the 100000-item readback limit.");
+                for (var childIndex = 0; childIndex < childCount; childIndex++) {
+                  var child = children[childIndex];
+                  if (!child) throw new Error("A project item could not be read.");
+                  var childId = child.nodeId;
+                  if (typeof childId !== "string" || childId.length === 0) throw new Error("A project item has no readable node ID.");
+                  if (remainingIds["$" + childId]) throw new Error("A project item node ID occurred more than once during readback.");
+                  remainingIds["$" + childId] = true;
+                  var childType = child.type;
+                  if (childType !== 1 && childType !== 2 && childType !== 4) throw new Error("A project item has an unreadable type.");
+                  if (childType === 2) pendingBins.push(child);
+                }
+                if (children.numItems !== childCount) throw new Error("A project bin changed during readback.");
+              }
+            } catch (treeReadError) {
+              return __jsonStringify({ success: false, error: "Deletion was attempted, but the final project tree could not be read reliably. Inspect the Project panel before retrying. " + String(treeReadError), data: { code: "DELETE_CHUNK_UNVERIFIED", verified: false, outcome: "committed_unverified", projectChanged: null, deletedInChunk: deleted.length, items: deleted } });
+            }
+            for (var q = 0; q < targets.length; q++) {
+              if (remainingIds["$" + targets[q].nodeId]) {
+                return __jsonStringify({ success: false, error: "Premiere did not remove project item: " + targets[q].name + ". The batch is not reported as successful.", data: { code: "DELETE_CHUNK_UNVERIFIED", deletedInChunk: deleted.length, items: deleted } });
+              }
+            }
+            return __result({ deleted: deleted.length, items: deleted });
+          `);
+          let result: Awaited<ReturnType<typeof sendCommand>>;
+          try { result = await sendCommand(chunkScript, bridgeOptions); }
+          catch {
+            return {
+              success: false,
+              error: "Deletion batch interrupted; the current chunk outcome is unknown. Inspect the project before retrying.",
+              data: { code: "DELETE_CHUNK_INTERRUPTED", mutationOutcome: "unknown", verified: false,
+                projectChanged: deleted.length > 0 ? true : null, deleted: deleted.length,
+                total: args.item_ids.length, planned: planned.length, items: deleted,
+                chunksCompleted, chunkSize: DELETE_BATCH_CHUNK_SIZE },
+            };
+          }
+          const chunkData = result.data as { items?: DeletedItem[]; mutationOutcome?: string; outcome?: string } | undefined;
+          if (Array.isArray(chunkData?.items)) deleted.push(...chunkData.items);
+          if (!result.success) {
+            return {
+              success: false,
+              error: `${result.error || "The deletion chunk failed."} ${deleted.length} of ${planned.length} planned item(s) were deleted before the batch stopped; remaining deletions are not confirmed.`,
+              data: { ...(result.data ?? {}), mutationOutcome: chunkData?.mutationOutcome === "not_applied" && deleted.length > 0 ? "committed_unverified" : (chunkData?.mutationOutcome ?? chunkData?.outcome ?? "unknown"), projectChanged: deleted.length > 0 ? true : (result.data as Record<string, unknown> | undefined)?.projectChanged, deleted: deleted.length, total: args.item_ids.length, planned: planned.length, items: deleted, chunksCompleted, chunkSize: DELETE_BATCH_CHUNK_SIZE },
+            };
+          }
+          chunksCompleted++;
+          const finished = offset + DELETE_BATCH_CHUNK_SIZE >= planned.length;
+          const tick = now();
+          if (finished || tick - lastProgressAt >= DELETE_BATCH_PROGRESS_INTERVAL_MS) {
+            lastProgressAt = tick;
+            await reportProgress(deleted.length, planned.length, `Deleted ${deleted.length} of ${planned.length} project item(s), each chunk read back.`);
+          }
+        }
+        return {
+          success: true,
+          data: {
+            deleted: deleted.length,
+            total: args.item_ids.length,
+            planned: planned.length,
+            items: deleted,
+            verified: true,
+            chunksCompleted,
+            chunkSize: DELETE_BATCH_CHUNK_SIZE,
+            sequencesScanned: planData?.sequencesScanned,
+            elapsedMs: Math.max(0, now() - startedAt),
+          },
+        };
       },
     },
 
@@ -386,7 +642,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           new_name: {
             type: "string",
@@ -398,7 +654,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { item_id: string; new_name: string }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           var oldName = item.name;
           var sequence = null;
@@ -445,15 +701,15 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         if (!Number.isSafeInteger(track) || track < 0) return { success: false, error: "track_index must be a non-negative integer." };
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
-          if (${track} >= seq.videoTracks.numTracks) return __error("Video track index ${track} is out of range: the sequence has " + seq.videoTracks.numTracks + " video track(s).");
+          if (!seq) return __refuse("No active sequence");
+          if (${track} >= seq.videoTracks.numTracks) return __refuse("Video track index ${track} is out of range: the sequence has " + seq.videoTracks.numTracks + " video track(s).");
 
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active QE sequence");
+          if (!qeSeq) return __refuse("No active QE sequence");
 
           var playerTicks = parseFloat(seq.getPlayerPosition().ticks);
-          if (!isFinite(playerTicks) || playerTicks < 0) return __error("Cannot read a valid playhead position; nothing was added.");
+          if (!isFinite(playerTicks) || playerTicks < 0) return __refuse("Cannot read a valid playhead position; nothing was added.");
           var domTrack = seq.videoTracks[${track}];
           var beforeClipIds = {};
           for (var bc = 0; bc < domTrack.clips.numItems; bc++) {
@@ -520,14 +776,16 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
 
     freeze_frame: {
       description:
-        "Create a freeze frame from a clip at a specific time. Exports the frame and imports it back as a still image.",
+        "Create a freeze frame from a clip at a specific SEQUENCE time (for a source-media time, use create_source_freeze_frame). Existing outputs require overwrite true. Exports the frame, imports it back as a still image, and sets the still's Out mark to duration_seconds so add_to_timeline places it at that length (snapped to the still's frame grid, then to the sequence frame). It does not place the still on the timeline.",
       parameters: {
         type: "object" as const,
         properties: {
+          overwrite: { type: "boolean", description: "Explicitly allow replacing an existing output file (default: false)." },
           time_seconds: {
             type: "number",
+            minimum: 0,
             description:
-              "Time in the sequence to freeze (in seconds). Uses playhead if omitted.",
+              "Time in the sequence to freeze (in seconds, finite, at least 0). Uses playhead if omitted.",
           },
           output_path: {
             type: "string",
@@ -537,7 +795,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
           duration_seconds: {
             type: "number",
             description:
-              "Duration of the freeze frame on the timeline (default: 2)",
+              "Length of the imported still in seconds, written as its Out mark and read back (default: 2, at most 3600).",
           },
         },
         required: ["output_path"],
@@ -545,19 +803,33 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
       handler: async (args: {
         time_seconds?: number;
         output_path: string;
+        overwrite?: boolean;
         duration_seconds?: number;
       }) => {
+        // A given time that is invalid must never fall back to the playhead frame.
+        if (args.time_seconds !== undefined && (typeof args.time_seconds !== "number" || !Number.isFinite(args.time_seconds) || args.time_seconds < 0)) {
+          return { success: false, error: "time_seconds must be a finite non-negative number; omit it to use the playhead. Nothing was exported or imported.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
+        const durationSeconds = args.duration_seconds ?? 2;
+        if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 3600) {
+          return { success: false, error: "duration_seconds must be a finite number above 0 and at most 3600." };
+        }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           ${
             args.time_seconds !== undefined
-              ? `var timeTicks = __secondsToTicks(${args.time_seconds}).toString();`
+              ? `var timeTicks = __requestedTickDigits(${args.time_seconds});`
               : `var timeTicks = seq.getPlayerPosition().ticks;`
           }
 
-          var res = __exportStillFrame("${escapeForExtendScript(args.output_path)}", timeTicks);
+          var outputPath = "${escapeForExtendScript(args.output_path)}";
+          var outputSlash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf(String.fromCharCode(92)));
+          if (outputPath.lastIndexOf(".") <= outputSlash) outputPath += ".png";
+          if (new File(outputPath).exists && ${args.overwrite !== true}) return __refuse("Output already exists; choose a new output_path or explicitly set overwrite true. No frame was exported or imported.");
+          var res = __exportStillFrame(outputPath, timeTicks);
+          if (!res.ok && res.notApplied) return __error(res.error, { mutationOutcome: "not_applied", timelineChanged: false });
           if (!res.ok) return __error(res.error + " [" + res.notes.join("; ") + "]");
 
           // Import back and find the new project item by node ID.
@@ -577,21 +849,43 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
             return __jsonStringify({ success: false, error: "The frame was exported to " + res.path + " but Premiere did not import it as a project item.", data: { exported: true, path: res.path, imported: false } });
           }
 
+          // The still's Out mark sets how long add_to_timeline places it. Live
+          // 26.5.2: stills report 25 fps and floor marks to that grid (1.5 s reads
+          // back 1.48 s), so write the nearest still frame a quarter frame late.
+          var requestedDuration = ${durationSeconds};
+          var stillFps = 0;
+          try { stillFps = parseFloat(imported.getFootageInterpretation().frameRate); } catch (eStillRate) {}
+          if (!(stillFps >= 1 && stillFps <= 240)) stillFps = 25;
+          var stillFrames = Math.max(1, Math.round(requestedDuration * stillFps));
+          var appliedDuration = null;
+          try {
+            imported.setOutPoint((stillFrames + 0.25) / stillFps, 4);
+            appliedDuration = Number(imported.getOutPoint(4).seconds) - Number(imported.getInPoint(4).seconds);
+          } catch (eStillOut) { appliedDuration = null; }
+          var durationVerified = appliedDuration !== null && isFinite(appliedDuration) && Math.abs(appliedDuration - stillFrames / stillFps) < 0.5 / stillFps;
+
           return __result({
             exported: true,
             imported: true,
-            verified: true,
+            verified: durationVerified,
+            outcome: durationVerified ? "verified" : "committed_unverified",
             path: res.path,
             nodeId: String(imported.nodeId),
             itemName: imported.name,
             method: res.method,
             atSeconds: __ticksToSeconds(timeTicks),
-            note: "Frame exported and imported. Add to timeline with add_to_timeline."
+            requestedDurationSeconds: requestedDuration,
+            appliedDurationSeconds: appliedDuration,
+            note: durationVerified
+              ? "Frame exported and imported with its Out mark set. Add it with add_to_timeline; it runs for appliedDurationSeconds, snapped to the sequence frame."
+              : "Frame exported and imported, but the still's length could not be set or read back; it may keep Premiere's default still duration."
           });
         `);
         return sendCommand(script, bridgeOptions);
       },
     },
+
+    create_source_freeze_frame: createSourceFreezeFrameTool(bridgeOptions, dependencies),
 
     set_sequence_frame_rate: {
       description: "Change the frame rate of the active sequence and verify it. Premiere re-snaps every clip to the new frame grid, so clips off that grid move by up to a frame; the result lists them (clipsMoved, movedClips) and changing back does not restore them.",
@@ -618,10 +912,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         const frame = sequenceFrameTicks(args.frame_rate);
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var settings = seq.getSettings();
-          if (!settings) return __error("Could not get sequence settings");
+          if (!settings) return __refuse("Could not get sequence settings");
 
           var requestedFps = ${args.frame_rate};
           var requestedTicks = ${frame.ticks};
@@ -716,10 +1010,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var settings = seq.getSettings();
-          if (!settings) return __error("Could not get sequence settings");
+          if (!settings) return __refuse("Could not get sequence settings");
 
           settings.videoFrameWidth = ${args.width};
           settings.videoFrameHeight = ${args.height};
@@ -779,10 +1073,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var settings = seq.getSettings();
-          if (!settings) return __error("Could not get sequence settings");
+          if (!settings) return __refuse("Could not get sequence settings");
 
           ${args.sample_rate !== undefined ? `
           var requestedSampleRate = ${args.sample_rate};
@@ -843,10 +1137,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var settings = seq.getSettings();
-          if (!settings) return __error("Could not get sequence settings");
+          if (!settings) return __refuse("Could not get sequence settings");
 
           var requestedRatio = "${ratio}";
           var currentRatio;
@@ -934,10 +1228,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var settings = seq.getSettings();
-          if (!settings) return __error("Could not get sequence settings");
+          if (!settings) return __refuse("Could not get sequence settings");
 
           settings.videoFieldType = ${args.field_type};
           seq.setSettings(settings);
@@ -1000,28 +1294,8 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         const paging = parseMediaReportPaging(args);
         if ("error" in paging) return { success: false, error: paging.error };
         const script = buildToolScript(`
-          // First, collect all project item nodeIds used in any sequence
-          var usedIds = {};
-          function scanTracks(tracks) {
-            var trackCount = 0;
-            try { trackCount = tracks.numTracks; } catch(e) {}
-            for (var t = 0; t < trackCount; t++) {
-              var clipCount = 0;
-              try { clipCount = tracks[t].clips.numItems; } catch(e) {}
-              for (var c = 0; c < clipCount; c++) {
-                try {
-                  var src = tracks[t].clips[c].projectItem;
-                  var srcId = __nodeIdOf(src);
-                  if (src && srcId) usedIds[srcId] = true;
-                } catch(e) {}
-              }
-            }
-          }
-          for (var s = 0; s < app.project.sequences.numSequences; s++) {
-            var seq = app.project.sequences[s];
-            scanTracks(seq.videoTracks);
-            scanTracks(seq.audioTracks);
-          }
+          // One pass over every sequence (shared with delete_multiple_project_items).
+          var usedIds = __buildTimelineUsageIndex().usedIds;
 
           var needle = "${escapeForExtendScript(paging.contains)}".toLowerCase();
           var offset = ${paging.offset};
@@ -1278,7 +1552,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { node_id: string }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var info = {
@@ -1398,7 +1672,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
         },
         required: ["item_id"],
@@ -1406,7 +1680,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { item_id: string }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           var markers = [];
           try {
@@ -1432,13 +1706,13 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
     },
 
     add_marker_to_project_item: {
-      description: "Add a marker to a project item (source clip marker). EXPERIMENTAL QE: records an observed marker boundary for guarded Undo/Redo; crossing it is refused by default, and unreadable history records unknown protection. This boundary does not verify native marker reversal.",
+      description: "Add a marker to a project item (source clip marker). EXPERIMENTAL QE: records an observed marker boundary for guarded Undo/Redo; crossing it is refused by default, and unreadable history records unknown protection. This boundary does not verify native marker reversal. Marker start and end storage are compared at exact integer ticks; unsupported time writes remain unverified with the created marker identity when available.",
       parameters: {
         type: "object" as const,
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           time_seconds: {
             type: "number",
@@ -1493,21 +1767,23 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         const endSeconds = args.duration_seconds ? args.time_seconds + args.duration_seconds : undefined;
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           var markers = item.getMarkers();
-          if (!markers) return __error("This project item has no marker collection.");
+          if (!markers) return __refuse("This project item has no marker collection.");
           var markerBarrier = __rememberMarkerUndoBarrier(__readUndoIndex());
           if (!markerBarrier.ok) return __error(markerBarrier.error);
+          var requestedMarkerTicks = __secondsToTicks(${args.time_seconds});
+          var requestedMarkerEndTicks = __secondsToTicks(${endSeconds ?? args.time_seconds});
+          if (!isFinite(requestedMarkerTicks) || !isFinite(requestedMarkerEndTicks)) return __error("Marker time exceeds the finite tick range; no marker was created.");
           var marker = markers.createMarker(${args.time_seconds});
-
+          if (!marker) return __error("Premiere did not return a source marker after creation; inspect before retrying.", { outcome: "committed_unverified", timelineChanged: null, verified: false });
           ${args.name ? `marker.name = "${escapeForExtendScript(args.name)}";` : ""}
           ${args.comments ? `marker.comments = "${escapeForExtendScript(args.comments)}";` : ""}
           ${args.type ? `marker.type = "${escapeForExtendScript(args.type)}";` : ""}
-          // The end setter takes seconds; a Time object throws "Illegal
-          // Parameter type" on 25.2.3, after the marker already exists.
-          ${endSeconds !== undefined ? `marker.end = ${endSeconds};` : ""}
           ${args.color_index !== undefined ? `marker.setColorByIndex(${args.color_index});` : ""}
+          var markerClock = __setMarkerRangeTicks(marker, requestedMarkerTicks, requestedMarkerEndTicks);
+          if (!markerClock.ok) return __error("The source marker was created but its exact tick range could not be verified; inspect before retrying.", { markerCreated: true, timelineChanged: true, verified: false, outcome: "committed_unverified", guid: marker.guid ? String(marker.guid) : null, requestedTicks: __tickDigits(requestedMarkerTicks), storedTicks: markerClock.startTicks, storedEndTicks: markerClock.endTicks });
 
           var problems = [], unverifiedFields = [];
           ${args.name ? `if (String(marker.name) !== "${escapeForExtendScript(args.name)}") problems.push("name reads back as " + marker.name);` : ""}
@@ -1519,7 +1795,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
             return __error("The marker was created at ${args.time_seconds}s on " + item.name + ", but " + problems.join("; ") + ".", { markerCreated: true, timelineChanged: true, verified: false, outcome: "committed_unverified", unverifiedFields: unverifiedFields });
           }
 
-          return __result({ added: true, verified: unverifiedFields.length === 0, outcome: unverifiedFields.length ? "committed_unverified" : "verified", unverifiedFields: unverifiedFields, item: item.name, timeSeconds: ${args.time_seconds}, endSeconds: parseFloat(marker.end.seconds), name: marker.name, type: marker.type });
+          return __result({ added: true, verified: unverifiedFields.length === 0, outcome: unverifiedFields.length ? "committed_unverified" : "verified", unverifiedFields: unverifiedFields, item: item.name, requestedTicks: __tickDigits(requestedMarkerTicks), storedTicks: markerClock.startTicks, storedEndTicks: markerClock.endTicks, timeSeconds: __ticksToSeconds(marker.start.ticks), endSeconds: parseFloat(marker.end.seconds), name: marker.name, type: marker.type });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -1566,10 +1842,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         args = { video_display_format: video, audio_display_format: audio };
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var settings = seq.getSettings();
-          if (!settings) return __error("Could not get sequence settings");
+          if (!settings) return __refuse("Could not get sequence settings");
 
           ${args.video_display_format !== undefined ? `settings.videoDisplayFormat = ${args.video_display_format};` : ""}
           ${args.audio_display_format !== undefined ? `settings.audioDisplayFormat = ${args.audio_display_format};` : ""}
@@ -1602,7 +1878,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         const trackType = args.track_type || "both";
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var posTicks = parseFloat(seq.getPlayerPosition().ticks);
           var clips = [];
@@ -1667,7 +1943,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         const trackType = args.track_type || "both";
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var posTicks = parseFloat(seq.getPlayerPosition().ticks);
           var editPoints = [];
@@ -1734,7 +2010,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         const direction = args.direction || "next";
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var posTicks = parseFloat(seq.getPlayerPosition().ticks);
           var editPoints = [];
@@ -1840,7 +2116,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         // the project path and read the saved settings from the file.
         const script = buildToolScript(`
           var project = app.project;
-          if (!project || !project.path) return __error("No saved project is open");
+          if (!project || !project.path) return __refuse("No saved project is open");
           return __result({ projectPath: String(project.path) });
         `);
         const result = await sendCommand(script, bridgeOptions);
@@ -1886,7 +2162,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var project = app.project;
-          if (!project) return __error("No project open");
+          if (!project) return __refuse("No project open");
           return __result({ count: project.sequences.numSequences });
         `);
         return sendCommand(script, bridgeOptions);
@@ -1900,7 +2176,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var video = 0, audio = 0;
           for (var t = 0; t < seq.videoTracks.numTracks; t++) video += seq.videoTracks[t].clips.numItems;
@@ -1934,10 +2210,10 @@ export function getUtilityTools(bridgeOptions: BridgeOptions) {
         const trackIndex = args.track_index ?? 0;
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var tracks = ${trackType === "video" ? "seq.videoTracks" : "seq.audioTracks"};
-          if (${trackIndex} >= tracks.numTracks) return __error("Track index out of range");
+          if (${trackIndex} >= tracks.numTracks) return __refuse("Track index out of range");
 
           var posTicks = parseFloat(seq.getPlayerPosition().ticks);
           var track = tracks[${trackIndex}];

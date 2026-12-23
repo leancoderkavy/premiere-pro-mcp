@@ -3,6 +3,8 @@ import {
   existsSync,
   mkdirSync,
   writeFileSync,
+  openSync,
+  closeSync,
   readFileSync,
   unlinkSync,
   readdirSync,
@@ -26,11 +28,15 @@ import {
   ensurePrivateBridgeDirectory,
   inspectWindowsBridgeDirectoryAcl,
   isWindowsCapabilitySid,
+  isWindowsPackagedAppCachePath,
+  isWindowsUserAppDataPath,
+  WINDOWS_PACKAGED_APP_BRIDGE_REPAIR,
   MAX_BRIDGE_RESPONSE_BYTES,
   sendCommand,
   sendRawCommand,
   withBridgeWorkflow,
   cleanupTempDir,
+  BridgeDirectoryRefusedError,
 } from "../../src/bridge/file-bridge.js";
 
 // Mock fs module
@@ -48,6 +54,8 @@ vi.mock("node:fs", () => ({
   existsSync: vi.fn(),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
+  openSync: vi.fn(),
+  closeSync: vi.fn(),
   readFileSync: vi.fn(),
   unlinkSync: vi.fn(),
   readdirSync: vi.fn(),
@@ -68,6 +76,10 @@ vi.mock("node:child_process", () => ({
 const mockedExistsSync = vi.mocked(existsSync);
 const mockedMkdirSync = vi.mocked(mkdirSync);
 const mockedWriteFileSync = vi.mocked(writeFileSync);
+const mockedOpenSync = vi.mocked(openSync);
+const mockedCloseSync = vi.mocked(closeSync);
+const descriptorPaths = new Map<number, string>();
+let nextDescriptor = 3;
 const mockedReadFileSync = vi.mocked(readFileSync);
 const mockedUnlinkSync = vi.mocked(unlinkSync);
 const mockedReaddirSync = vi.mocked(readdirSync);
@@ -161,6 +173,41 @@ describe("getTempDir", () => {
     ).replaceAll("\\", "/")).toBe("/configured/T/premiere-mcp-bridge");
   });
 
+  it("keeps the OS temp root for unpackaged Windows clients", () => {
+    expect(getDefaultBridgeTempDir(
+      "win32",
+      "C:\\Users\\editor\\AppData\\Local\\Temp",
+      () => null,
+      {},
+      "C:\\Users\\editor",
+    ).replaceAll("/", "\\")).toBe("C:\\Users\\editor\\AppData\\Local\\Temp\\premiere-mcp-bridge");
+  });
+
+  it("defaults packaged Windows clients off AppData into the user profile", () => {
+    expect(getDefaultBridgeTempDir(
+      "win32",
+      "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp",
+      () => null,
+      {},
+      "C:\\Users\\editor",
+    ).replaceAll("/", "\\")).toBe("C:\\Users\\editor\\premiere-mcp-bridge");
+  });
+
+  it("recognizes packaged-app LocalCache and user AppData paths", () => {
+    expect(isWindowsPackagedAppCachePath(
+      "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp",
+    )).toBe(true);
+    expect(isWindowsPackagedAppCachePath("C:\\Users\\editor\\AppData\\Local\\Temp")).toBe(false);
+    expect(isWindowsUserAppDataPath(
+      "C:\\Users\\editor\\AppData\\Local\\premiere-mcp-bridge",
+      "C:\\Users\\editor",
+    )).toBe(true);
+    expect(isWindowsUserAppDataPath(
+      "C:\\Users\\editor\\premiere-mcp-bridge",
+      "C:\\Users\\editor",
+    )).toBe(false);
+  });
+
   it("prefers options.tempDir over env var", () => {
     process.env.PREMIERE_TEMP_DIR = "/env/dir";
     expect(getTempDir({ tempDir: "/custom/dir" })).toBe("/custom/dir");
@@ -194,6 +241,15 @@ describe("getDarwinUserTempDirectory", () => {
 describe("sendCommand", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedWriteFileSync.mockReset();
+    descriptorPaths.clear();
+    nextDescriptor = 3;
+    mockedOpenSync.mockReset().mockImplementation((path) => {
+      const descriptor = nextDescriptor++;
+      descriptorPaths.set(descriptor, String(path));
+      return descriptor;
+    });
+    mockedCloseSync.mockReset();
     vi.useFakeTimers();
     mockedMkdirSync.mockReturnValue(undefined);
     mockedReaddirSync.mockReturnValue([]);
@@ -407,6 +463,68 @@ describe("sendCommand", () => {
     } as unknown as ReturnType<typeof lstatSync>);
   }
 
+  it("refuses the bridge directory with a specific message when ACL inspection times out", () => {
+    mockWindowsDirectoryStatus();
+    const inspect = vi.fn(() => {
+      throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+    });
+
+    expect(() => ensurePrivateBridgeDirectory("C:\\private\\premiere-mcp-bridge", "win32", undefined, inspect))
+      .toThrow(/Windows ACL check timed out.*security software/i);
+    expect(inspect).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses AppData bridge dirs when this process is a packaged Windows app", () => {
+    const packagedTemp = "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp";
+    const inspect = vi.fn();
+
+    expect(() => ensurePrivateBridgeDirectory(
+      "C:\\Users\\editor\\AppData\\Local\\premiere-mcp-bridge",
+      "win32",
+      undefined,
+      inspect,
+      packagedTemp,
+      "C:\\Users\\editor",
+    )).toThrow(BridgeDirectoryRefusedError);
+    try {
+      ensurePrivateBridgeDirectory(
+        "C:\\Users\\editor\\AppData\\Local\\Temp\\premiere-mcp-bridge",
+        "win32",
+        undefined,
+        inspect,
+        packagedTemp,
+        "C:\\Users\\editor",
+      );
+      throw new Error("expected refusal");
+    } catch (error) {
+      expect(error).toBeInstanceOf(BridgeDirectoryRefusedError);
+      expect((error as BridgeDirectoryRefusedError).repair).toBe(WINDOWS_PACKAGED_APP_BRIDGE_REPAIR);
+      expect((error as BridgeDirectoryRefusedError).reason).toMatch(/virtualizes/i);
+    }
+    expect(inspect).not.toHaveBeenCalled();
+    expect(mockedMkdirSync).not.toHaveBeenCalled();
+  });
+
+  it("allows a profile bridge dir for a packaged Windows app", () => {
+    mockWindowsDirectoryStatus();
+    const inspect = vi.fn(() => ({
+      ownerSid: "S-1-5-21-1000",
+      currentUserSid: "S-1-5-21-1000",
+      unsafeWriteAces: [],
+      unsafeAncestorEntries: [],
+    }));
+
+    expect(() => ensurePrivateBridgeDirectory(
+      "C:\\Users\\editor\\premiere-mcp-bridge",
+      "win32",
+      undefined,
+      inspect,
+      "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp",
+      "C:\\Users\\editor",
+    )).not.toThrow();
+    expect(inspect).toHaveBeenCalled();
+  });
+
   it("lists every unsafe Windows ancestor with its reason and SID", () => {
     mockWindowsDirectoryStatus();
 
@@ -563,9 +681,9 @@ describe("sendCommand", () => {
     await vi.advanceTimersByTimeAsync(200);
     await promise;
 
-    const writeCall = mockedWriteFileSync.mock.calls.find(([path]) => String(path).endsWith(".jsx.staged"));
+    const writeCall = mockedWriteFileSync.mock.calls.find(([path]) => String(typeof path === "number" ? descriptorPaths.get(path) : path).endsWith(".jsx.staged"));
     expect(writeCall).toBeDefined();
-    expect(String(writeCall?.[0])).toMatch(/cmd_.*\.jsx\.staged$/);
+    expect(descriptorPaths.get(writeCall![0] as number)).toMatch(/cmd_.*\.jsx\.staged$/);
     const publishedPath = mockedRenameSync.mock.calls[0]?.[1];
     expect(String(publishedPath)).toMatch(/cmd_.*\.jsx$/);
     // command = one-line helpers bootstrap, then the script itself
@@ -573,6 +691,21 @@ describe("sendCommand", () => {
     expect(content.endsWith("\nvar x = 1;")).toBe(true);
     expect(content.replaceAll("\\\\", "/")).toContain('$.evalFile("/tmp/test-bridge/helpers_');
     expect(writeCall?.[2]).toBe("utf-8");
+    expect(mockedOpenSync).toHaveBeenCalledWith(descriptorPaths.get(writeCall![0] as number), "wx", 0o600);
+  });
+
+  it("names a headless-routed command so its reply file matches", async () => {
+    mockedExistsSync.mockImplementation(() => true);
+    mockedReadFileSync.mockReturnValue('{"success":true,"data":{"closed":true}}');
+
+    const promise = sendCommand("var x = 1;", { tempDir: "/tmp/test-bridge", hostEngine: "headless" });
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(promise).resolves.toMatchObject({ success: true, data: { closed: true } });
+
+    const publishedPath = String(mockedRenameSync.mock.calls[0]?.[1]);
+    expect(publishedPath).toMatch(/cmd_[0-9a-f-]{36}\.headless\.jsx$/);
+    const id = publishedPath.replace(/.*cmd_/, "").replace(/\.jsx$/, "");
+    expect(mockedReadFileSync.mock.calls.some(([path]) => String(path).endsWith(`res_${id}.json`))).toBe(true);
   });
 
   it("returns parsed JSON response", async () => {
@@ -602,6 +735,67 @@ describe("sendCommand", () => {
       error: `Bridge response exceeds the ${MAX_BRIDGE_RESPONSE_BYTES}-byte limit`,
     });
     expect(mockedReadFileSync).not.toHaveBeenCalled();
+  });
+
+  it("creates command files with private permissions and exclusive ownership", async () => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue('{"success":true}');
+    await sendCommand("test", { tempDir: "/tmp/test-bridge" });
+    const commands = mockedWriteFileSync.mock.calls.filter(([path]) => String(typeof path === "number" ? descriptorPaths.get(path) : path).endsWith(".jsx.staged"));
+    expect(commands).toHaveLength(1);
+    expect(mockedOpenSync).toHaveBeenCalledWith(descriptorPaths.get(commands[0][0] as number), "wx", 0o600);
+    expect(mockedCloseSync).toHaveBeenCalledWith(commands[0][0]);
+  });
+
+  it.each([sendCommand, sendRawCommand])("cleans an owned partial command stage after a write error and allows retry", async (send) => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedWriteFileSync.mockImplementationOnce(() => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); });
+    await expect(send("test", { tempDir: "/tmp/test-bridge" })).rejects.toThrow("disk full");
+    const stage = String(mockedOpenSync.mock.calls[0]?.[0] ?? mockedWriteFileSync.mock.calls[0]?.[0]);
+    expect(stage).toMatch(/cmd_.*\.jsx\.staged$/);
+    expect(mockedUnlinkSync).toHaveBeenCalledExactlyOnceWith(stage);
+    expect(mockedRenameSync).not.toHaveBeenCalled();
+    expect(mockedCloseSync).toHaveBeenCalledExactlyOnceWith(mockedOpenSync.mock.results[0].value);
+    mockedReadFileSync.mockReturnValue('{"success":true}');
+    await expect(send("retry", { tempDir: "/tmp/test-bridge" })).resolves.toMatchObject({ success: true });
+  });
+
+  it.each([sendCommand, sendRawCommand])("preserves unowned files after exclusive staging creation fails", async (send) => {
+    mockedExistsSync.mockReturnValue(true);
+    mockedOpenSync.mockImplementation(() => { throw Object.assign(new Error("staging collision"), { code: "EEXIST" }); });
+    await expect(send("test", { tempDir: "/tmp/test-bridge" })).rejects.toThrow("staging collision");
+    expect(mockedRenameSync).not.toHaveBeenCalled();
+    expect(mockedUnlinkSync).not.toHaveBeenCalled();
+  });
+
+  it.each([sendCommand, sendRawCommand])("preserves a racing helper collision and unrelated command files", async (send) => {
+    mockedExistsSync.mockImplementation((path) => !String(path).includes("helpers_"));
+    mockedOpenSync.mockImplementation(() => { throw Object.assign(new Error("helper collision"), { code: "EEXIST" }); });
+    await expect(send("test", { tempDir: "/tmp/test-bridge" })).rejects.toThrow("helper collision");
+    expect(mockedRenameSync).not.toHaveBeenCalled();
+    expect(mockedUnlinkSync).not.toHaveBeenCalled();
+  });
+
+  it.each([sendCommand, sendRawCommand])("removes an owned partially written helper so a later command can recreate it", async (send) => {
+    let helperExists = false;
+    const open = mockedOpenSync.getMockImplementation()!;
+    mockedOpenSync.mockImplementation((...args) => {
+      const descriptor = open(...args);
+      if (String(args[0]).includes("helpers_")) helperExists = true;
+      return descriptor;
+    });
+    mockedExistsSync.mockImplementation((path) => String(path).includes("helpers_") ? helperExists : true);
+    mockedWriteFileSync.mockImplementationOnce(() => { throw new Error("helper disk full"); });
+    mockedUnlinkSync.mockImplementation((path) => { if (String(path).includes("helpers_")) helperExists = false; });
+    await expect(send("test", { tempDir: "/tmp/test-bridge" })).rejects.toThrow("helper disk full");
+    const helperPath = mockedOpenSync.mock.calls[0][0];
+    expect(String(helperPath)).toContain("helpers_");
+    expect(mockedUnlinkSync).toHaveBeenCalledExactlyOnceWith(helperPath);
+    expect(mockedCloseSync).toHaveBeenCalledOnce();
+    expect(mockedRenameSync).not.toHaveBeenCalled();
+    mockedReadFileSync.mockReturnValue('{"success":true}');
+    await expect(send("retry", { tempDir: "/tmp/test-bridge" })).resolves.toMatchObject({ success: true });
+    expect(mockedOpenSync.mock.calls.filter(([path]) => String(path) === String(helperPath))).toHaveLength(2);
   });
 
   it("uses distinct cryptographic IDs for concurrently-created command files", async () => {
@@ -782,7 +976,7 @@ describe("sendCommand", () => {
 
     expect(result).toMatchObject({
       success: false,
-      error: "Premiere is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when Premiere is responsive.",
+      error: "Premiere is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when Premiere is responsive. Call get_bridge_telemetry (read-only; it sends no command) and read its blocking.state to see whether a dialog is blocking Premiere before you retry.",
       data: { mutationOutcome: "not_applied", timelineChanged: false },
     });
   });
@@ -807,13 +1001,13 @@ describe("sendCommand", () => {
 
     expect(result).toMatchObject({
       success: false,
-      error: "Premiere is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when Premiere is responsive.",
+      error: "Premiere is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when Premiere is responsive. Call get_bridge_telemetry (read-only; it sends no command) and read its blocking.state to see whether a dialog is blocking Premiere before you retry.",
       data: { mutationOutcome: "not_applied", timelineChanged: false },
     });
     expect(mockedRenameSync).toHaveBeenCalledWith(expect.stringMatching(/cmd_.*\.jsx$/), expect.stringMatching(/cmd_.*\.jsx\.cancelled$/));
   });
 
-  it("cancels an unclaimed command when the connector heartbeat was recently alive", async () => {
+  it("does not call a live unclaimed command Premiere-busy (MSIX AppData split looks like this)", async () => {
     vi.setSystemTime(new Date(10_000));
     mockedExistsSync.mockImplementation((path) => {
       const value = String(path);
@@ -831,9 +1025,36 @@ describe("sendCommand", () => {
 
     expect(result).toMatchObject({
       success: false,
-      error: "Premiere is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when Premiere is responsive.",
       data: { mutationOutcome: "not_applied", timelineChanged: false },
     });
+    expect(result.error).toContain("did not pick up this command");
+    expect(result.error).toContain("not busy");
+    expect(result.error).toContain("%USERPROFILE%\\premiere-mcp-bridge");
+    expect(result.error).not.toContain("busy or blocked by an earlier command");
+    expect(mockedRenameSync).toHaveBeenCalledWith(expect.stringMatching(/cmd_.*\.jsx$/), expect.stringMatching(/cmd_.*\.jsx\.cancelled$/));
+  });
+
+  it("still reports Premiere busy behind an earlier command that outlived the hard cap", async () => {
+    vi.setSystemTime(new Date(1_000_000));
+    mockedExistsSync.mockImplementation((path) => {
+      const value = String(path);
+      if (value.includes("res_")) return false;
+      if (value.includes("busy_")) return value.includes("busy_previous.json");
+      return true;
+    });
+    mockedReadFileSync.mockReturnValue('{"protocolVersion":1,"state":"running"}');
+    mockedReaddirSync.mockReturnValue(["busy_previous.json"] as never);
+    mockedStatSync.mockImplementation(((path: unknown) => String(path).includes("busy_previous.json")
+      ? { uid: myUid, mode: 0o600, mtimeMs: Date.now() - 600_000 }
+      : { uid: myUid, mode: 0o700, mtimeMs: Date.now() }) as unknown as typeof statSync);
+
+    const promise = sendCommand("mutate", { tempDir: "/tmp/test-bridge", timeoutMs: 500, mutating: true });
+    await vi.advanceTimersByTimeAsync(600);
+    const result = await promise;
+
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false } });
+    expect(result.error).toContain("busy or blocked by an earlier command");
+    expect(result.error).not.toContain("not busy");
   });
 
   it("reports unknown mutation state after Premiere accepted a command but its busy marker stopped", async () => {
@@ -982,6 +1203,93 @@ describe("sendCommand", () => {
     await expect(
       sendCommand(largeScript, { tempDir: "/tmp/test-bridge" })
     ).rejects.toThrow("500KB size limit");
+  });
+
+  describe("host heartbeats", () => {
+    let finished = false;
+    let busyPresent = true;
+    beforeEach(() => {
+      finished = false;
+      busyPresent = true;
+      vi.setSystemTime(new Date(100_000));
+      mockedExistsSync.mockImplementation((path) => {
+        const value = String(path);
+        if (value.endsWith("bridge-heartbeat.json")) return false;
+        if (value.includes("res_")) return finished;
+        if (value.includes("busy_")) return busyPresent;
+        return true;
+      });
+      // The panel refreshes its busy marker every ~2 s while evalScript runs.
+      mockedStatSync.mockImplementation(((path: unknown) => String(path).includes("busy_")
+        ? { uid: myUid, mode: 0o600, mtimeMs: Date.now() - 1_000, size: 10 }
+        : { uid: myUid, mode: 0o700, size: 40 }) as unknown as typeof statSync);
+      mockedReadFileSync.mockReturnValue('{"success":true,"data":{"rendered":true}}');
+    });
+
+    it("emits periodic progress heartbeats while a fresh busy marker shows the command is still running", async () => {
+      const notify = vi.fn().mockResolvedValue(undefined);
+      const promise = withInvocationContext({ progressToken: "render-1", notify }, () =>
+        sendCommand("render()", { tempDir: "/tmp/test-bridge", timeoutMs: 600_000 }));
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(notify).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(notify).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(notify).toHaveBeenCalledTimes(3);
+      const params = notify.mock.calls.map(([notification]) => notification.params);
+      expect(params[0]).toMatchObject({ progressToken: "render-1", message: expect.stringMatching(/Host still working \(1\d s elapsed\); outcome unverified\./) });
+      expect(params.every((entry) => entry.total === undefined)).toBe(true);
+      expect(params[1].progress).toBeGreaterThan(params[0].progress);
+      expect(params[2].progress).toBeGreaterThan(params[1].progress);
+      expect(params[2].progress).toBeLessThan(1);
+      finished = true;
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(promise).resolves.toMatchObject({ success: true, data: { rendered: true } });
+      const count = notify.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(notify).toHaveBeenCalledTimes(count);
+    });
+
+    it("is a no-op without a progress token", async () => {
+      const notify = vi.fn().mockResolvedValue(undefined);
+      const promise = withInvocationContext({ notify }, () =>
+        sendCommand("render()", { tempDir: "/tmp/test-bridge", timeoutMs: 600_000 }));
+      await vi.advanceTimersByTimeAsync(35_000);
+      finished = true;
+      await vi.advanceTimersByTimeAsync(500);
+      await promise;
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("sends no heartbeat while the command has no live busy marker (queued, stuck, or gone)", async () => {
+      busyPresent = false;
+      const notify = vi.fn().mockResolvedValue(undefined);
+      const promise = withInvocationContext({ progressToken: 7, notify }, () =>
+        sendCommand("render()", { tempDir: "/tmp/test-bridge", timeoutMs: 600_000 }));
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(notify).not.toHaveBeenCalled();
+      busyPresent = true;
+      mockedStatSync.mockImplementation(((path: unknown) => String(path).includes("busy_")
+        ? { uid: myUid, mode: 0o600, mtimeMs: Date.now() - 60_000, size: 10 }
+        : { uid: myUid, mode: 0o700, size: 40 }) as unknown as typeof statSync);
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(notify).not.toHaveBeenCalled();
+      finished = true;
+      await vi.advanceTimersByTimeAsync(500);
+      await promise;
+    });
+
+    it("keeps heartbeats on the invoking request's progress token and survives a failed notification", async () => {
+      const notify = vi.fn().mockRejectedValue(new Error("client gone"));
+      const promise = withInvocationContext({ progressToken: "mine", notify }, () =>
+        sendCommand("render()", { tempDir: "/tmp/test-bridge", timeoutMs: 600_000 }));
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(notify.mock.calls.every(([notification]) => notification.params.progressToken === "mine")).toBe(true);
+      finished = true;
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(promise).resolves.toMatchObject({ success: true });
+    });
   });
 });
 

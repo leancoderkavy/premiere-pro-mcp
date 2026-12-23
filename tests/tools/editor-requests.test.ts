@@ -200,7 +200,7 @@ describe("editor-request tools", () => {
         const script = mockedSendCommand.mock.calls[0][0];
         expect(script).toContain(`var action = "${action}"`);
         expect(script).toContain("var frames = 3");
-        expect(script).toContain("seq.setPlayerPosition(String(Math.round(target)))");
+        expect(script).toContain("seq.setPlayerPosition(targetDigits)");
         expect(script).toContain("Math.abs(observed - target) > frameTicks");
         expect(script).toContain("__result(");
       }
@@ -301,6 +301,23 @@ describe("editor-request tools", () => {
       const again = await tools.export_sequence_edl.handler({ output_path: target, approved_workspace_path: workspace });
       expect(again.success).toBe(false);
       expect(again.error).toMatch(/already exists/);
+    });
+
+    it("omits the event and reel lists from a written EDL when return_content is false", async () => {
+      expect((await tools.export_sequence_edl.handler({ return_content: false })).error).toMatch(/return_content: false needs output_path/);
+      expect(mockedSendCommand).not.toHaveBeenCalled();
+      mockedSendCommand.mockResolvedValue({ success: true, data: READBACK });
+      const target = path.join(workspace, "compact.edl");
+      const result = await tools.export_sequence_edl.handler({ output_path: target, approved_workspace_path: workspace, return_content: false });
+      expect(result.success).toBe(true);
+      const data = result.data as Record<string, unknown>;
+      expect(data.events).toBeUndefined();
+      expect(data.reels).toBeUndefined();
+      expect(data.edl).toBeUndefined();
+      expect(data).toMatchObject({ written: true, event_count: 2, content_omitted: true, validation: { valid: true } });
+      expect(data.record_duration_seconds).toBeGreaterThan(0);
+      expect(typeof data.reel_count).toBe("number");
+      expect(readFileSync(target, "utf8")).toContain("TITLE:");
     });
 
     it("propagates readback failures and generator errors", async () => {

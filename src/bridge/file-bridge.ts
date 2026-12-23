@@ -1,13 +1,13 @@
-import { mkdirSync, writeFileSync, readFileSync, unlinkSync, existsSync, readdirSync, renameSync, statSync, lstatSync, realpathSync, chmodSync, watch, FSWatcher } from "node:fs";
+import { mkdirSync, openSync, closeSync, writeFileSync, readFileSync, unlinkSync, existsSync, readdirSync, renameSync, rmdirSync, statSync, lstatSync, realpathSync, chmodSync, watch, FSWatcher, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { getHelpersSource, helpersFileName, buildBootstrap } from "./script-builder.js";
 import { validateBridgeScriptSize } from "./script-size.js";
 import { withHostLease, ownsHostLease, inspectHostRecovery, markHostRecovery, HostLeaseError } from "./host-lease.js";
 import { undoTrackingEnabled } from "./undo-tracking.js";
-import { assertInvocationNotCancelled, markHostDispatch, measureStage, measureStageSync, startStage } from "../workflows/invocation-context.js";
+import { assertInvocationNotCancelled, currentInvocation, markHostDispatch, measureStage, measureStageSync, reportHostHeartbeat, startStage } from "../workflows/invocation-context.js";
 import { AsyncResource } from "node:async_hooks";
 
 export function getDarwinUserTempDirectory(): string | null {
@@ -24,11 +24,41 @@ export function getDarwinUserTempDirectory(): string | null {
   }
 }
 
+/**
+ * MSIX / packaged-app temp roots look like
+ * `%LOCALAPPDATA%\\Packages\\<family>\\LocalCache\\...`. Writes under AppData from
+ * that process land in LocalCache; an unpackaged CEP panel still uses the real
+ * AppData folder. Issue #1037.
+ */
+export function isWindowsPackagedAppCachePath(candidate: string): boolean {
+  return /(?:^|[\\/])Packages[\\/][^\\/]+[\\/]LocalCache(?:[\\/]|$)/i.test(candidate);
+}
+
+/** True when `candidate` is under `%USERPROFILE%\\AppData\\{Local,LocalLow,Roaming}`. */
+export function isWindowsUserAppDataPath(candidate: string, homeDirectory: string): boolean {
+  const home = homeDirectory.replace(/[\\/]+$/, "");
+  if (home.length < 3) return false;
+  const escaped = home
+    .split(/[\\/]+/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[\\\\/]+");
+  return new RegExp(`^${escaped}[\\\\/]+AppData[\\\\/]+(?:Local|LocalLow|Roaming)(?:[\\\\/]|$)`, "i").test(candidate);
+}
+
+export const WINDOWS_PROFILE_BRIDGE_DIR_NAME = "premiere-mcp-bridge";
+
+export const WINDOWS_PACKAGED_APP_BRIDGE_REPAIR =
+  "This AI client is a packaged Windows app (Microsoft Store / MSIX) and virtualizes AppData, " +
+  "so the MCP server and Premiere's CEP panel can see two different folders at the same path. " +
+  "Set PREMIERE_TEMP_DIR and the Premiere MCP Bridge directory to the same folder outside AppData, " +
+  `for example %USERPROFILE%\\${WINDOWS_PROFILE_BRIDGE_DIR_NAME}. Then Stop/Start the connector and restart the AI client.`;
+
 export function getDefaultBridgeTempDir(
   platform: NodeJS.Platform = process.platform,
   fallbackTempDirectory = tmpdir(),
   readDarwinUserTempDirectory: () => string | null = getDarwinUserTempDirectory,
   environment: NodeJS.ProcessEnv = process.env,
+  homeDirectory = homedir(),
 ): string {
   const hasConfiguredNodeTempDirectory = Boolean(
     environment.TMPDIR || environment.TMP || environment.TEMP,
@@ -37,7 +67,10 @@ export function getDefaultBridgeTempDir(
     platform === "darwin" && !hasConfiguredNodeTempDirectory
       ? readDarwinUserTempDirectory() ?? fallbackTempDirectory
       : fallbackTempDirectory;
-  return join(temporaryRoot, "premiere-mcp-bridge");
+  if (platform === "win32" && isWindowsPackagedAppCachePath(temporaryRoot)) {
+    return join(homeDirectory, WINDOWS_PROFILE_BRIDGE_DIR_NAME);
+  }
+  return join(temporaryRoot, WINDOWS_PROFILE_BRIDGE_DIR_NAME);
 }
 
 const DEFAULT_TEMP_DIR = getDefaultBridgeTempDir();
@@ -195,6 +228,13 @@ export interface BridgeOptions {
   requireHeartbeat?: boolean;
   /** Mark a command as mutating so a queued-behind-busy timeout can prove it was not applied. */
   mutating?: boolean;
+  /**
+   * Ask the CEP connector to run this command in its headless engine. Closing
+   * the last project unloads Premiere's workspace panels, so a reply owed by
+   * the visible panel is lost. The name suffix keeps older connectors running
+   * the command as before.
+   */
+  hostEngine?: "headless";
 }
 
 export interface BridgeHelpers {
@@ -246,7 +286,13 @@ export const WINDOWS_BRIDGE_ACL_SCRIPT = [
   '$current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
   '$initialize = [Environment]::GetEnvironmentVariable("PREMIERE_MCP_ACL_INITIALIZE", "Process") -eq "1"',
   '$trustedAncestors = @($current, "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")',
-  '$replacement = [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership',
+  // Volume roots cannot be renamed or deleted, so Delete on C:\ is not a
+  // replaceable-ancestor right. Stock Windows 11 can grant Authenticated Users
+  // Modify (which includes Delete) on the drive root; treating that as unsafe
+  // rejects every path on C: (issue #1010). DeleteSubdirectoriesAndFiles,
+  // ChangePermissions, and TakeOwnership on the root still are.
+  '$volumeRootReplacement = [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership',
+  '$replacement = $volumeRootReplacement -bor [System.Security.AccessControl.FileSystemRights]::Delete',
   '$unsafeAncestors = @()',
   '$ancestor = (New-Object System.IO.DirectoryInfo($path)).Parent',
   'while ($null -ne $ancestor) {',
@@ -255,8 +301,9 @@ export const WINDOWS_BRIDGE_ACL_SCRIPT = [
   '  $ancestorAcl = [System.IO.Directory]::GetAccessControl($ancestor.FullName)',
   '  $ancestorOwner = $ancestorAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value',
   '  if ($ancestorOwner -notin $trustedAncestors) { $unsafeAncestors += [pscustomobject]@{ sid = $ancestorOwner; path = $ancestor.FullName; reason = "owner" } }',
+  '  $rightsMask = if ($null -eq $ancestor.Parent) { $volumeRootReplacement } else { $replacement }',
   '  $unsafeAncestors += @($ancestorAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {',
-  '    $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and (($_.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and (($_.FileSystemRights -band $replacement) -ne 0) -and $_.IdentityReference.Value -notin $trustedAncestors -and $_.IdentityReference.Value -notlike "S-1-15-*"',
+  '    $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and (($_.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and (($_.FileSystemRights -band $rightsMask) -ne 0) -and $_.IdentityReference.Value -notin $trustedAncestors -and $_.IdentityReference.Value -notlike "S-1-15-*"',
   '  } | ForEach-Object { [pscustomobject]@{ sid = $_.IdentityReference.Value; path = $ancestor.FullName; reason = "replacement_rights" } })',
   '  $ancestor = $ancestor.Parent',
   '}',
@@ -388,10 +435,71 @@ export function ensurePrivateBridgeDirectory(
   platform: NodeJS.Platform = process.platform,
   myUid: number | undefined = typeof process.getuid === "function" ? process.getuid() : undefined,
   inspectWindowsAcl: WindowsBridgeDirectoryAclInspector = inspectWindowsBridgeDirectoryAcl,
+  processTempDirectory: string = tmpdir(),
+  homeDirectory: string = homedir(),
 ): void {
+  if (
+    platform === "win32"
+    && isWindowsPackagedAppCachePath(processTempDirectory)
+    && (isWindowsPackagedAppCachePath(dir) || isWindowsUserAppDataPath(dir, homeDirectory))
+  ) {
+    throw new BridgeDirectoryRefusedError(
+      redactBridgeDirectoryReason(
+        `Bridge temp dir ${dir} sits under AppData, which this packaged AI client virtualizes.`,
+        homeDirectory,
+      ),
+      WINDOWS_PACKAGED_APP_BRIDGE_REPAIR,
+    );
+  }
   const createdPath = mkdirSync(dir, { recursive: true, mode: 0o700 });
   const newlyCreated = createdPath !== undefined;
+  try {
+    validatePrivateBridgeDirectory(dir, newlyCreated, platform, myUid, inspectWindowsAcl);
+  } catch (error) {
+    // A directory this call created but could not harden must not survive: a
+    // later run would treat it as pre-existing and refuse it forever (#1034).
+    if (newlyCreated) removeEmptyBridgeDirectory(dir);
+    throw error;
+  }
+}
 
+/**
+ * execFileSync's message repeats the whole -EncodedCommand payload; the useful
+ * part is PowerShell's own error line on stderr (for example the unsafe ancestry).
+ */
+function describeWindowsAclInspectionError(error: unknown): string {
+  const stderr = error && typeof error === "object" ? (error as { stderr?: unknown }).stderr : undefined;
+  let text = typeof stderr === "string" ? stderr : Buffer.isBuffer(stderr) ? stderr.toString("utf8") : "";
+  // Non-interactive powershell.exe serializes errors as CLIXML: keep the Error stream text.
+  if (text.trimStart().startsWith("#< CLIXML")) {
+    text = Array.from(text.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g), (match) => match[1])
+      .join("")
+      .replace(/_x([0-9A-Fa-f]{4})_/g, (_, code: string) => String.fromCharCode(parseInt(code, 16)))
+      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  }
+  const line = text.split(/\r?\n/).map((entry) => entry.trim())
+    .find((entry) => entry && !/^(At line:|At char:|\+|CategoryInfo|FullyQualifiedErrorId)/.test(entry));
+  if (line) return `PowerShell ACL check failed: ${line}`;
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Remove a directory only if it is still a real, empty directory. rmdir refuses non-empty ones. */
+function removeEmptyBridgeDirectory(dir: string): void {
+  try {
+    const entry = lstatSync(dir);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) rmdirSync(dir);
+  } catch {
+    // Contents appeared or the path changed: leave it for the next check to refuse.
+  }
+}
+
+function validatePrivateBridgeDirectory(
+  dir: string,
+  newlyCreated: boolean,
+  platform: NodeJS.Platform,
+  myUid: number | undefined,
+  inspectWindowsAcl: WindowsBridgeDirectoryAclInspector,
+): void {
   let st = lstatSync(dir);
   if (st.isSymbolicLink()) {
     throw new Error(`Bridge temp dir ${dir} is a symbolic link or junction; refusing to use it.`);
@@ -405,9 +513,11 @@ export function ensurePrivateBridgeDirectory(
     try {
       acl = inspectWindowsAcl(dir, newlyCreated);
     } catch (error) {
+      const reason = error instanceof Error && "code" in error && error.code === "ETIMEDOUT"
+        ? "Windows ACL check timed out. Check whether security software is delaying PowerShell (ETIMEDOUT)."
+        : describeWindowsAclInspectionError(error);
       throw new Error(
-        `Could not verify the Windows ACL for bridge temp dir ${dir}: ` +
-          `${error instanceof Error ? error.message : String(error)}`,
+        `Could not verify the Windows ACL for bridge temp dir ${dir}: ${reason}`,
       );
     }
     if (!acl.ownerSid || !acl.currentUserSid || acl.ownerSid !== acl.currentUserSid) {
@@ -465,6 +575,75 @@ export function ensurePrivateBridgeDirectory(
       throw new Error(`Bridge temp dir ${dir} could not be verified as private after chmod.`);
     }
   }
+}
+
+export const BRIDGE_DIRECTORY_REFUSED_CODE = "BRIDGE_DIRECTORY_UNSAFE";
+
+/**
+ * Shorten a bridge-directory refusal for logs and tool results: the user's home
+ * folder becomes "~" and account SIDs keep only their relative ID. The reason
+ * still names the failing check, the folder relative to home, and well-known SIDs.
+ */
+export function redactBridgeDirectoryReason(reason: string, home: string = homedir()): string {
+  let text = reason.replace(/[\r\n]+/g, " ").replace(/-EncodedCommand\s+\S+/g, "-EncodedCommand <script>").trim();
+  const trimmedHome = home.replace(/[\\/]+$/, "");
+  if (trimmedHome.length > 3) {
+    // PREMIERE_TEMP_DIR may spell the home folder with either separator.
+    const escaped = trimmedHome
+      .split(/[\\/]+/)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("[\\\\/]+");
+    text = text.replace(new RegExp(escaped, "gi"), "~");
+  }
+  text = text.replace(/S-1-5-21-\d+-\d+-\d+-(\d+)/gi, "S-1-5-21-*-$1");
+  return text.length > 1000 ? `${text.slice(0, 997)}...` : text;
+}
+
+export const BRIDGE_DIRECTORY_REPAIR =
+  "Quit Premiere Pro, delete the premiere-mcp-bridge folder so the connector can recreate it privately, then restart the connector and your AI client. " +
+  "If the reason names an ancestor folder, its permissions let other accounts replace it: set PREMIERE_TEMP_DIR to a folder that only your account controls, " +
+  "and save the same folder in the Premiere connector panel. Run verify_premiere_connection to check again.";
+
+/** A command was refused before dispatch because the bridge directory failed its private-directory check. */
+export class BridgeDirectoryRefusedError extends Error {
+  readonly code = BRIDGE_DIRECTORY_REFUSED_CODE;
+  constructor(readonly reason: string, readonly repair: string = BRIDGE_DIRECTORY_REPAIR) {
+    super(`${BRIDGE_DIRECTORY_REFUSED_CODE}: The local bridge directory was refused, so no command was sent. Reason: ${reason} Fix: ${repair}`);
+    this.name = "BridgeDirectoryRefusedError";
+  }
+}
+
+/** Validate the bridge directory for a command; never relaxes the check, only explains a refusal. */
+function assertBridgeDirectoryUsable(tempDir: string): void {
+  try {
+    ensurePrivateBridgeDirectory(tempDir);
+  } catch (error) {
+    if (error instanceof BridgeDirectoryRefusedError) throw error;
+    throw new BridgeDirectoryRefusedError(redactBridgeDirectoryReason(error instanceof Error ? error.message : String(error)));
+  }
+}
+
+let startupBridgeDirectoryRefusal: string | null = null;
+
+/**
+ * Startup cleanup that cannot stop the server. A refused bridge directory is a
+ * local configuration problem: keep serving so the client can show the reason
+ * (verify_premiere_connection), while every command keeps refusing the directory.
+ * Returns the redacted refusal reason, or null when cleanup ran.
+ */
+export function cleanupTempDirAtStartup(options?: BridgeOptions): string | null {
+  try {
+    cleanupTempDir(options);
+    startupBridgeDirectoryRefusal = null;
+  } catch (error) {
+    startupBridgeDirectoryRefusal = redactBridgeDirectoryReason(error instanceof Error ? error.message : String(error));
+  }
+  return startupBridgeDirectoryRefusal;
+}
+
+/** The redacted reason the startup bridge-directory check refused, if it did. */
+export function getStartupBridgeDirectoryRefusal(): string | null {
+  return startupBridgeDirectoryRefusal;
 }
 
 export function getTempDir(options?: BridgeOptions): string {
@@ -532,7 +711,8 @@ function heartbeatFailure(liveness: BridgeLiveness, hostLabel = "Premiere Pro", 
     return {
       success: false,
       error:
-        `The CEP connector heartbeat is stale. Reopen Window > Extensions > MCP Bridge in ${hostLabel}, dismiss any blocking dialog, and retry once after it reports running.`,
+        `The CEP connector heartbeat is stale. Reopen Window > Extensions > MCP Bridge in ${hostLabel}, dismiss any blocking dialog, and retry once after it reports running.` +
+        (hostLabel === "Premiere Pro" ? ` ${BRIDGE_BLOCKING_HINT}` : ""),
     };
   }
   if (requireHeartbeat && liveness.state === "unknown") {
@@ -543,6 +723,19 @@ function heartbeatFailure(liveness: BridgeLiveness, hostLabel = "Premiere Pro", 
     };
   }
   return null;
+}
+
+/** Exclusive open establishes ownership before any bytes are written. */
+function writeExclusiveBridgeFile(filePath: string, content: string): void {
+  const descriptor = openSync(filePath, "wx", 0o600);
+  // An open collision never reaches this try, so an unrelated file is kept.
+  try {
+    try { writeFileSync(descriptor, content, "utf-8"); }
+    finally { closeSync(descriptor); }
+  } catch (error) {
+    safeUnlink(filePath);
+    throw error;
+  }
 }
 
 /**
@@ -557,7 +750,7 @@ function ensureHelpers(tempDir: string, helpers?: BridgeHelpers): string {
   };
   const helpersPath = join(tempDir, activeHelpers.fileName);
   if (!existsSync(helpersPath)) {
-    writeFileSync(helpersPath, activeHelpers.source, "utf-8");
+    writeExclusiveBridgeFile(helpersPath, activeHelpers.source);
   }
   return activeHelpers.buildBootstrap(helpersPath);
 }
@@ -583,7 +776,7 @@ export async function sendCommand(
 /** Hold one cooperating-process lease across a tool's inspect/apply/readback calls. */
 export async function withBridgeWorkflow<T>(options: BridgeOptions | undefined, work: () => Promise<T>): Promise<T> {
   const tempDir = getTempDir(options);
-  ensurePrivateBridgeDirectory(tempDir);
+  assertBridgeDirectoryUsable(tempDir);
   if (ownsHostLease(tempDir)) return work();
   // Reuse the bounded scheduler for the entire workflow. Nested commands bypass
   // it under the inherited lease, avoiding a queue/lease inversion deadlock.
@@ -597,7 +790,7 @@ export async function withBridgeWorkflow<T>(options: BridgeOptions | undefined, 
   }).finally(finishQueue);
 }
 async function executeOwnedCommand(tempDir: string, options: BridgeOptions | undefined, work: () => Promise<CommandResult>): Promise<CommandResult> {
-  ensurePrivateBridgeDirectory(tempDir);
+  assertBridgeDirectoryUsable(tempDir);
   const nested = ownsHostLease(tempDir);
   const finishQueue = nested ? () => {} : startStage("queue_wait");
   const run = async () => {
@@ -607,8 +800,13 @@ async function executeOwnedCommand(tempDir: string, options: BridgeOptions | und
         const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
         if (mutating && !getBridgeCompatibility(options).compatible) return { success: false, data: { mutationOutcome: "not_applied" }, error: "CEP_SCHEMA_INCOMPATIBLE: install the matching CEP panel before editing; no command was dispatched" };
         if (mutating && inspectHostRecovery(tempDir).recoveryRequired) return { success: false, data: { mutationOutcome: "not_applied", recoveryRequired: true }, error: "HOST_RECOVERY_REQUIRED: inspect current Premiere state and acknowledge the matching recovery revision before another edit" };
+        // __refuse proves only that this command changed nothing. An earlier
+        // command of the same tool call may already have written.
         const result = await measureStage("host_wait", work);
-        const data = result.data as { mutationOutcome?: string } | undefined;
+        const data = result.data as { mutationOutcome?: string; timelineChanged?: boolean | null; refusedBeforeChange?: boolean } | undefined;
+        // Preserve confirmed CEP preflight refusals (locked tracks, missing bins, etc.)
+        // as not_applied. A refusedBeforeChange with an explicit mutationOutcome of
+        // "not_applied" is a confirmed "nothing was changed" refusal; do not override it.
         if (data?.mutationOutcome === "unknown") markHostRecovery(tempDir, "unknown_command_outcome");
         return result;
       });
@@ -620,43 +818,70 @@ async function executeOwnedCommand(tempDir: string, options: BridgeOptions | und
   return (nested ? run() : scheduleBridgeCommand(tempDir, run)).finally(finishQueue);
 }
 
+/** First line of a panel-side command file (cep-plugin/panel-commands.cjs). */
+export const PANEL_COMMAND_MARKER = "/* @panel-command */";
+
+/**
+ * Send a command that the CEP panel answers itself, in its own CEP runtime, instead of
+ * running ExtendScript: listing and opening extensions. Same queue, lease, reply file and
+ * timeout as sendCommand. The file holds only the marker and the JSON payload (no helper
+ * bootstrap), which is how the panel tells it apart from an ExtendScript command.
+ */
+export async function sendPanelCommand(
+  payload: { action: string } & Record<string, unknown>,
+  options?: BridgeOptions,
+): Promise<CommandResult> {
+  const body = `${PANEL_COMMAND_MARKER}${JSON.stringify(payload)}`;
+  validateBridgeScriptSize(body);
+  const tempDir = getTempDir(options);
+  return executeOwnedCommand(tempDir, options, () => sendCommandUnchecked(body, options, false));
+}
+
 async function sendCommandUnchecked(
   script: string,
   options?: BridgeOptions,
+  withHelpers = true,
 ): Promise<CommandResult> {
   const tempDir = getTempDir(options);
   const timeoutMs = options?.timeoutMs || DEFAULT_TIMEOUT_MS;
-  ensurePrivateBridgeDirectory(tempDir);
+  assertBridgeDirectoryUsable(tempDir);
 
   if (options?.failFastOnUnreadyHeartbeat || options?.requireHeartbeat) {
     const failure = heartbeatFailure(getBridgeLiveness(options), options.hostLabel, options.requireHeartbeat === true);
     if (failure) return failure;
   }
 
-  const id = randomUUID();
+  const id = randomUUID() + (options?.hostEngine === "headless" ? ".headless" : "");
   const cmdFile = join(tempDir, `cmd_${id}.jsx`);
   const stagedCmdFile = `${cmdFile}.staged`;
   const resFile = join(tempDir, `res_${id}.json`);
   const busyFile = join(tempDir, `busy_${id}.json`);
+  let stagedOwned = false;
+  let published = false;
 
   try {
     // Write a complete command before its .jsx name makes it visible to CEP.
     // renameSync is atomic when both paths are in the bridge directory.
     measureStageSync("dispatch", () => {
-    writeFileSync(stagedCmdFile, `${ensureHelpers(tempDir, options?.helpers)}
-${script}`, "utf-8");
+    writeExclusiveBridgeFile(stagedCmdFile, withHelpers ? `${ensureHelpers(tempDir, options?.helpers)}
+${script}` : script);
+    stagedOwned = true;
     assertInvocationNotCancelled();
     renameSync(stagedCmdFile, cmdFile);
+    stagedOwned = false;
+    published = true;
     if (options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled())) markHostDispatch();
     });
 
     const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
     return await pollForResponse(resFile, busyFile, timeoutMs, options?.hostLabel, options?.mutating === false ? false : (options?.mutationOnTimeout === true || undoTrackingEnabled()), mutating);
   } finally {
-    safeUnlink(stagedCmdFile);
-    safeUnlink(cmdFile);
-    safeUnlink(resFile);
-    safeUnlink(busyFile);
+    if (stagedOwned) safeUnlink(stagedCmdFile);
+    if (published) {
+      safeUnlink(cmdFile);
+      safeUnlink(resFile);
+      safeUnlink(busyFile);
+    }
   }
 }
 
@@ -699,7 +924,7 @@ async function sendRawCommandUnchecked(
 ): Promise<CommandResult> {
   const tempDir = getTempDir(options);
   const timeoutMs = options?.timeoutMs || DEFAULT_TIMEOUT_MS;
-  ensurePrivateBridgeDirectory(tempDir);
+  assertBridgeDirectoryUsable(tempDir);
 
   if (options?.failFastOnUnreadyHeartbeat || options?.requireHeartbeat) {
     const failure = heartbeatFailure(getBridgeLiveness(options), options.hostLabel, options.requireHeartbeat === true);
@@ -711,27 +936,38 @@ async function sendRawCommandUnchecked(
   const stagedCmdFile = `${cmdFile}.staged`;
   const resFile = join(tempDir, `res_${id}.json`);
   const busyFile = join(tempDir, `busy_${id}.json`);
+  let stagedOwned = false;
+  let published = false;
 
   try {
     measureStageSync("dispatch", () => {
-    writeFileSync(stagedCmdFile, `${ensureHelpers(tempDir, options?.helpers)}
-${script}`, "utf-8");
+    writeExclusiveBridgeFile(stagedCmdFile, `${ensureHelpers(tempDir, options?.helpers)}
+${script}`);
+    stagedOwned = true;
     assertInvocationNotCancelled();
     renameSync(stagedCmdFile, cmdFile);
+    stagedOwned = false;
+    published = true;
     if (options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled())) markHostDispatch();
     });
     const mutating = options?.mutating ?? (options?.mutationOnTimeout === true || undoTrackingEnabled());
     return await pollForResponse(resFile, busyFile, timeoutMs, options?.hostLabel, options?.mutating === false ? false : (options?.mutationOnTimeout === true || undoTrackingEnabled()), mutating);
   } finally {
-    safeUnlink(stagedCmdFile);
-    safeUnlink(cmdFile);
-    safeUnlink(resFile);
-    safeUnlink(busyFile);
+    if (stagedOwned) safeUnlink(stagedCmdFile);
+    if (published) {
+      safeUnlink(cmdFile);
+      safeUnlink(resFile);
+      safeUnlink(busyFile);
+    }
   }
 }
 
 /** A busy file unchanged for this long past the deadline means the CEP panel is stuck. */
 const STUCK_BUSY_MS = 10_000;
+export const BRIDGE_BLOCKING_HINT =
+  "Call get_bridge_telemetry (read-only; it sends no command) and read its blocking.state to see whether a dialog is blocking Premiere before you retry.";
+/** How often a live (fresh busy marker) CEP command emits a progress heartbeat. */
+export const HOST_HEARTBEAT_INTERVAL_MS = 10_000;
 
 async function pollForResponse(
   resFile: string,
@@ -751,6 +987,24 @@ async function pollForResponse(
   let sawBusy = false;
   let busyAgeMs = 0;
   let lastResponseParseError: string | undefined;
+  // Captured here: the shared response watcher can call check() from another
+  // invocation's async context, which must never receive this command's heartbeat.
+  const invocation = currentInvocation();
+  let lastHeartbeatAt = start;
+  const heartbeat = (elapsed: number) => {
+    if (!invocation?.notify || invocation.progressToken === undefined) return;
+    const now = Date.now();
+    if (now - lastHeartbeatAt < HOST_HEARTBEAT_INTERVAL_MS) return;
+    lastHeartbeatAt = now;
+    // Only a busy marker the panel refreshed recently proves the host is still
+    // running this command; a queued, stuck, or vanished command gets no heartbeat.
+    try {
+      if (!existsSync(busyFile) || now - statSync(busyFile).mtimeMs >= STUCK_BUSY_MS) return;
+    } catch {
+      return;
+    }
+    void reportHostHeartbeat(elapsed, invocation);
+  };
 
   // fresh: refreshed within STUCK_BUSY_MS; stuck: present but unchanged for
   // longer (a crashed panel leaves its busy file behind); absent/unknown: gone,
@@ -780,6 +1034,11 @@ async function pollForResponse(
       stopWatching();
       resolve(result);
     };
+    // Point Premiere clients at the no-command blocking diagnosis. Companion
+    // hosts (After Effects) use their own bridge, which that tool does not read.
+    const finishTimedOut = (result: CommandResult) => finish(
+      hostLabel === "Premiere Pro" ? { ...result, error: `${result.error} ${BRIDGE_BLOCKING_HINT}` } : result,
+    );
 
     const scheduleFallback = () => {
       if (!settled) {
@@ -823,6 +1082,7 @@ async function pollForResponse(
       }
 
       const elapsed = Date.now() - start;
+      heartbeat(elapsed);
       if (elapsed >= timeoutMs) {
         // Keep waiting (up to the hard cap) only while the panel keeps
         // refreshing its busy file. One that has not changed for STUCK_BUSY_MS
@@ -833,7 +1093,7 @@ async function pollForResponse(
           return;
         }
         if (busy === "stuck") {
-          finish({
+          finishTimedOut({
             success: false,
             ...(mutationOnTimeout ? { data: { mutationOutcome: "unknown", timelineChanged: null } } : {}),
             error: mutationOnTimeout
@@ -853,7 +1113,18 @@ async function pollForResponse(
         const cmdFile = join(dirname(resFile), basename(resFile).replace(/^res_/, "cmd_").replace(/\.json$/, ".jsx"));
         const queuedState = cancelQueuedBehindLivePanel(cmdFile, busyFile, hardCapMs);
         const panelHostName = hostLabel === "Premiere Pro" ? "Premiere" : hostLabel;
-        finish({
+        if (queuedState === "unclaimed") {
+          finish({
+            success: false,
+            error:
+              `${panelHostName} did not pick up this command. The CEP panel heartbeat is running and no other command is in flight, so ${panelHostName} is not busy. ` +
+              `This command was not run. If the MCP client is a packaged Windows app (Microsoft Store / MSIX), AppData is virtualized: ` +
+              `set PREMIERE_TEMP_DIR and the panel Bridge directory to the same folder outside AppData, for example %USERPROFILE%\\${WINDOWS_PROFILE_BRIDGE_DIR_NAME}.`,
+            ...(mutating ? { data: { mutationOutcome: "not_applied", timelineChanged: false } } : {}),
+          });
+          return;
+        }
+        finishTimedOut({
           success: false,
           ...(mutationOnTimeout && sawBusy ? { data: { mutationOutcome: "unknown", timelineChanged: null } } : {}),
           error: sawBusy
@@ -896,7 +1167,7 @@ function cancelQueuedBehindLivePanel(
   cmdFile: string,
   ownBusyFile: string,
   hardCapMs: number,
-): "cancelled" | "claim_race" | "none" {
+): "cancelled" | "unclaimed" | "claim_race" | "none" {
   // The panel atomically renames a command to `.claimed` immediately before
   // execution. A mere existence check races that rename, so claim the opposite
   // rename ourselves: success proves the panel did not pick up this command.
@@ -904,21 +1175,29 @@ function cancelQueuedBehindLivePanel(
   try {
     const directory = dirname(ownBusyFile);
     const now = Date.now();
-    const anotherCommandIsWithinHardCap = readdirSync(directory).some((name) => {
-      if (!name.startsWith("busy_") || !name.endsWith(".json")) return false;
-      const otherBusyFile = join(directory, name);
-      if (otherBusyFile === ownBusyFile) return false;
+    const otherBusyFiles = readdirSync(directory)
+      .filter((name) => name.startsWith("busy_") && name.endsWith(".json"))
+      .map((name) => join(directory, name))
+      .filter((path) => path !== ownBusyFile);
+    const anotherCommandIsWithinHardCap = otherBusyFiles.some((otherBusyFile) => {
       try { return now - statSync(otherBusyFile).mtimeMs < hardCapMs; }
       catch { return false; }
     });
     const heartbeat = getBridgeLiveness({ tempDir: directory }, now);
     const panelHeartbeatIsRecent = heartbeat.state === "running" || heartbeat.state === "waiting";
     if (!anotherCommandIsWithinHardCap && !panelHeartbeatIsRecent) return "none";
+    // Cancel either way so a late panel poll cannot run a command the client
+    // already treated as timed out. A live heartbeat without another busy
+    // marker means the panel JS is idle — Premiere is not blocked — so the
+    // command never reached the poller (wrong real folder, including MSIX
+    // AppData virtualization). A busy marker older than the hard cap can still
+    // be a long export, so it does not prove the panel is idle.
+    const outcome = otherBusyFiles.length ? "cancelled" : "unclaimed";
     const cancelledFile = `${cmdFile}.cancelled`;
     try {
       renameSync(cmdFile, cancelledFile);
       safeUnlink(cancelledFile);
-      return "cancelled";
+      return outcome;
     } catch {
       // CEP claimed the command first. It may still run, so timeout is unknown.
       return "claim_race";
@@ -926,6 +1205,242 @@ function cancelQueuedBehindLivePanel(
   } catch {
     return "none";
   }
+}
+
+export type BridgeBlockingState =
+  | "idle"
+  | "busy"
+  | "likely_blocked_by_dialog"
+  | "stuck"
+  | "connector_not_running"
+  | "unknown";
+
+export interface BridgeBlockingDiagnosis {
+  state: BridgeBlockingState;
+  reason: string;
+  summary: string;
+  commandSent: false;
+  heartbeat: BridgeLiveness;
+  activeCommand: {
+    markerAgeMs: number;
+    elapsedMs: number | null;
+    expectedMs: number;
+    tool: string | null;
+  } | null;
+  counts: {
+    queuedCommands: number;
+    oldestQueuedAgeMs: number | null;
+    busyMarkers: number;
+    freshBusyMarkers: number;
+    stalledBusyMarkers: number;
+  };
+  runningToolCalls: { tool: string; ageMs: number }[];
+  thresholds: { heartbeatStaleMs: number; stuckBusyMs: number; expectedCommandMs: number };
+  windowProbe: { performed: false; reason: string };
+  nextSteps: string[];
+}
+
+export interface BridgeBlockingInput {
+  /** A command running longer than this while the panel is alive is treated as likely blocked. */
+  expectedCommandMs?: number;
+  /** In-process running tool calls (tool name and start time only). */
+  runningToolCalls?: readonly { tool: string; startedAt: string }[];
+  /** Test seams for the POSIX owner check. */
+  myUid?: number;
+  platform?: NodeJS.Platform;
+}
+
+const MAX_BUSY_MARKER_BYTES = 256;
+const MAX_REPORTED_TOOL_CALLS = 5;
+const WINDOW_PROBE_SKIPPED =
+  "No operating-system window probe is performed: on macOS it needs Accessibility permission, and window titles can contain project or media names. The diagnosis uses only bridge heartbeat and busy-marker timing.";
+
+/** Read the panel-reported elapsed time from a busy marker; never returns its id. */
+function readBusyElapsedMs(file: string): number | null {
+  try {
+    if (statSync(file).size > MAX_BUSY_MARKER_BYTES) return null;
+    const value = JSON.parse(readFileSync(file, "utf-8")) as { elapsedMs?: unknown } | null;
+    const elapsed = value?.elapsedMs;
+    return typeof elapsed === "number" && Number.isFinite(elapsed) && elapsed >= 0 ? Math.round(elapsed) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Diagnose whether the CEP bridge is blocked (for example by a modal dialog)
+ * without sending a command. A modal blocks Premiere's scripting engine, so a
+ * probe script could never run. This reads only file timing in the private
+ * bridge directory: the 1 s panel heartbeat, `busy_<id>.json` markers (written
+ * every 2 s by the panel while evalScript is in flight, starting 2 s in), and
+ * queued `cmd_<id>.jsx` files. It never creates, deletes, or renames files and
+ * never returns paths, file names, command ids, or command contents.
+ */
+export function diagnoseBridgeBlocking(
+  options?: BridgeOptions,
+  nowMs = Date.now(),
+  input: BridgeBlockingInput = {},
+): BridgeBlockingDiagnosis {
+  const directory = getTempDir(options);
+  const expectedMs = input.expectedCommandMs ?? options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const runningToolCalls = (input.runningToolCalls ?? [])
+    .map((call) => ({ tool: call.tool, ageMs: Math.max(0, nowMs - Date.parse(call.startedAt)) }))
+    .filter((call) => Number.isFinite(call.ageMs))
+    .slice(0, MAX_REPORTED_TOOL_CALLS);
+  const counts = { queuedCommands: 0, oldestQueuedAgeMs: null as number | null, busyMarkers: 0, freshBusyMarkers: 0, stalledBusyMarkers: 0 };
+  const result = (
+    state: BridgeBlockingState,
+    reason: string,
+    summary: string,
+    nextSteps: string[],
+    heartbeat: BridgeLiveness,
+    activeCommand: BridgeBlockingDiagnosis["activeCommand"] = null,
+  ): BridgeBlockingDiagnosis => ({
+    state,
+    reason,
+    summary,
+    commandSent: false,
+    heartbeat,
+    activeCommand,
+    counts,
+    runningToolCalls,
+    thresholds: { heartbeatStaleMs: BRIDGE_HEARTBEAT_STALE_MS, stuckBusyMs: STUCK_BUSY_MS, expectedCommandMs: expectedMs },
+    windowProbe: { performed: false, reason: WINDOW_PROBE_SKIPPED },
+    nextSteps,
+  });
+  const recheck = "Then call get_bridge_telemetry again; it sends no command.";
+  const openPanel = "In Premiere Pro, open Window > Extensions > MCP Bridge and make sure it reports running.";
+  const sameUser = "Check that the MCP server and Premiere Pro run as the same user.";
+  const noHeartbeat: BridgeLiveness = { state: "unknown", ageMs: null };
+
+  let directoryStats: Stats;
+  try {
+    if (!existsSync(directory)) {
+      return result("connector_not_running", "bridge_directory_missing",
+        "The bridge directory does not exist yet, so the CEP connector has not started for this server.",
+        [openPanel, recheck], noHeartbeat);
+    }
+    directoryStats = lstatSync(directory);
+  } catch {
+    return result("unknown", "bridge_directory_unreadable", "The bridge directory could not be inspected.", [sameUser, recheck], noHeartbeat);
+  }
+  const platform = input.platform ?? process.platform;
+  const myUid = input.myUid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
+  if (directoryStats.isSymbolicLink() || !directoryStats.isDirectory() || (platform !== "win32" && myUid !== undefined && directoryStats.uid !== myUid)) {
+    return result("unknown", "bridge_directory_untrusted",
+      "The bridge path is not a private directory owned by this user, so its markers were not read.",
+      ["Remove the bridge directory or set PREMIERE_TEMP_DIR to a path only you control, then restart the connector.", recheck],
+      noHeartbeat);
+  }
+
+  const heartbeat = getBridgeLiveness(options, nowMs);
+  let freshest: { markerAgeMs: number; elapsedMs: number | null } | null = null;
+  let stalest: { markerAgeMs: number; elapsedMs: number | null } | null = null;
+  try {
+    for (const name of readdirSync(directory)) {
+      const queued = /^cmd_.+\.jsx$/.test(name);
+      if (!queued && !/^busy_.+\.json$/.test(name)) continue;
+      const file = join(directory, name);
+      let ageMs: number;
+      try {
+        const entry = lstatSync(file);
+        if (!entry.isFile()) continue;
+        ageMs = Math.max(0, nowMs - entry.mtimeMs);
+      } catch {
+        continue; // claimed or finished between listing and stat
+      }
+      if (queued) {
+        counts.queuedCommands++;
+        counts.oldestQueuedAgeMs = Math.max(counts.oldestQueuedAgeMs ?? 0, ageMs);
+        continue;
+      }
+      counts.busyMarkers++;
+      const marker = { markerAgeMs: ageMs, elapsedMs: readBusyElapsedMs(file) };
+      if (ageMs < STUCK_BUSY_MS) {
+        counts.freshBusyMarkers++;
+        if (!freshest || (marker.elapsedMs ?? -1) > (freshest.elapsedMs ?? -1)) freshest = marker;
+      } else {
+        counts.stalledBusyMarkers++;
+        if (!stalest || ageMs > stalest.markerAgeMs) stalest = marker;
+      }
+    }
+  } catch {
+    return result("unknown", "bridge_directory_unreadable", "The bridge directory could not be listed.", [sameUser, recheck], heartbeat);
+  }
+
+  // The panel runs one command at a time and host work is serialized, so a
+  // single running tool call is the one the marker belongs to.
+  const tool = runningToolCalls.length === 1 ? runningToolCalls[0].tool : null;
+  const dismiss = "Bring Premiere Pro to the front and dismiss any open dialog (for example Missing Media, Save, or an alert).";
+  const noReplay = "Do not resend edits: call get_last_operations and read the timeline back first.";
+
+  if (freshest) {
+    const activeCommand = { ...freshest, expectedMs, tool };
+    if (freshest.elapsedMs !== null && freshest.elapsedMs >= expectedMs) {
+      return result("likely_blocked_by_dialog", "command_exceeded_expected_time",
+        `Premiere Pro accepted a command ${Math.round(freshest.elapsedMs / 1000)} s ago and the panel is alive, but the scripting engine has not returned. A modal dialog is the usual cause; a long export or analysis looks the same.`,
+        [dismiss, "If no dialog is visible, wait for any long export or analysis to finish.", noReplay, recheck],
+        heartbeat, activeCommand);
+    }
+    return result("busy", "command_executing",
+      "Premiere Pro is executing a command and the panel is refreshing its busy marker.",
+      ["Wait for the running command to return before sending another edit.", recheck], heartbeat, activeCommand);
+  }
+
+  // Nothing removes a busy marker whose panel was reloaded or crashed. With no
+  // call of this server still running, such a marker is history, not a block:
+  // ignore it once the heartbeat is live again, or once it is older than any
+  // command this server would still wait for, so the other states stay reachable.
+  const heartbeatLive = heartbeat.state === "running" || heartbeat.state === "waiting";
+  const orphaned = stalest !== null && runningToolCalls.length === 0
+    && (heartbeatLive || stalest.markerAgeMs > expectedMs + STUCK_BUSY_MS);
+  if (stalest && !orphaned) {
+    const activeCommand = { ...stalest, expectedMs, tool };
+    if (heartbeat.state === "running" || heartbeat.state === "waiting") {
+      return result("stuck", "busy_marker_orphaned",
+        "A busy marker stopped refreshing while the panel heartbeat is live: the panel that ran that command was reloaded or crashed, and its result will not arrive.",
+        [noReplay, "Reload the panel (Window > Extensions > MCP Bridge) if commands keep timing out.", recheck],
+        heartbeat, activeCommand);
+    }
+    return result("stuck", "panel_frozen_with_command_in_flight",
+      "The panel heartbeat and the busy marker both stopped refreshing while a command was in flight. A modal dialog, a long export that blocks the panel, or a crashed panel causes this.",
+      [dismiss, "If Premiere Pro is not open or shows no dialog, reload the panel (Window > Extensions > MCP Bridge).", noReplay, recheck],
+      heartbeat, activeCommand);
+  }
+
+  if (heartbeat.state === "stale") {
+    return result("connector_not_running", "heartbeat_stale",
+      "The CEP panel heartbeat stopped refreshing: the panel is closed, Premiere Pro quit, or a dialog is freezing the panel.",
+      [dismiss, `If no dialog is visible: ${openPanel}`, recheck], heartbeat);
+  }
+  if (heartbeat.state === "waiting") {
+    return result("connector_not_running", "connector_stopped",
+      "The CEP panel is open but its connector is stopped.",
+      ["In the MCP Bridge panel, click Start Bridge.", recheck], heartbeat);
+  }
+  if (heartbeat.state === "unknown") {
+    return existsSync(join(directory, BRIDGE_HEARTBEAT_FILE))
+      ? result("unknown", "heartbeat_unreadable",
+        "The heartbeat file is present but unreadable or from an unsupported connector version.",
+        ["Install the CEP panel that matches this server (npm run install-cep), then restart it.", recheck], heartbeat)
+      : result("connector_not_running", "no_heartbeat",
+        "No connector heartbeat exists: the panel has not started, or it predates heartbeat support.",
+        [openPanel, recheck], heartbeat);
+  }
+
+  if (counts.queuedCommands > 0 && (counts.oldestQueuedAgeMs ?? 0) >= STUCK_BUSY_MS) {
+    return result("unknown", "queue_not_draining",
+      "The panel heartbeat is live, but queued commands are not being picked up.",
+      ["Reload the panel (Window > Extensions > MCP Bridge).", recheck], heartbeat);
+  }
+  if (counts.queuedCommands > 0) {
+    return result("busy", "command_starting",
+      "A command is queued and the panel is live; it should start within a second.",
+      [recheck], heartbeat);
+  }
+  return result("idle", "panel_idle",
+    "The panel heartbeat is live and no command is in flight.",
+    ["The bridge is ready. If an earlier call timed out, check get_last_operations before retrying it."], heartbeat);
 }
 
 function safeUnlink(path: string): void {

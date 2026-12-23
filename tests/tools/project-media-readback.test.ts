@@ -19,9 +19,11 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 }));
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getMediaTools } from "../../src/tools/media.js";
 import { getMetadataTools } from "../../src/tools/metadata.js";
 import { getProjectTools } from "../../src/tools/project.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const bridge = { tempDir: "/tmp/project-media", timeoutMs: 5000 } as BridgeOptions;
@@ -72,6 +74,7 @@ function host(options: { existingFiles?: string[]; ignore?: string[]; resetParOn
   const app = {
     project: {
       rootItem: root,
+      sequences: { numSequences: 0 },
       importFiles: (paths: string[], _suppress: boolean, target: Item) => {
         for (const p of paths) {
           if (ignored(`import:${p}`)) continue;
@@ -173,6 +176,7 @@ describe("import_media confirms new project items", () => {
     const { bin } = host({ existingFiles: [filePath("/m/x.wav"), filePath("/m/y.wav")] });
     const result = await run(media.import_media, { file_paths: [filePath("/m/x.wav"), filePath("/m/y.wav")], target_bin: "Footage" });
     expect(result).toMatchObject({ success: true, data: { imported: 2, verified: true } });
+    expect(mutationReceipt(result.success, result.data, { dispatched: true }, "import_media").outcome).toBe("verified");
     expect(result.data?.items.map((item: { mediaPath: string }) => item.mediaPath)).toEqual([filePath("/m/x.wav"), filePath("/m/y.wav")]);
     expect(bin.kids).toHaveLength(2);
   });
@@ -189,5 +193,29 @@ describe("import_media confirms new project items", () => {
       success: false,
       data: { notImported: [filePath("/m/y.wav")], imported: [{ mediaPath: filePath("/m/x.wav") }] },
     });
+  });
+
+  it("refuses a missing target bin before importing and does not lock later edits", async () => {
+    const { root } = host({ existingFiles: [filePath("/m/x.wav")] });
+    const result = await runWithUndoTracking(true, () => run(media.import_media, { file_paths: [filePath("/m/x.wav")], target_bin: "Nope" }));
+    expect(result).toMatchObject({
+      success: false,
+      error: "Bin not found: Nope",
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "import_media").outcome).toBe("not_applied");
+    expect(root.kids).toHaveLength(2);
+  });
+
+  it("refuses a sequence item used as target_bin before importing and does not lock later edits", async () => {
+    const { root } = host({ existingFiles: [filePath("/m/x.wav")] });
+    const result = await runWithUndoTracking(true, () => run(media.import_media, { file_paths: [filePath("/m/x.wav")], target_bin: "i1" }));
+    expect(result).toMatchObject({
+      success: false,
+      error: "i1 is not a bin; nothing was imported.",
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "import_media").outcome).toBe("not_applied");
+    expect(root.kids).toHaveLength(2);
   });
 });

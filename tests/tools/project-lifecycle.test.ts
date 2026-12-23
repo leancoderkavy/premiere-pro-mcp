@@ -4,6 +4,7 @@ import { getHelpersSource } from "../../src/bridge/script-builder.js";
 import type { BridgeOptions } from "../../src/bridge/file-bridge.js";
 
 vi.mock("../../src/bridge/file-bridge.js", () => ({
+  withBridgeWorkflow: (_options: unknown, work: () => unknown) => work(),
   sendCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
   sendRawCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
   getTempDir: vi.fn().mockReturnValue("/tmp/test"),
@@ -11,7 +12,9 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 }));
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getProjectTools } from "../../src/tools/project.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const tools = getProjectTools({ tempDir: "/tmp/project-lifecycle", timeoutMs: 5000 } as BridgeOptions);
@@ -205,7 +208,7 @@ describe("project lifecycle tools", () => {
   it("fails when saveAs leaves a pre-existing project file unchanged", async () => {
     host({ saveAsNoop: true });
     await tools.open_project.handler({ path: "/p/Main.prproj" });
-    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj" })).resolves.toMatchObject({
+    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj", overwrite: true })).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("existing output was unchanged"),
     });
@@ -214,7 +217,7 @@ describe("project lifecycle tools", () => {
   it("treats a rewritten pre-existing path as a verified Save As", async () => {
     const { app } = host();
     await tools.open_project.handler({ path: "/p/Main.prproj" });
-    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj" })).resolves.toMatchObject({
+    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj", overwrite: true })).resolves.toMatchObject({
       success: true,
       data: { saved: true, verified: true, activeProjectPath: "/p/Backup.prproj" },
     });
@@ -224,7 +227,7 @@ describe("project lifecycle tools", () => {
   it.each(["before", "after", "both"] as const)("refuses unchanged size when the %s timestamp is unreadable", async (modifiedUnavailable) => {
     host({ saveAsNoop: true, modifiedUnavailable });
     await tools.open_project.handler({ path: "/p/Main.prproj" });
-    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj" })).resolves.toMatchObject({
+    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj", overwrite: true })).resolves.toMatchObject({
       success: false, error: expect.stringContaining("timestamp is unreadable"),
     });
   });
@@ -232,7 +235,7 @@ describe("project lifecycle tools", () => {
   it("verifies same-size rewrites using millisecond timestamp precision", async () => {
     host({ sameSizeRewrite: true });
     await tools.open_project.handler({ path: "/p/Main.prproj" });
-    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj" })).resolves.toMatchObject({
+    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj", overwrite: true })).resolves.toMatchObject({
       success: true, data: { saved: true, verified: true },
     });
   });
@@ -240,7 +243,7 @@ describe("project lifecycle tools", () => {
   it.each(["missingOutput", "emptyOutput"] as const)("refuses %s after Save As", async (option) => {
     host({ [option]: true });
     await tools.open_project.handler({ path: "/p/Main.prproj" });
-    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj" })).resolves.toMatchObject({
+    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj", overwrite: true })).resolves.toMatchObject({
       success: false, error: expect.stringContaining("non-empty project file"),
     });
   });
@@ -248,9 +251,22 @@ describe("project lifecycle tools", () => {
   it("refuses a missing parent before Save As", async () => {
     const h = host({ missingParent: true });
     await tools.open_project.handler({ path: "/p/Main.prproj" });
-    await expect(tools.save_project_as.handler({ path: "/p/Backup.prproj" })).resolves.toMatchObject({
-      success: false, error: expect.stringContaining("directory does not exist"),
+    const result = await runWithUndoTracking(true, () => tools.save_project_as.handler({ path: "/p/Backup.prproj", overwrite: true })) as Result;
+    expect(result).toMatchObject({
+      success: false, error: expect.stringContaining("directory does not exist"), data: { mutationOutcome: "not_applied", timelineChanged: false },
     });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "save_project_as").outcome).toBe("not_applied");
+    expect(h.saveCalls()).toBe(0);
+  });
+
+  it("refuses Save As to the current project's own path before writing", async () => {
+    const h = host();
+    await tools.open_project.handler({ path: "/p/Main.prproj" });
+    const result = await runWithUndoTracking(true, () => tools.save_project_as.handler({ path: "/p/Main.prproj" })) as Result;
+    expect(result).toMatchObject({
+      success: false, error: expect.stringContaining("current project's own path"), data: { mutationOutcome: "not_applied", timelineChanged: false },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "save_project_as").outcome).toBe("not_applied");
     expect(h.saveCalls()).toBe(0);
   });
 

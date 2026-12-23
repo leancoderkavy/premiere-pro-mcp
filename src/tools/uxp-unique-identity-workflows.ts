@@ -42,10 +42,6 @@ export function getUxpUniqueIdentityWorkflowTools(bridge: UxpWebSocketBridge) {
             description: "Optional expected opaque serializable identity. Rejects inspection if the first native target read does not match.",
           },
         },
-        oneOf: [
-          { required: ["project_item_id"] },
-          { required: ["sequence_guid"] },
-        ],
       },
       operationalCapability: {
         backend: "UXP" as const,
@@ -58,12 +54,18 @@ export function getUxpUniqueIdentityWorkflowTools(bridge: UxpWebSocketBridge) {
           "Contract tests do not prove a licensed host, identity lifetime across sessions, or that an identity authorizes a later edit.",
         ],
       },
-      handler: async (args: UniqueIdentityArgs = {}) => invoke(bridge, "object.uniqueIdentity.inspect", {
-        ...(args.project_item_id === undefined ? {} : { projectItemId: args.project_item_id }),
-        ...(args.sequence_guid === undefined ? {} : { sequenceGuid: args.sequence_guid }),
-        ...(args.expected_project_guid === undefined ? {} : { expectedProjectGuid: args.expected_project_guid }),
-        ...(args.expected_unique_id === undefined ? {} : { expectedUniqueId: args.expected_unique_id }),
-      }),
+      handler: async (args: UniqueIdentityArgs = {}) => {
+        // Anthropic rejects a top-level oneOf (#1030), so enforce the rule here.
+        if ((args.project_item_id === undefined) === (args.sequence_guid === undefined)) {
+          return { success: false as const, error: "Provide exactly one of project_item_id or sequence_guid." };
+        }
+        return invoke(bridge, "object.uniqueIdentity.inspect", {
+          ...(args.project_item_id === undefined ? {} : { projectItemId: args.project_item_id }),
+          ...(args.sequence_guid === undefined ? {} : { sequenceGuid: args.sequence_guid }),
+          ...(args.expected_project_guid === undefined ? {} : { expectedProjectGuid: args.expected_project_guid }),
+          ...(args.expected_unique_id === undefined ? {} : { expectedUniqueId: args.expected_unique_id }),
+        });
+      },
     },
   };
 }

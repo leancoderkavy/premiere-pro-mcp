@@ -30,8 +30,8 @@ function assertSchema(schema: Schema, path: string) {
 const tools = getCaptionAuthoringTools();
 
 describe("caption authoring tool schemas", () => {
-  it("exposes exactly the three expected tools", () => {
-    expect(Object.keys(tools).sort()).toEqual(["build_caption_artifact", "check_caption_safe_zone", "get_caption_style_guidance"]);
+  it("exposes exactly the four expected tools", () => {
+    expect(Object.keys(tools).sort()).toEqual(["build_caption_artifact", "check_caption_safe_zone", "get_caption_style_guidance", "retime_caption_file"]);
   });
 
   it.each(Object.entries(tools))("%s has a bounded, fully described schema", (name, tool) => {
@@ -58,7 +58,7 @@ describe("caption authoring tool schemas", () => {
     expect(build.style_preset.enum).toEqual(["clean", "bold_pop", "karaoke", "podcast", "lecture"]);
     const check = tools.check_caption_safe_zone.parameters.properties;
     expect(check.elements.maxItems).toBe(64);
-    expect(check.platform.enum).toEqual(["tiktok", "instagram_reels", "youtube_shorts", "instagram_feed", "youtube", "linkedin", "x"]);
+    expect(check.platform.enum).toEqual(["reels_9_16", "tiktok", "instagram_reels", "youtube_shorts", "instagram_feed", "youtube", "linkedin", "x"]);
   });
 });
 
@@ -112,6 +112,36 @@ describe("get_caption_style_guidance tool", () => {
     expect(data.warnings).toEqual([]);
   });
 
+  it("returns a standard's limits and plain rules, and always the standards table", async () => {
+    const data = await guidance({ standard: "bbc" });
+    expect(data.standard).toMatchObject({ id: "bbc", max_wpm: 180, max_cpl: 37, max_lines: 2 });
+    const rules = data.standard.rules.join("\n");
+    expect(rules).toMatch(/180 words a minute/);
+    expect(rules).toMatch(/not after an article, preposition/);
+    expect(rules).toMatch(/white, yellow, cyan, green/);
+    expect(rules).toContain("\u266a");
+    expect(data.standards_table.map((s: { id: string }) => s.id)).toEqual(["netflix_adult", "netflix_kids", "bbc", "dcmp", "social_9x16"]);
+    const adult = await guidance({ standard: "netflix_adult" });
+    expect(adult.standard.rules[0]).toMatch(/20 characters a second/);
+    expect(adult.standard.rules.join(" ")).toMatch(/lower line the longer/);
+    const social = await guidance({ standard: "social_9x16" });
+    expect(social.standard.rules.join(" ")).toMatch(/9:16 safe box/);
+    const plain = await guidance({});
+    expect(plain).not.toHaveProperty("standard");
+    expect(plain.standards_table).toHaveLength(5);
+    expect(await failure({ standard: "vhs" })).toMatch(/standard must be one of/);
+    expect(await failure({ standard: 5 })).toMatch(/standard must be one of/);
+  });
+
+  it("routes to the planner, QA, graphics and transcription tools", async () => {
+    const data = await guidance({});
+    expect(data.routes).toEqual(expect.arrayContaining(["plan_captions", "check_captions", "add_caption_graphics", "transcribe_audio", "create_caption_track"]));
+    expect(data.workflow.join("\n")).toMatch(/import_plan/);
+    expect(data.workflow.join("\n")).toMatch(/add_caption_graphics/);
+    expect(tools.get_caption_style_guidance.parameters.properties.standard.enum).toEqual(["netflix_adult", "netflix_kids", "bbc", "dcmp", "social_9x16"]);
+    expect(tools.get_caption_style_guidance.description.length).toBeLessThan(400);
+  });
+
   it("rejects invalid presets", async () => {
     expect(await failure({ preset: "invalid" })).toContain("preset must be one of:");
   });
@@ -132,14 +162,84 @@ describe("get_caption_style_guidance tool", () => {
     expect(steps).toContain('Track Style dropdown in the Properties panel, choose "+ Create style", and name it "Orange Heavy Captions"');
     expect(steps).toContain('caption track in another sequence and pick "Orange Heavy Captions" from the Track Style dropdown');
     expect(steps).toContain("project item in the Project panel");
-    expect(steps).toContain("export_sequence_review_frames");
+    expect(steps).toContain("burn-in export");
+    expect(steps).not.toContain("export_frame");
     expect(data.premiere_ui_steps.every((step: string, index: number) => step.startsWith(`${index + 1}. `))).toBe(true);
     expect(data.track_style).toMatchObject({ name: "Orange Heavy Captions" });
     expect(data.track_style.scope).toContain("every caption on the caption track");
     expect(data.limitations.join(" ")).toMatch(/no documented ExtendScript, QE DOM, or UXP API/);
     expect(data.limitations.join(" ")).toContain("Premiere Pro 2024");
-    expect(data.routes).toEqual(expect.arrayContaining(["export_frame", "export_sequence_review_frames", "create_caption_track"]));
+    expect(data.routes).toEqual(expect.arrayContaining(["export_sequence", "create_caption_track"]));
+    expect(data.routes).not.toContain("export_frame");
+    expect(data.routes).not.toContain("export_sequence_review_frames");
+    expect(new Set(data.routes).size).toBe(data.routes.length);
     expect(data.warnings).toEqual([]);
+  });
+
+  it("returns manual Upgrade Caption to Graphic steps and refuses to claim it can run them", async () => {
+    const data = await guidance({});
+    expect(data.graphic_upgrade.menu_path).toBe("Graphics and Titles > Upgrade Caption to Graphic");
+    expect(data.graphic_upgrade.available_through_mcp).toBe(false);
+    expect(data.graphic_upgrade.steps.join(" ")).toContain("top video track");
+    expect(data.graphic_upgrade.steps.join(" ")).toMatch(/Timeline or Properties panel must have focus/);
+    expect(data.graphic_upgrade.limitations.join(" ")).toContain("cannot run Upgrade Caption to Graphic");
+    expect(data.workflow.join("\n")).toContain("the MCP cannot run it");
+    expect(data.mutation_refused).toContain("Upgrade Caption to Graphic are also manual");
+    expect(data).not.toHaveProperty("keyword_highlight_steps");
+  });
+
+  it("does not treat still-frame exports as caption render evidence", async () => {
+    const data = await guidance({ preset: "bold_pop" });
+    expect(data.render_verification.frame_exports_render_caption_tracks).toBe(false);
+    expect(data.render_verification.still_frames).toMatch(/omitted caption tracks/);
+    expect(data.render_verification.burn_in_export).toContain("export_sequence with range in_to_out");
+    expect(data.render_verification.burn_in_export).toContain("Burn Captions Into Video");
+    // The burn-in recipe overwrites sequence In/Out, so it saves them first and restores them with a stale-state check.
+    expect(data.render_verification.burn_in_export).toMatch(/^For rendered evidence, first save the sequence's current In\/Out with get_sequence_in_out_points/);
+    expect(data.render_verification.restore_marks).toContain("if they still match the temporary range, put back both saved marks with set_sequence_in_out_points when both were set, or use clear_sequence_in_out when neither was set");
+    expect(data.render_verification.restore_marks).toContain("If they changed in the meantime, leave them");
+    expect(data.render_verification.burn_in_export).toContain("If exactly one mark is set (In-only or Out-only), stop this automated recipe before changing marks");
+    expect(data.render_verification.restore_marks).toContain("Never pass a saved null counterpart to set_sequence_in_out_points");
+    expect(data.routes).toEqual(expect.arrayContaining(["get_sequence_in_out_points", "set_sequence_in_out_points", "clear_sequence_in_out"]));
+    expect(data.limitations.join(" ")).toContain("not caption render evidence");
+    expect(data.premiere_ui_steps.join(" ")).not.toContain("export_frame");
+  });
+
+  it("turns keyword_highlight into per-word manual steps without applying anything", async () => {
+    const data = await guidance({ preset: "bold_pop", keyword_highlight: { words: ["Launch", "launch", " free "], color: "#ffd400" } });
+    expect(data.keyword_highlight).toEqual({ words: ["Launch", "free"], color: "#FFD400" });
+    const steps = data.keyword_highlight_steps.join("\n");
+    expect(steps).toContain('"Launch", "free"');
+    expect(steps).toContain("set Appearance > Fill to #FFD400 for the selection only");
+    expect(steps).toContain("overwrites per-word colour");
+    expect(data.keyword_highlight_steps.every((step: string, index: number) => step.startsWith(`${index + 1}. `))).toBe(true);
+    expect(data.workflow).toContain("Step 6: Colour the keywords by hand in the Program Monitor (keyword_highlight_steps)");
+    expect(data.applied).toBe(false);
+  });
+
+  it.each([
+    [{ words: [], color: "#FFFFFF" }, "keyword_highlight.words must be an array of 1 to 24 words"],
+    [{ words: Array.from({ length: 25 }, (_, i) => `w${i}`), color: "#FFFFFF" }, "keyword_highlight.words must be an array of 1 to 24 words"],
+    [{ words: ["ok", ""], color: "#FFFFFF" }, "keyword_highlight.words[1] must be a non-empty string"],
+    [{ words: ["x".repeat(65)], color: "#FFFFFF" }, "keyword_highlight.words[0] must be a non-empty string of at most 64"],
+    [{ words: ["tab\there"], color: "#FFFFFF" }, "must not contain control characters"],
+    [{ words: [7], color: "#FFFFFF" }, "keyword_highlight.words[0] must be a non-empty string"],
+    [{ words: ["ok"], color: "yellow" }, "keyword_highlight.color must be a hex colour"],
+    [{ words: ["ok"] }, "keyword_highlight.color must be a hex colour"],
+    [{ words: ["ok"], color: "#FFFFFF", bold: true }, "keyword_highlight has an unknown field: bold"],
+    ["ok", "keyword_highlight must be an object"],
+  ])("rejects invalid keyword_highlight %#", async (keyword_highlight, message) => {
+    expect(await failure({ keyword_highlight })).toContain(message);
+  });
+
+  it("bounds the keyword_highlight schema", () => {
+    const highlight = tools.get_caption_style_guidance.parameters.properties.keyword_highlight;
+    expect(highlight.additionalProperties).toBe(false);
+    expect(highlight.required).toEqual(["words", "color"]);
+    expect(highlight.properties.words).toMatchObject({ minItems: 1, maxItems: 24 });
+    expect(highlight.properties.color.pattern).toBe("^#[0-9A-Fa-f]{6}$");
+    expect(tools.get_caption_style_guidance.description).toMatch(/keyword_highlight/);
+    expect(tools.get_caption_style_guidance.description).toMatch(/Upgrade Caption to Graphic/);
   });
 
   it("combines a preset with a custom style and fills unset fields from the preset", async () => {
@@ -376,5 +476,49 @@ describe("check_caption_safe_zone handler", () => {
       expect(build.success).toBe(false);
       expect(build.error).toBe("arguments must be an object");
     }
+  });
+});
+
+describe("check_caption_safe_zone reels_9_16", () => {
+  const frame = { width: 1080, height: 1920 };
+  const run = async (elements: unknown[], platform = "reels_9_16") => {
+    const result = await tools.check_caption_safe_zone.handler({ platform, frame, elements });
+    if (!result.success) throw new Error(result.error);
+    return result.data;
+  };
+  const element = (x: number, y: number, width: number, height: number) => ({ id: "cap", x, y, width, height, kind: "caption" });
+
+  it("is built from the shared 9:16 safe box (x 120-888, y 288-1248 at 1080x1920)", async () => {
+    const data = await run([element(120 / 1080, 288 / 1920, 768 / 1080, 960 / 1920)]);
+    expect(data.all_safe).toBe(true);
+    expect(data.zones.map((z: { id: string }) => z.id)).toEqual(["top_ui", "bottom_ui", "left_margin", "right_ui"]);
+    expect(data.recommended_caption_anchor.x).toBe(0.5);
+    expect(data.recommended_caption_anchor.y).toBeLessThan(1248 / 1920);
+    expect(data.assumptions.join(" ")).toMatch(/reels_9_16: .*TikTok, Instagram Reels and YouTube Shorts at once/);
+  });
+
+  it("flags every edge outside the box and suggests a clear position", async () => {
+    for (const [label, el] of [
+      ["top", element(0.2, 0.1, 0.5, 0.03)],
+      ["bottom", element(0.2, 0.7, 0.5, 0.03)],
+      ["left", element(0.05, 0.3, 0.3, 0.03)],
+      ["right", element(0.6, 0.3, 0.38, 0.03)],
+    ] as const) {
+      const data = await run([el]);
+      expect(data.all_safe, label).toBe(false);
+      const suggested = data.elements[0].suggested_position;
+      expect(suggested, label).not.toBeNull();
+      expect(suggested.y + el.height, label).toBeLessThanOrEqual(1248 / 1920 + 1e-3);
+      expect(suggested.y, label).toBeGreaterThanOrEqual(288 / 1920 - 1e-3);
+    }
+  });
+
+  it("marks the per-app 9:16 profiles as approximate", async () => {
+    for (const platform of ["tiktok", "instagram_reels", "youtube_shorts"]) {
+      const data = await run([element(0.2, 0.3, 0.2, 0.05)], platform);
+      expect(data.assumptions.join(" "), platform).toMatch(/Approximate: from public ad specs/);
+    }
+    const feed = await tools.check_caption_safe_zone.handler({ platform: "x", frame: { width: 1080, height: 1080 }, elements: [element(0.2, 0.3, 0.2, 0.05)] });
+    expect(feed.success && feed.data.assumptions.join(" ")).not.toMatch(/Approximate: from public ad specs/);
   });
 });

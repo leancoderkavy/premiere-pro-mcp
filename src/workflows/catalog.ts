@@ -58,8 +58,8 @@ export const WORKFLOW_CATALOG = [
   {
     id: "caption-and-style",
     title: "Caption and style a sequence",
-    summary: "Inspect the active sequence, create captions, apply styling, verify timing, and save.",
-    recommendedTools: ["get_active_sequence", "create_caption_track", "get_sequence_structure", "save_project"],
+    summary: "Inspect the active sequence, plan captions to a published standard, create a caption track or burned-in caption graphics, check them, verify timing, and save.",
+    recommendedTools: ["get_active_sequence", "plan_captions", "create_caption_track", "add_caption_graphics", "check_captions", "get_sequence_structure", "save_project"],
   },
   {
     id: "delivery",
@@ -90,7 +90,7 @@ export const WORKFLOW_CATALOG = [
     title: "Review and update clip metadata",
     summary: "Inspect visible Project-panel columns first, then named project/XMP fields. Request full XML only when needed. Writes use field_name/value or complete XML, or a locked UXP field/packet transaction with readback; schema creation does not set per-item values.",
     recommendedTools: ["get_metadata", "get_xmp_metadata", "inspect_project_panel_metadata_uxp", "manage_metadata_uxp", "set_metadata", "set_xmp_metadata"],
-    promptNotes: "Prefer inspect_project_panel_metadata_uxp action item_columns or manage_metadata_uxp inspect_fields / get_metadata parse_fields. CEP metadata reads default to bounded parsed fields with personal data omitted. Raw packets require explicit packet flags (include_raw for get_xmp_metadata) and include_sensitive true; source paths require include_media_path true. Request raw packets only with user authorization for their personal-data disclosure. Premiere-private project metadata is not file XMP. Do not treat premiere://project/metadata as a packet dump. Writes use field_name/value or complete XML, or a UXP update_field/update with readback; never fall back from a failed UXP write to CEP.",
+    promptNotes: "Prefer inspect_project_panel_metadata_uxp action item_columns or manage_metadata_uxp inspect_fields / get_metadata parse_fields. CEP metadata reads default to bounded parsed fields with personal data omitted. Raw packets require explicit packet flags (include_raw for get_xmp_metadata) and include_sensitive true; source paths require include_media_path true. Request raw packets only with user authorization for their personal-data disclosure. Premiere-private project metadata is not file XMP. Do not treat premiere://project/metadata as a packet dump. Writes use field_name/value or complete XML, or a UXP update_field/update with readback. set_xmp_metadata accepts a nonempty patch of at most 256 leaf fields, verifies every requested leaf, fails on mismatches, and reports unreadable post-write state as committed_unverified; inspect before retrying; never fall back from a failed UXP write to CEP.",
   },
   {
     id: "project-organization",

@@ -49,7 +49,7 @@ export function getAdvancedTools(
   return {
     ripple_delete: {
       description:
-        "Remove a clip and close the gap it leaves, shifting later clips earlier on the clip's own track and on every sync-locked track so audio stays in sync. With the default scope the clip's linked audio/video partners are removed with it and their tracks close up too, even when not sync-locked; with scope 'own_track' the partners stay in place (reported as linkedPartnersKept). Premiere's QE rippleDelete() and the DOM's rippleEdit flag are both non-functional on 26.x, so this is done explicitly and verified. Refuses without changing anything if a clip on a participating track straddles the ripple point or sits inside the range being closed.",
+        "Refuses attached transitions or unreadable transition collections before structural edits; inspect transitionsAffected and use remove_transition first. Remove a clip and close the gap it leaves, shifting later clips earlier on the clip's own track and on every sync-locked track so audio stays in sync. With the default scope the clip's linked audio/video partners are removed with it and their tracks close up too, even when not sync-locked; with scope 'own_track' the partners stay in place (reported as linkedPartnersKept). Premiere's QE rippleDelete() and the DOM's rippleEdit flag are both non-functional on 26.x, so this is done explicitly and verified. Refuses without changing anything if a clip on a participating track straddles the ripple point or sits inside the range being closed.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -108,7 +108,7 @@ export function getAdvancedTools(
 
     roll_edit: {
       description:
-        "Perform a verified roll edit at the outgoing cut of a clip using the public timeline DOM, moving both visible edges and their source in/out points and verifying all four. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation.",
+        "Perform a verified roll edit at the outgoing cut of a clip using the public timeline DOM, moving both visible edges and their source in/out points and verifying all four. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation. Existing host Out padding below one sequence frame may be preserved or reduced, but never used to create additional padding.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -160,16 +160,16 @@ export function getAdvancedTools(
             // and inconsistent with what the timeline shows.
             var beforeOut = String(result.clip.outPoint.ticks);
             var beforeIncomingIn = String(outgoing.inPoint.ticks);
-            var expectedOut = String(Math.round(parseFloat(beforeOut) + offsetTicks));
-            var expectedIncomingIn = String(Math.round(parseFloat(beforeIncomingIn) + offsetTicks));
+            var expectedOut = __tickDigits(parseFloat(beforeOut) + offsetTicks);
+            var expectedIncomingIn = __tickDigits(parseFloat(beforeIncomingIn) + offsetTicks);
+            if (!expectedOut || !expectedIncomingIn) return __editFail("The requested roll source range is not a valid tick value.");
             if (!sourceEnds[String(result.clip.nodeId)] || !sourceEnds[String(outgoing.nodeId)]) return __editFail("Adjacent edit target changed after source inspection; nothing was changed.");
-            if (parseFloat(expectedOut) > sourceEnds[String(result.clip.nodeId)] || parseFloat(expectedIncomingIn) < 0 || parseFloat(expectedIncomingIn) >= parseFloat(outgoing.outPoint.ticks) || parseFloat(expectedOut) <= parseFloat(result.clip.inPoint.ticks)) {
-              return __editFail("The requested roll would exceed physical media duration or create an invalid source range. Nothing was changed.");
-            }
+            var rollWindowError = __sourceWindowError(result.clip, sourcePhysicalEnds[String(result.clip.nodeId)], parseFloat(result.clip.inPoint.ticks), parseFloat(expectedOut), "roll target") || __sourceWindowError(outgoing, sourcePhysicalEnds[String(outgoing.nodeId)], parseFloat(expectedIncomingIn), parseFloat(outgoing.outPoint.ticks), "roll neighbour");
+            if (rollWindowError) return __editFail(rollWindowError);
             if (checkOnly) return __editOk({ checked: true, affectedNodeIds: [String(result.clip.nodeId), String(outgoing.nodeId)] });
 
             var newCut = new Time();
-            newCut.ticks = String(Math.round(newCutTicks));
+            if (!__setTimeTicks(newCut, newCutTicks)) return __editFail("The requested roll cut is not a valid tick value.");
             result.clip.end = newCut;
             outgoing.start = newCut;
             try {
@@ -221,7 +221,7 @@ export function getAdvancedTools(
 
     slide_edit: {
       description:
-        "Perform a verified slide edit on a clip using adjacent clips from the public timeline DOM. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation.",
+        "Perform a verified slide edit on a clip using adjacent clips from the public timeline DOM. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Requires readable finite media and ffprobe duration evidence for every edited source; refuses unknown duration, stills, and nonunit/reversed speed before mutation. Existing host Out padding below one sequence frame may be preserved or reduced, but never used to create additional padding.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -274,7 +274,8 @@ export function getAdvancedTools(
             var expectedPreviousOut = Math.round(parseFloat(previous.outPoint.ticks) + deltaTicks);
             var expectedFollowingIn = Math.round(parseFloat(following.inPoint.ticks) + deltaTicks);
             if (!sourceEnds[String(previous.nodeId)] || !sourceEnds[String(following.nodeId)] || !sourceEnds[String(result.clip.nodeId)]) return __editFail("Adjacent edit target changed after source inspection; nothing was changed.");
-            if (expectedPreviousOut > sourceEnds[String(previous.nodeId)]) return __editFail("The requested slide would exceed physical media duration; nothing was changed.");
+            var slideWindowError = __sourceWindowError(previous, sourcePhysicalEnds[String(previous.nodeId)], parseFloat(previousIn), expectedPreviousOut, "slide previous") || __sourceWindowError(following, sourcePhysicalEnds[String(following.nodeId)], expectedFollowingIn, parseFloat(followingOut), "slide following");
+            if (slideWindowError) return __editFail(slideWindowError);
             if (!isFinite(expectedPreviousOut) || !isFinite(expectedFollowingIn) || expectedFollowingIn < 0 ||
               expectedPreviousOut <= parseFloat(previousIn) || expectedFollowingIn >= parseFloat(followingOut)) {
               return __editFail("The requested slide would create an invalid adjacent source range. Nothing was changed.");
@@ -300,16 +301,16 @@ export function getAdvancedTools(
             var newStartTicks = checked.data.newStartTicks;
             var newEndTicks = checked.data.newEndTicks;
             var newStart = new Time();
-            newStart.ticks = String(Math.round(newStartTicks));
             var newEnd = new Time();
-            newEnd.ticks = String(Math.round(newEndTicks));
+            if (!__setTimeTicks(newStart, newStartTicks) || !__setTimeTicks(newEnd, newEndTicks)) return __editFail("The requested slide span is not a valid tick value.");
             // A slide trims the neighbours: the previous clip's out point and the
             // following clip's in point move with their edges. Moving only the
             // edges kept the following clip's old in point, which shifted its
             // picture by the slide amount (a hidden slip; verified on 25.2).
             var slideTicks = Math.round(deltaTicks);
-            var expectedPreviousOut = String(Math.round(parseFloat(previous.outPoint.ticks) + slideTicks));
-            var expectedFollowingIn = String(Math.round(parseFloat(following.inPoint.ticks) + slideTicks));
+            var expectedPreviousOut = __tickDigits(parseFloat(previous.outPoint.ticks) + slideTicks);
+            var expectedFollowingIn = __tickDigits(parseFloat(following.inPoint.ticks) + slideTicks);
+            if (!expectedPreviousOut || !expectedFollowingIn) return __editFail("The requested slide source range is not a valid tick value.");
             previous.end = newStart;
             __writeClipSpan(result.clip, newStart.ticks, newEnd.ticks);
             following.start = newEnd;
@@ -324,8 +325,8 @@ export function getAdvancedTools(
             }
             var after = __findClip(nodeId);
             if (!after) return __editFail("Clip could not be found after the slide edit");
-            if (String(after.clip.start.ticks) !== String(Math.round(newStartTicks)) ||
-                String(after.clip.end.ticks) !== String(Math.round(newEndTicks)) ||
+            if (String(after.clip.start.ticks) !== __tickDigits(newStartTicks) ||
+                String(after.clip.end.ticks) !== __tickDigits(newEndTicks) ||
                 String(after.clip.inPoint.ticks) !== checked.data.centerIn || String(after.clip.outPoint.ticks) !== checked.data.centerOut ||
                 String(previous.start.ticks) !== checked.data.previousStart || String(following.end.ticks) !== checked.data.followingEnd ||
                 String(previous.inPoint.ticks) !== checked.data.previousIn || String(following.outPoint.ticks) !== checked.data.followingOut) {
@@ -364,7 +365,7 @@ export function getAdvancedTools(
 
     slip_edit: {
       description:
-        "Perform a verified slip edit on a clip using public source in/out properties. Requires accessible physical media duration from ffprobe; unknown duration or linked partners using different source files refuse before mutation. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed.",
+        "Perform a verified slip edit on a clip using public source in/out properties. Requires accessible physical media duration from ffprobe; unknown duration or linked partners using different source files refuse before mutation. Linked audio/video partners get the same edit by default (include_linked); every clip is checked before any is changed. Existing host Out padding below one sequence frame may be preserved or reduced, but never used to create additional padding.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -394,9 +395,9 @@ export function getAdvancedTools(
         const evidenceScript = buildToolScript(`
           var projectId; var sequenceId;
           try { projectId = app.project.documentID; sequenceId = app.project.activeSequence.sequenceID; } catch (contextError) {}
-          if (typeof projectId !== "string" || !projectId.length || typeof sequenceId !== "string" || !sequenceId.length) return __error("Project and sequence identities could not be read; no edit was attempted.");
+          if (typeof projectId !== "string" || !projectId.length || typeof sequenceId !== "string" || !sequenceId.length) return __refuse("Project and sequence identities could not be read; no edit was attempted.");
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           var mp = "";
           try { mp = String(result.clip.projectItem.getMediaPath() || ""); } catch (eMediaPath) {}
           return __result({ mediaPath: mp, projectId: projectId, sequenceId: sequenceId });
@@ -423,13 +424,12 @@ export function getAdvancedTools(
         // SEC FORK (#712): the whole bound line is resolved Node-side (numbers
         // embedded) so the generated script never references Node variables.
         const slipMediaBound = `
-            if (newOutTicks > ${mediaDurationTicks}) {
-              return __editFail("The requested slip offset would move the source out point to " + (newOutTicks / TICKS_PER_SECOND) + "s, past this clip's real media duration of ${(mediaDurationTicks / 254016000000).toFixed(3)}s (ffprobe); slip was not attempted.");
-            }`;
+            var slipWindowError = __sourceWindowError(result.clip, ${mediaDurationTicks}, newInTicks, newOutTicks, "slip");
+            if (slipWindowError) return __editFail(slipWindowError);`;
         const script = buildToolScript(`
           var currentProjectId; var currentSequenceId;
           try { currentProjectId = app.project.documentID; currentSequenceId = app.project.activeSequence.sequenceID; } catch (contextError) {}
-          if (currentProjectId !== "${escapeForExtendScript(projectId)}" || currentSequenceId !== "${escapeForExtendScript(sequenceId)}") return __error("Project or active sequence changed after media preflight; no edit was attempted.");
+          if (currentProjectId !== "${escapeForExtendScript(projectId)}" || currentSequenceId !== "${escapeForExtendScript(sequenceId)}") return __refuse("Project or active sequence changed after media preflight; no edit was attempted.");
           function __editOne(result, nodeId, checkOnly) {
             var currentMediaPath = "";
             try { currentMediaPath = String(result.clip.projectItem.getMediaPath() || ""); } catch (eBoundPath) {}
@@ -455,9 +455,8 @@ export function getAdvancedTools(
             // probed Node-side and embedded exactly), never the editable mark.${slipMediaBound}
             if (checkOnly) return __editOk({ checked: true });
             var newIn = new Time();
-            newIn.ticks = String(Math.round(newInTicks));
             var newOut = new Time();
-            newOut.ticks = String(Math.round(newOutTicks));
+            if (!__setTimeTicks(newIn, newInTicks) || !__setTimeTicks(newOut, newOutTicks)) return __editFail("The requested slip range is not a valid tick value.");
             result.clip.inPoint = newIn;
             result.clip.outPoint = newOut;
             var after = __findClip(nodeId);
@@ -520,7 +519,7 @@ export function getAdvancedTools(
         const script = buildToolScript(`
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
 
           var result = __findClip("${nodeId}");
           if (!result) return __error("Clip not found: ${nodeId}");
@@ -690,13 +689,16 @@ export function getAdvancedTools(
       handler: async (args: { node_id: string }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           // qeClip.removeEffects() returned without removing anything on Premiere
           // 25.2 (Lumetri stayed while this tool reported removed: true), so
           // remove each effect individually and verify.
           var removal = __removeClipComponents(result, function () { return true; });
-          if (removal.unsupported) return __error("Capability error: " + removal.unsupported + " Nothing was removed; remove effects in Effect Controls.");
-          if (removal.failures.length && removal.nothingRemoved) return __error("Capability error: Premiere exposes neither Component.remove() nor a matching QE component for " + removal.failures.join(", ") + ". No effects were removed; remove them in Effect Controls.");
+          var failureReceipt = removal.mutationAttempted === false
+            ? { mutationOutcome: "not_applied", timelineChanged: false }
+            : { mutationOutcome: "unknown", timelineChanged: null };
+          if (removal.unsupported) return __error("Capability error: " + removal.unsupported + " Nothing was removed; remove effects in Effect Controls.", failureReceipt);
+          if (removal.failures.length && removal.nothingRemoved) return __error(removal.mutationAttempted === false ? "Capability error: Premiere exposes neither Component.remove() nor a matching QE component for " + removal.failures.join(", ") + ". No effects were removed; remove them in Effect Controls." : "A removal was attempted, but Premiere did not confirm completion. Inspect the component stack before any retry.", failureReceipt);
           if (removal.failures.length) return __error("The clip changed: Premiere removed " + removal.removed.join(", ") + " but not " + removal.failures.join(", ") + ". Inspect Effect Controls.");
           if (!removal.verified) return __error((removal.remaining.join("|") === removal.before.join("|") ? "Premiere's removal did not take effect: the clip still has " : "Premiere's removal did not take effect as expected: the clip's components read back as ") + removal.remaining.join(", ") + ". Inspect Effect Controls.");
           return __result({ removed: true, verified: true, clipName: result.clip.name, removedEffects: removal.removed, remaining: removal.remaining });
@@ -788,18 +790,18 @@ export function getAdvancedTools(
         const script = buildToolScript(`
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
           
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           
           var qeTrack = result.trackType === "video"
             ? qeSeq.getVideoTrackAt(result.trackIndex)
             : qeSeq.getAudioTrackAt(result.trackIndex);
-          if (!qeTrack) return __error("QE track not found; nothing was changed.");
+          if (!qeTrack) return __refuse("QE track not found; nothing was changed.");
           // QE track items include gaps, so the DOM clip index is not a QE index.
           var qeClip = __findQeClipByDomClip(qeTrack, result.clip);
-          if (!qeClip) return __error("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
+          if (!qeClip) return __refuse("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
 
           try { qeClip.setFrameBlend(${args.enabled}); }
           catch (writeError) {
@@ -836,18 +838,18 @@ export function getAdvancedTools(
         const script = buildToolScript(`
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
           
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           
           var qeTrack = result.trackType === "video"
             ? qeSeq.getVideoTrackAt(result.trackIndex)
             : qeSeq.getAudioTrackAt(result.trackIndex);
-          if (!qeTrack) return __error("QE track not found; nothing was changed.");
+          if (!qeTrack) return __refuse("QE track not found; nothing was changed.");
           // QE track items include gaps, so the DOM clip index is not a QE index.
           var qeClip = __findQeClipByDomClip(qeTrack, result.clip);
-          if (!qeClip) return __error("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
+          if (!qeClip) return __refuse("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
 
           try { qeClip.setTimeInterpolationType(${args.interpolation_type}); }
           catch (writeError) {
@@ -889,7 +891,7 @@ export function getAdvancedTools(
         }
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           // TrackItem.name is writable. The previous QE route looked the clip up by
           // index, but QE counts empty gaps as items, so after a gap it renamed the
           // gap and Premiere threw "Unknown error exception" (live 25.2).
@@ -917,7 +919,7 @@ export function getAdvancedTools(
       handler: async (args: { node_id: string }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found: ${escapeForExtendScript(args.node_id)}");
+          if (!result) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
           
           var clip = result.clip;
           var speed = 1;
@@ -955,7 +957,7 @@ export function getAdvancedTools(
         if (typeof args.selected !== "boolean") return { success: false, error: "selected must be a boolean" };
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           result.clip.setSelected(${args.selected ? 1 : 0}, true);
           var applied = null;
           try { var observed = result.clip.isSelected(); if (typeof observed === "boolean" || observed === 0 || observed === 1) applied = !!observed; } catch (readError) {}
@@ -1039,13 +1041,13 @@ export function getAdvancedTools(
 
     overwrite_clip: {
       description:
-        "Overwrite a project item onto validated timeline tracks and verify a new source placement at the requested time",
+        "Overwrite a project item onto validated timeline tracks and verify a new source placement at the requested time. Every video/audio stream the item actually has must land on the requested tracks; a picture-only or sound-only placement (for example 5.1 audio that does not fit a stereo track) is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind. When Premiere moves the source In to a sequence frame (an audio subclip cut between frames), the receipt reports sourceInShift and a note. slip_edit snaps to whole sequence frames, so it cannot correct a shift smaller than one frame.",
       parameters: {
         type: "object" as const,
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item to add",
+            description: "Node ID or name of the project item to add, or the sequence ID of a sequence",
           },
           start_seconds: {
             type: "number",
@@ -1056,8 +1058,10 @@ export function getAdvancedTools(
             description: "Video track index (0-based, default: 0)",
           },
           audio_track_index: {
-            type: "number",
-            description: "Audio track index (0-based, default: 0)",
+            type: ["integer", "string"],
+            minimum: 0,
+            pattern: "^auto_empty$",
+            description: "Audio track index (0-based, default: 0), or \"auto_empty\" to use the lowest audio track with no clip in the placement range (for example when overwriting a nested sequence above existing music). auto_empty refuses, changing nothing, when every audio track is occupied there.",
           },
         },
         required: ["item_id"],
@@ -1066,11 +1070,12 @@ export function getAdvancedTools(
         item_id: string;
         start_seconds?: number;
         track_index?: number;
-        audio_track_index?: number;
+        audio_track_index?: number | "auto_empty";
       }) => {
         const startSeconds = args.start_seconds ?? 0;
         const trackIndex = args.track_index ?? 0;
-        const audioTrackIndex = args.audio_track_index ?? 0;
+        const autoEmptyAudio = args.audio_track_index === "auto_empty";
+        const audioTrackIndex: number = autoEmptyAudio ? 0 : (args.audio_track_index as number | undefined) ?? 0;
         if (!Number.isFinite(startSeconds) || startSeconds < 0) {
           return { success: false, error: "start_seconds must be a non-negative finite number" };
         }
@@ -1078,33 +1083,65 @@ export function getAdvancedTools(
           return { success: false, error: "track_index must be a non-negative integer" };
         }
         if (!Number.isSafeInteger(audioTrackIndex) || audioTrackIndex < 0) {
-          return { success: false, error: "audio_track_index must be a non-negative integer" };
+          return { success: false, error: "audio_track_index must be a non-negative integer or \"auto_empty\"" };
         }
 
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           if (${trackIndex} >= seq.videoTracks.numTracks) {
-            return __error("Video track index ${trackIndex} is out of range: the sequence has " + seq.videoTracks.numTracks + " video track(s).");
+            return __refuse("Video track index ${trackIndex} is out of range: the sequence has " + seq.videoTracks.numTracks + " video track(s).");
           }
           if (${audioTrackIndex} >= seq.audioTracks.numTracks) {
-            return __error("Audio track index ${audioTrackIndex} is out of range: the sequence has " + seq.audioTracks.numTracks + " audio track(s).");
+            return __refuse("Audio track index ${audioTrackIndex} is out of range: the sequence has " + seq.audioTracks.numTracks + " audio track(s).");
           }
-          if (typeof seq.overwriteClip !== "function") {
-            return __error("Sequence.overwriteClip is unavailable on this Premiere build.");
-          }
-
+          var audioTrackIndex = ${audioTrackIndex};
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Project item not found: ${escapeForExtendScript(args.item_id)}");
+          if (!item) return __refuse("Project item not found: ${escapeForExtendScript(args.item_id)}");
 
-          var startTicks = __secondsToTicks(${startSeconds}).toString();
+          var startTicks = __secondsToTickDigits(${startSeconds});
           var wantedItemId = String(item.nodeId);
           var wantedStartTicks = parseFloat(startTicks);
           var frameTicks = seq.timebase ? parseFloat(seq.timebase) : NaN;
           if (!frameTicks || isNaN(frameTicks)) frameTicks = TICKS_PER_SECOND / 24;
+          // Sequence.overwriteClip can land picture without sound (live 25.2.3
+          // insertClip: 5.1 audio on a stereo track). Unreadable spans keep the
+          // target assumption, matching __insertClipHonoringSyncLock.
+          function mediaSpan(mediaType) {
+            try { return parseFloat(item.getOutPoint(mediaType).ticks) - parseFloat(item.getInPoint(mediaType).ticks); } catch (spanError) { return null; }
+          }
+          var videoSpan = mediaSpan(1);
+          var audioSpan = mediaSpan(2);
+          var videoReceives = !(videoSpan !== null && !isNaN(videoSpan) && !(videoSpan > 0));
+          var audioReceives = !(audioSpan !== null && !isNaN(audioSpan) && !(audioSpan > 0));
+          var audioTrackChosen = null;
+          if (${autoEmptyAudio ? "true" : "false"}) {
+            // Lowest audio track with no clip overlapping [start, start + span).
+            var placementSpan = (audioSpan !== null && audioSpan > 0) ? audioSpan : videoSpan;
+            if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
+              return __refuse("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
+            }
+            var rangeStart = __secondsToTicks(${startSeconds});
+            var rangeEnd = rangeStart + placementSpan;
+            audioTrackChosen = -1;
+            for (var at = 0; at < seq.audioTracks.numTracks && audioTrackChosen < 0; at++) {
+              var occupied = false;
+              var atClips = seq.audioTracks[at].clips;
+              for (var ac = 0; ac < atClips.numItems; ac++) {
+                var clipStart = parseFloat(atClips[ac].start.ticks);
+                var clipEnd = parseFloat(atClips[ac].end.ticks);
+                if (clipStart < rangeEnd && clipEnd > rangeStart) { occupied = true; break; }
+              }
+              if (!occupied) audioTrackChosen = at;
+            }
+            if (audioTrackChosen < 0) {
+              return __refuse("audio_track_index auto_empty found no audio track free from ${startSeconds}s for the item's duration; all " + seq.audioTracks.numTracks + " audio track(s) hold clips there. Nothing was changed. Add an audio track (add_track) and retry, or pass an explicit audio_track_index.", { code: "NO_EMPTY_AUDIO_TRACK" });
+            }
+            audioTrackIndex = audioTrackChosen;
+          }
 
-          function __isPlacedOn(track) {
+          function __placedClipOn(track) {
             for (var clipIndex = 0; clipIndex < track.clips.numItems; clipIndex++) {
               var clip = track.clips[clipIndex];
               var sourceId = "";
@@ -1112,41 +1149,77 @@ export function getAdvancedTools(
               if (sourceId !== wantedItemId) continue;
               var actualStartTicks = NaN;
               try { actualStartTicks = parseFloat(clip.start.ticks); } catch (startError) {}
-              if (!isNaN(actualStartTicks) && Math.abs(actualStartTicks - wantedStartTicks) <= frameTicks) return true;
+              if (!isNaN(actualStartTicks) && Math.abs(actualStartTicks - wantedStartTicks) <= frameTicks) return clip;
             }
-            return false;
+            return null;
           }
+          function __isPlacedOn(track) { return __placedClipOn(track) !== null; }
 
           var videoWasPlaced = __isPlacedOn(seq.videoTracks[${trackIndex}]);
-          var audioWasPlaced = __isPlacedOn(seq.audioTracks[${audioTrackIndex}]);
-          try {
-            seq.overwriteClip(item, startTicks, ${trackIndex}, ${audioTrackIndex});
-          } catch (overwriteError) {
-            return __error("Sequence.overwriteClip failed: " + overwriteError.toString());
+          var audioWasPlaced = __isPlacedOn(seq.audioTracks[audioTrackIndex]);
+          var placed = __overwriteItemOnRequestedTracks(seq, item, startTicks, ${trackIndex}, audioTrackIndex, videoReceives, audioReceives);
+          if (!placed.ok) {
+            if (placed.attempted) return __error(placed.error + " Inspect the timeline before retrying.", { outcome: "committed_unverified", verified: false, timelineChanged: null });
+            return __error(placed.error);
           }
 
           // The call can return without adding anything on Premiere 26.x. Read
           // the target tracks back by source node ID and frame-snapped position
           // instead of trusting the method's return value or a clip-count delta.
           var videoPlaced = __isPlacedOn(seq.videoTracks[${trackIndex}]);
-          var audioPlaced = __isPlacedOn(seq.audioTracks[${audioTrackIndex}]);
+          var audioPlaced = __isPlacedOn(seq.audioTracks[audioTrackIndex]);
           if (!videoPlaced && !audioPlaced) {
             return __error("overwrite_clip did not place project item " + item.name + " on either requested track at ${startSeconds}s. Premiere reported no verifiable timeline change.");
+          }
+          var missingVideo = videoReceives && !videoPlaced;
+          var missingAudio = audioReceives && !audioPlaced;
+          if (missingVideo || missingAudio) {
+            var missing = (missingVideo ? "video" : "") + (missingVideo && missingAudio ? " and " : "") + (missingAudio ? "audio" : "");
+            var missingStreams = [];
+            if (missingVideo) missingStreams.push("video");
+            if (missingAudio) missingStreams.push("audio");
+            return __error("overwrite_clip did not place the clip's " + missing + " on the requested video track " + ${trackIndex} + " / audio track " + audioTrackIndex + " at ${startSeconds}s. Inspect the timeline before retrying.", { outcome: "committed_unverified", verified: false, timelineChanged: true, placedOnVideoTrack: videoPlaced, placedOnAudioTrack: audioPlaced, missingStreams: missingStreams });
           }
           if ((videoPlaced && videoWasPlaced) && (audioPlaced && audioWasPlaced)) {
             return __error("overwrite_clip produced no verifiable new placement: project item " + item.name + " was already present at ${startSeconds}s on the requested track(s).");
           }
 
-          return __result({
+          var receipt = {
             overwritten: true,
             verified: true,
             item: item.name,
             trackIndex: ${trackIndex},
-            audioTrackIndex: ${audioTrackIndex},
+            audioTrackIndex: audioTrackIndex,
+            audioTrackAutoSelected: audioTrackChosen !== null,
             startSeconds: ${startSeconds},
             placedOnVideoTrack: videoPlaced,
             placedOnAudioTrack: audioPlaced
-          });
+          };
+          // Timeline clips start on sequence frames, so Premiere moves a source In
+          // that falls between frames (an audio subclip cut on a sample) to the
+          // frame before it without saying so: live 26.5.2 placed a 112.2797 s In
+          // at 112.25 s, 30 ms early against the picture. Compare the placed
+          // clip's source In with the In the item stores and report any shift.
+          var storedRange = null;
+          try { storedRange = item.getProjectMetadata ? __subclipStoredRange(String(item.getProjectMetadata())) : null; } catch (storedRangeError) {}
+          if (storedRange) {
+            var shiftChecks = [[audioPlaced, seq.audioTracks[audioTrackIndex], "audio"], [videoPlaced, seq.videoTracks[${trackIndex}], "video"]];
+            for (var sc = 0; sc < shiftChecks.length; sc++) {
+              if (!shiftChecks[sc][0]) continue;
+              var placedClip = __placedClipOn(shiftChecks[sc][1]);
+              var placedInTicks = NaN;
+              try { placedInTicks = placedClip ? parseFloat(placedClip.inPoint.ticks) : NaN; } catch (placedInError) {}
+              if (isNaN(placedInTicks)) continue;
+              var placedInSeconds = __ticksToSeconds(placedInTicks);
+              var shift = placedInSeconds - storedRange.inSeconds;
+              if (Math.abs(shift) > 0.001) {
+                receipt.sourceInShift = { stream: shiftChecks[sc][2], storedInSeconds: storedRange.inSeconds, placedInSeconds: placedInSeconds, shiftSeconds: shift };
+                receipt.note = "Premiere placed the " + shiftChecks[sc][2] + " with its source In " + Math.round(Math.abs(shift) * 1000) + " ms " + (shift < 0 ? "earlier" : "later") + " than the item's stored In, because timeline clips start on sequence frames. Linked picture and sound may now be out of sync by that much. slip_edit snaps to whole sequence frames, so it cannot correct a shift smaller than one frame.";
+                break;
+              }
+            }
+          }
+          return __result(receipt);
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -1280,6 +1353,7 @@ export function getAdvancedTools(
       parameters: {
         type: "object" as const,
         properties: {
+          overwrite: { type: "boolean", description: "Explicitly allow replacing an existing output file (default: false)." },
           sequence_id: {
             type: "string",
             description:
@@ -1292,17 +1366,18 @@ export function getAdvancedTools(
         },
         required: ["output_path"],
       },
-      handler: async (args: { sequence_id?: string; output_path: string }) => {
+      handler: async (args: { sequence_id?: string; output_path: string; overwrite?: boolean }) => {
         const seqLookup = args.sequence_id
-          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __error("Sequence not found");`
-          : `var seq = app.project.activeSequence; if (!seq) return __error("No active sequence");`;
+          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __refuse("Sequence not found");`
+          : `var seq = app.project.activeSequence; if (!seq) return __refuse("No active sequence");`;
 
         const script = buildToolScript(`
           ${seqLookup}
           var outputFile = new File("${escapeForExtendScript(args.output_path)}");
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The project export directory does not exist: " + outputFile.parent);
+            return __refuse("The project export directory does not exist: " + outputFile.parent);
           }
+          if (outputFile.exists && ${args.overwrite !== true}) return __refuse("Output already exists; choose a new output_path or explicitly set overwrite true. Project export was not attempted.");
           var existedBefore = !!outputFile.exists;
           var lengthBefore = existedBefore ? Number(outputFile.length) : -1;
           var modifiedBefore = "";
@@ -1412,9 +1487,9 @@ export function getAdvancedTools(
         const sensitivity = args.sensitivity ?? "MediumSensitivity";
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var selected = seq.getSelection();
-          if (!selected || selected.length === 0) return __error("Select at least one clip before scene edit detection.");
+          if (!selected || selected.length === 0) return __refuse("Select at least one clip before scene edit detection.");
 
           var round3 = function (v) { return Math.round(v * 1000) / 1000; };
           var countClips = function () {
@@ -1591,12 +1666,13 @@ export function getAdvancedTools(
 
     delete_preview_files: {
       description:
-        "Delete all preview/render cache files for the project. Uses QE DOM.",
+        "Request preview/render cache deletion through experimental QE DOM. A false return fails; other returns remain committed_unverified because no cache-file readback is available.",
       parameters: {
         type: "object" as const,
         properties: {
           media_type: {
             type: "string",
+            enum: ["video", "audio", "all"],
             description:
               "Type of preview files to delete: 'video', 'audio', or 'all' (default: 'all')",
           },
@@ -1608,12 +1684,15 @@ export function getAdvancedTools(
           audio: '"80B8E3D5-6DCA-4195-AEFB-CB5F407AB009"',
           all: '"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"',
         };
-        const mediaType = typeMap[args.media_type || "all"] || typeMap.all;
+        const requestedType = args.media_type ?? "all";
+        if (typeof requestedType !== "string" || !Object.prototype.hasOwnProperty.call(typeMap, requestedType)) return { success: false, error: "media_type must be video, audio, or all." };
+        const mediaType = typeMap[requestedType];
 
         const script = buildToolScript(`
           app.enableQE();
-          qe.project.deletePreviewFiles(${mediaType});
-          return __result({ deleted: true, mediaType: "${args.media_type || "all"}" });
+          var accepted = qe.project.deletePreviewFiles(${mediaType});
+          if (accepted === false) return __error("Premiere rejected preview-file deletion.", { deleted: false, mediaType: "${escapeForExtendScript(requestedType)}", verified: false, outcome: "failed" });
+          return __result({ deleted: null, accepted: accepted === true ? true : null, apiReturn: accepted === undefined ? null : String(accepted), mediaType: "${escapeForExtendScript(requestedType)}", verified: false, outcome: "committed_unverified", verification: "api-return", limitation: "QE provides no verified cache-file inventory here; inspect the preview files before assuming deletion completed." });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -1671,7 +1750,7 @@ export function getAdvancedTools(
 
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           // A total-count check cannot tell "appended at the end" apart from
           // "inserted at index 0 and every existing track shifted up", so
@@ -1834,7 +1913,7 @@ export function getAdvancedTools(
         }
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           
           var clip = result.clip;
           var components = clip.components;
@@ -1892,7 +1971,7 @@ export function getAdvancedTools(
       handler: async (args: { node_id: string }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           
           var clip = result.clip;
           var isAdj = false;
@@ -1920,7 +1999,7 @@ export function getAdvancedTools(
       handler: async (args: { node_id: string }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           
           var linked = result.clip.getLinkedItems();
           var items = [];
@@ -1963,13 +2042,13 @@ export function getAdvancedTools(
         const expected = validateMogrtTextMap(args.expected_values, "expected_values");
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           
           var mgtComp = result.clip.getMGTComponent();
           if (!mgtComp) {
             var isGraphic = false;
             try { isGraphic = typeof result.clip.isMGT === "function" && !!result.clip.isMGT(); } catch (eMgt) {}
-            if (!isGraphic) return __error("Not a MOGRT clip or no MGT component found");
+            if (!isGraphic) return __refuse("Not a MOGRT clip or no MGT component found");
             // Premiere-authored graphics (e.g. Essential Graphics "Basic Lower Third")
             // report isMGT() but no MGT component, and their Source Text reads back as
             // a single opaque character (live 25.2), so the text cannot be read here.

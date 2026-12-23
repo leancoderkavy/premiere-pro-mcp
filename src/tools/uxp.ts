@@ -7,6 +7,8 @@ import { planTranscriptRoughCut, previewTranscriptEdit, transcriptRevision } fro
 import { getUxpAdvancedWorkflowTools } from "./uxp-advanced-workflows.js";
 import { getUxpDialogueWorkflowTools } from "./uxp-dialogue-workflows.js";
 import { getUxpCloneWorkflowTools } from "./uxp-clone-workflows.js";
+import { getUxpUnnestWorkflowTools } from "./uxp-unnest-workflows.js";
+import { getUxpCopyClipsWorkflowTools } from "./uxp-copy-clips-workflows.js";
 import { getUxpEffectParameterCatalogWorkflowTools } from "./uxp-effect-parameter-catalog-workflows.js";
 import { getUxpNextWorkflowTools } from "./uxp-next-workflows.js";
 import { getUxpObjectMaskAuditWorkflowTools } from "./uxp-object-mask-audit-workflows.js";
@@ -84,6 +86,8 @@ export function getUxpTools(bridge: UxpWebSocketBridge) {
     ...getUxpEffectParameterCatalogWorkflowTools(bridge),
     ...getUxpAdvancedWorkflowTools(bridge),
     ...getUxpCloneWorkflowTools(bridge),
+    ...getUxpUnnestWorkflowTools(bridge),
+    ...getUxpCopyClipsWorkflowTools(bridge),
     ...getUxpRippleDeleteWorkflowTools(bridge),
     ...getUxpSlipWorkflowTools(bridge),
     ...getUxpSlideWorkflowTools(bridge),
@@ -99,6 +103,8 @@ export function getUxpTools(bridge: UxpWebSocketBridge) {
       handler: async () => {
         // Report the panel's live capabilities, not the handshake taken when it connected.
         let capabilitiesSource = "handshake";
+        // Another server process may hold the panel; take it over before reporting.
+        if (!bridge.getState().connected) await bridge.claim();
         if (bridge.getState().connected) {
           try {
             if (await bridge.refreshCapabilities()) capabilitiesSource = "live";

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import type { BridgeOptions } from "../../src/bridge/file-bridge.js";
 
 vi.mock("../../src/bridge/file-bridge.js", () => ({
@@ -46,9 +47,9 @@ describe("add_marker_to_project_item", () => {
         let type = "Comment";
         const marker: Record<string, any> = {
           name: "", comments: "", color: 0,
-          start: { seconds },
-          get end() { return { seconds: end }; },
-          set end(value: unknown) { if (typeof value !== "number") throw new Error("Illegal Parameter type"); end = value; },
+          start: { seconds, ticks: String(Math.floor(seconds * TICKS)) },
+          get end() { return { seconds: end, ticks: String(Math.floor(end * TICKS)) }; },
+          set end(value: unknown) { if (typeof value !== "number") throw new Error("Illegal Parameter type"); end = Math.floor(value * TICKS) / TICKS; },
           get type() { return type; },
           set type(value: string) { if (!options.ignoreType) type = value; },
           setColorByIndex(index: number) { marker.color = index; },
@@ -116,22 +117,58 @@ describe("move_playhead_to_edit reads the playhead back", () => {
 describe("freeze_frame confirms the imported still", () => {
   const exportOk = 'function __exportStillFrame(path, ticks) { return { ok: true, path: path, method: "qe", notes: [] }; }';
 
-  function freezeHost(options: { skipImport?: boolean } = {}) {
+  function freezeHost(options: { skipImport?: boolean; marks?: "floor25" | "ignored" } = {}) {
     const root: Record<string, any>[] = [{ nodeId: "old", name: "old.png", type: 1, getMediaPath: () => "/frames/f.png" }];
+    // Live 26.5.2: an imported still reports 25 fps, defaults to 5 s and floors its Out mark to that grid.
+    let out = 5;
+    const stillMarks = options.marks ? {
+      getFootageInterpretation: () => ({ frameRate: 25 }),
+      getInPoint: () => ({ seconds: 0 }),
+      getOutPoint: () => ({ seconds: out }),
+      setOutPoint: vi.fn((seconds: number) => { if (options.marks === "floor25") out = Math.floor(seconds * 25 + 1e-9) / 25; }),
+    } : {};
     const app = {
       project: {
         rootItem: { children: children(root) },
         activeSequence: { getPlayerPosition: () => ({ ticks: "0" }) },
-        importFiles: (paths: string[]) => { if (!options.skipImport) root.push({ nodeId: "new", name: "f.png", type: 1, getMediaPath: () => paths[0] }); return true; },
+        importFiles: (paths: string[]) => { if (!options.skipImport) root.push({ nodeId: "new", name: "f.png", type: 1, getMediaPath: () => paths[0], ...stillMarks }); return true; },
       },
     };
     function File(this: { fsName: string }, path: string) { this.fsName = path; }
     useContext({ app, File }, exportOk);
   }
 
+  it("refuses a negative or non-finite time_seconds instead of freezing the playhead frame", async () => {
+    for (const time_seconds of [-5, Number.NaN]) {
+      await expect(run(tools.freeze_frame, { time_seconds, output_path: "/frames/f.png" }))
+        .resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false } });
+    }
+    expect(mockedSendCommand).not.toHaveBeenCalled();
+    expect((tools.freeze_frame.parameters.properties as Record<string, unknown>).time_seconds).toMatchObject({ minimum: 0 });
+  });
+
   it("reports the new item, not an older one with the same path", async () => {
     freezeHost();
     await expect(run(tools.freeze_frame, { time_seconds: 2, output_path: "/frames/f.png" })).resolves.toMatchObject({ success: true, data: { imported: true, nodeId: "new" } });
+  });
+
+  it("sets the still's Out mark to duration_seconds and reads it back", async () => {
+    // duration_seconds used to be documented but ignored; the still kept Premiere's 5 s default.
+    freezeHost({ marks: "floor25" });
+    await expect(run(tools.freeze_frame, { time_seconds: 2, output_path: "/frames/f.png", duration_seconds: 1.5 })).resolves.toMatchObject({ success: true, data: { verified: true, outcome: "verified", requestedDurationSeconds: 1.5, appliedDurationSeconds: 1.52 } });
+    freezeHost({ marks: "floor25" });
+    await expect(run(tools.freeze_frame, { time_seconds: 2, output_path: "/frames/f.png" })).resolves.toMatchObject({ success: true, data: { verified: true, requestedDurationSeconds: 2, appliedDurationSeconds: 2 } });
+  });
+
+  it("reports committed_unverified when Premiere ignores the still's Out mark", async () => {
+    freezeHost({ marks: "ignored" });
+    await expect(run(tools.freeze_frame, { time_seconds: 2, output_path: "/frames/f.png", duration_seconds: 3 })).resolves.toMatchObject({ success: true, data: { imported: true, verified: false, outcome: "committed_unverified", appliedDurationSeconds: 5 } });
+  });
+
+  it("rejects a non-positive or unbounded duration before contacting Premiere", async () => {
+    for (const duration_seconds of [0, -1, Number.NaN, 3601]) {
+      await expect(tools.freeze_frame.handler({ output_path: "/frames/f.png", duration_seconds } as never)).resolves.toMatchObject({ success: false, error: expect.stringContaining("duration_seconds") });
+    }
   });
 
   it("fails when the export worked but nothing was imported", async () => {
@@ -197,5 +234,22 @@ describe("add_adjustment_layer", () => {
   it("refuses an out-of-range track before touching QE", async () => {
     adjustmentHost({ modern: true });
     await expect(run(tools.add_adjustment_layer, { track_index: 5 })).resolves.toMatchObject({ success: false, error: expect.stringContaining("out of range") });
+  });
+});
+
+
+describe("frame-rate update failure after dispatch", () => {
+  it.each([null, { videoFrameRate: { ticks: String(TICKS / 30) } }])("keeps unreadable or mismatched readback uncertain: %j", async (readback) => {
+    let written = false;
+    const seq = {
+      getSettings: () => written ? readback : { videoFrameRate: { ticks: String(TICKS / 30) } },
+      setSettings: vi.fn(() => { written = true; }),
+      videoTracks: { numTracks: 0 }, audioTracks: { numTracks: 0 },
+    };
+    useContext({ app: { enableQE() {}, project: { activeSequence: seq } }, Time: function Time(this: { ticks: string }) { this.ticks = "0"; } });
+    const result = await runWithUndoTracking(true, () => run(tools.set_sequence_frame_rate, { frame_rate: 25 }));
+    expect(seq.setSettings).toHaveBeenCalledOnce();
+    expect(result.success).toBe(false);
+    expect(result.data?.mutationOutcome).not.toBe("not_applied");
   });
 });

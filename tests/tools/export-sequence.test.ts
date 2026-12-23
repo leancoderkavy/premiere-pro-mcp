@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
 import type { BridgeOptions } from "../../src/bridge/file-bridge.js";
 
+vi.mock("../../src/tools/media-evidence.js", () => ({probeMediaDurationSeconds: vi.fn()}));
 vi.mock("../../src/bridge/file-bridge.js", () => ({
   sendCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
   sendRawCommand: vi.fn().mockResolvedValue({ success: true, data: {} }),
@@ -13,25 +14,32 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
   cleanupTempDir: vi.fn(),
 }));
 
+import { probeMediaDurationSeconds } from "../../src/tools/media-evidence.js";
 import { sendCommand } from "../../src/bridge/file-bridge.js";
 import { getExportTools } from "../../src/tools/export.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 afterAll(cleanupTempDirs);
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const tools = getExportTools({ tempDir: "/tmp/export-seq", timeoutMs: 5000 } as BridgeOptions);
 type Result = { success: boolean; error?: string; data?: Record<string, unknown> };
+// Refusals before exportAsMediaDirect must say so; otherwise the dispatched
+// command's receipt is unknown and every later edit is locked.
+const notApplied = { mutationOutcome: "not_applied", timelineChanged: false };
 
 beforeEach(() => vi.clearAllMocks());
 
 /** QuickTime-folder preset: Premiere reports ".mov" and writes a MOV whatever the path says (live 25.2). */
-function host(options: { writes?: boolean; marks?: [number, number]; workArea?: [number | string, number | string] | "disabled" | "missing"; enabledState?: unknown; missingEnabled?: boolean; enabledThrows?: boolean; sequenceEnd?: string; returns?: unknown; existing?: string[] } = {}) {
+function host(options: { writes?: boolean; marks?: [number, number]; workArea?: [number | string, number | string] | "disabled" | "missing"; enabledState?: unknown; missingEnabled?: boolean; enabledThrows?: boolean; sequenceEnd?: string; returns?: unknown; existing?: string[]; missingFolder?: boolean } = {}) {
+  vi.mocked(probeMediaDurationSeconds).mockImplementation(async () => options.marks ? options.marks[1] - options.marks[0] : Array.isArray(options.workArea) ? Number(options.workArea[1])-Number(options.workArea[0]) : 121.6);
   const written: string[] = [];
   const modes: number[] = [];
   // Files on disk: path -> [size, mtime]. A pre-existing file starts at 2048 bytes.
   const disk = new Map<string, [number, number]>((options.existing ?? []).map((path) => [path, [2048, 1000]]));
   let clock = 2000;
   const seq: Record<string, unknown> = {
+    timebase: String(254016000000 / 25),
     end: options.sequenceEnd ?? String(121.6 * 254016000000),
     getInPoint: () => options.marks?.[0] ?? 0,
     getOutPoint: () => options.marks?.[1] ?? 121.6,
@@ -49,8 +57,9 @@ function host(options: { writes?: boolean; marks?: [number, number]; workArea?: 
     seq.getWorkAreaInPoint = () => bounds[0];
     seq.getWorkAreaOutPoint = () => bounds[1];
   }
-  function File(this: { fsName: string; exists: boolean; length: number; modified: { getTime: () => number } | null }, path: string) {
+  function File(this: { fsName: string; exists: boolean; length: number; modified: { getTime: () => number } | null; parent: { exists: boolean; fsName: string } | null }, path: string) {
     this.fsName = path;
+    this.parent = options.missingFolder ? { exists: false, fsName: path.substring(0, path.lastIndexOf("/")) } : null;
     const entry = disk.get(path);
     this.exists = !!entry;
     this.length = entry ? entry[0] : 0;
@@ -65,7 +74,22 @@ const preset = join(makeTempDir("epr-"), "H264 Match Source - High bitrate.epr")
 writeFileSync(preset, "<PremiereData><ExporterFileType>1299148630</ExporterFileType></PremiereData>");
 
 describe("export_sequence", () => {
+  it("marks a missing default H.264 preset as not applied before rendering", async () => {
+    const render = vi.fn();
+    mockedSendCommand.mockImplementation(async (script: string) =>
+      JSON.parse(String(runInNewContext(script, {
+        app: { project: { activeSequence: { exportAsMediaDirect: render } } },
+        __findH264Preset: () => null,
+        __error: (error: string, data?: unknown) => JSON.stringify({ success: false, error, data }),
+      }))));
+    const result = await tools.export_sequence.handler({ output_path: "/out/final.mp4" });
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("default H.264 preset"), data: notApplied });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "export_sequence").outcome).toBe("not_applied");
+    expect(render).not.toHaveBeenCalled();
+  });
+
   it.each(["C:/Exports/final", "C:/Exports/final.mp4"])("passes native paths to Windows direct export for %s", async (outputPath) => {
+    vi.mocked(probeMediaDurationSeconds).mockResolvedValue(24);
     const nativePreset = "C:\\Presets\\H264.epr";
     const nativeOutput = "C:\\Exports\\final.mp4";
     const extension = vi.fn((path: string) => path === nativePreset ? "mp4" : undefined);
@@ -83,7 +107,7 @@ describe("export_sequence", () => {
     }
     mockedSendCommand.mockImplementation(async (script: string) => JSON.parse(String(runInNewContext(
       `${getHelpersSource()}\n${script}`,
-      { File, app: { project: { activeSequence: { end: String(24 * 254016000000), getExportFileExtension: extension, exportAsMediaDirect: render } }, encoder: { ENCODE_ENTIRE: 0 } } },
+      { File, app: { project: { activeSequence: { timebase: String(254016000000 / 25), end: String(24 * 254016000000), getExportFileExtension: extension, exportAsMediaDirect: render } }, encoder: { ENCODE_ENTIRE: 0 } } },
     ))));
 
     await expect(tools.export_sequence.handler({ output_path: outputPath, preset_path: preset })).resolves.toMatchObject({
@@ -97,7 +121,9 @@ describe("export_sequence", () => {
   it("refuses a .mp4 path for a preset that writes .mov (live: mislabeled QuickTime file)", async () => {
     const written = host();
     const result = await tools.export_sequence.handler({ output_path: "/out/full.mp4", preset_path: preset }) as Result;
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining("writes .mov files but output_path ends in .mp4") });
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("writes .mov files but output_path ends in .mp4"), data: notApplied });
+    // Live 26.5.2: before this was tagged, the refusal locked recovery as unknown.
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "export_sequence").outcome).toBe("not_applied");
     expect([...written]).toEqual([]);
   });
 
@@ -107,6 +133,19 @@ describe("export_sequence", () => {
       success: true,
       data: { outputPath: "/out/full.mov", extension: "mov", verified: true, sizeBytes: 4096 },
     });
+  });
+
+  it("refuses a missing output folder as not applied before rendering", async () => {
+    // Live 26.5.2: exportAsMediaDirect failed with "OutputFilePath is in a folder that doesn't exist!",
+    // after dispatch, so the outcome was unknown and further edits were locked.
+    const written = host({ missingFolder: true });
+    await expect(tools.export_sequence.handler({ output_path: "/missing/full.mov", preset_path: preset })).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("Output folder does not exist: /missing"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false },
+    });
+    expect(written).toHaveLength(0);
+    expect(written.modes).toEqual([]);
   });
 
   it("fails when Premiere writes nothing", async () => {
@@ -125,7 +164,7 @@ describe("export_sequence", () => {
 
   it("refuses in_to_out without marks instead of rendering the whole sequence", async () => {
     const written = host();
-    await expect(tools.export_sequence.handler({ output_path: "/out/welcome.mov", preset_path: preset, range: "in_to_out" })).resolves.toMatchObject({ success: false, error: expect.stringContaining("needs sequence in/out points") });
+    await expect(tools.export_sequence.handler({ output_path: "/out/welcome.mov", preset_path: preset, range: "in_to_out" })).resolves.toMatchObject({ success: false, error: expect.stringContaining("needs sequence in/out points"), data: notApplied });
     expect(written.modes).toEqual([]);
   });
 
@@ -143,6 +182,7 @@ describe("export_sequence", () => {
     await expect(tools.export_sequence.handler({ output_path: "/out/welcome.mov", preset_path: preset, range: "work_area" })).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("needs the work area enabled"),
+      data: notApplied,
     });
     expect(written.modes).toEqual([]);
   });
@@ -152,6 +192,7 @@ describe("export_sequence", () => {
     await expect(tools.export_sequence.handler({ output_path: "/out/welcome.mov", preset_path: preset, range: "work_area" })).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("needs a work area around part of the sequence"),
+      data: notApplied,
     });
     expect(written.modes).toEqual([]);
   });
@@ -198,7 +239,7 @@ describe("export_sequence", () => {
 
   it("refuses an output_path that already exists, so a stale file cannot pass as the render", async () => {
     const written = host({ existing: ["/out/full.mov"] });
-    await expect(tools.export_sequence.handler({ output_path: "/out/full.mov", preset_path: preset })).resolves.toMatchObject({ success: false, error: expect.stringContaining("already exists") });
+    await expect(tools.export_sequence.handler({ output_path: "/out/full.mov", preset_path: preset })).resolves.toMatchObject({ success: false, error: expect.stringContaining("already exists"), data: notApplied });
     expect(written.modes).toEqual([]);
   });
 

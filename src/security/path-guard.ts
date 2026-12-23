@@ -35,6 +35,9 @@ type PathFlavor = typeof posix | typeof win32;
 
 function absoluteFlavor(value: string): PathFlavor | null {
   if (/^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]/.test(value)) return win32;
+  // The UXP panel also accepts forward-slash UNC (//server/share/...), so it
+  // must be walked as a Windows path instead of being skipped.
+  if (/^\/\/[^/]+\/[^/]+/.test(value)) return win32;
   if (value.startsWith("/") && !value.startsWith("//")) return posix;
   return null;
 }

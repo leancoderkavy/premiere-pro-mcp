@@ -133,7 +133,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
   return {
     add_markers_batch: {
       description:
-        "Add up to 200 sequence or clip markers in one verified CEP request (beat grids, chapters, silence reviews, client notes). Every marker is validated and range-checked before the first write; the tool reads back the marker count and each created marker's time and fails closed on any mismatch. EXPERIMENTAL QE: records an observed marker boundary for guarded Undo/Redo; crossing it is refused by default, and unreadable history records unknown protection. This boundary does not verify native marker reversal.",
+        "Add up to 200 sequence or clip markers in one verified CEP request (beat grids, chapters, silence reviews, client notes). Every marker is validated and range-checked before the first write; the tool reads back the marker count and each created marker's time and fails closed on any mismatch. EXPERIMENTAL QE: records an observed marker boundary for guarded Undo/Redo; crossing it is refused by default, and unreadable history records unknown protection. This boundary does not verify native marker reversal. Marker start and end storage are compared at exact integer ticks; unsupported time writes remain unverified with the created marker identity when available.",
       parameters: {
         type: "object" as const,
         additionalProperties: false,
@@ -232,10 +232,12 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
             var requestedStartTicks = __secondsToTicks(snapSpec.t);
             var appliedStartTicks = targetKind === "clip" ? requestedStartTicks : __snapSequenceTicks(seq, requestedStartTicks);
             snapSpec.t = __ticksToSeconds(appliedStartTicks);
+            snapSpec.startTicks = __tickDigits(appliedStartTicks); snapSpec.endTicks = __tickDigits(appliedStartTicks);
             if (snapSpec.d > 0) {
               snapSpec.requestedEnd = snapSpec.requestedT + snapSpec.d;
               var appliedEndTicks = targetKind === "clip" ? __secondsToTicks(snapSpec.requestedEnd) : __snapSequenceTicks(seq, __secondsToTicks(snapSpec.requestedEnd));
               snapSpec.d = __ticksToSeconds(appliedEndTicks - appliedStartTicks);
+              snapSpec.endTicks = __tickDigits(appliedEndTicks);
             }
           }
           var allowBeyondEnd = ${args.allow_beyond_end ? "true" : "false"};
@@ -286,7 +288,8 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
               if (spec.n !== null) marker.name = spec.n;
               if (spec.c !== null) marker.comments = spec.c;
               if (spec.k !== null) marker.setColorByIndex(spec.k);
-              if (spec.d > 0) marker.end = spec.t + spec.d;
+              var markerClock = __setMarkerRangeTicks(marker, spec.startTicks, spec.endTicks);
+              if (!markerClock.ok) return __batchFailure("Marker " + i + " did not retain its exact tick range (GUID " + String(marker.guid || "") + "); inspect it before retrying.", true);
             } catch (assignError) {
               return __batchFailure("Premiere created marker " + i + " but rejected its properties: " + assignError.toString(), true);
             }
@@ -304,7 +307,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
             if (spec.k !== null && (typeof actualColor !== "number" || !isFinite(actualColor))) unverifiedFields.push({ markerIndex: i, field: "color" });
             else if (spec.k !== null && actualColor !== spec.k) fieldProblems.push("color index reads back as " + actualColor);
             if (fieldProblems.length) return __batchFailure("Marker " + i + " at " + spec.t + "s was created, but " + fieldProblems.join("; ") + ".", true);
-            var createdMarker = { timeSeconds: actualStart, name: marker.name, comments: marker.comments, endSeconds: actualEnd, color: typeof actualColor === "number" && isFinite(actualColor) ? actualColor : null };
+            var createdMarker = { requestedTicks: __tickDigits(__secondsToTicks(spec.requestedT)), appliedTicks: spec.startTicks, storedTicks: markerClock.startTicks, storedEndTicks: markerClock.endTicks, timeSeconds: actualStart, name: marker.name, comments: marker.comments, endSeconds: actualEnd, color: typeof actualColor === "number" && isFinite(actualColor) ? actualColor : null };
             if (Math.abs(actualStart - spec.requestedT) > frameSeconds / 1000) { createdMarker.requestedSeconds = spec.requestedT; createdMarker.appliedSeconds = actualStart; }
             if (spec.requestedEnd !== undefined && Math.abs(actualEnd - spec.requestedEnd) > frameSeconds / 1000) { createdMarker.requestedEndSeconds = spec.requestedEnd; createdMarker.appliedEndSeconds = actualEnd; }
             created.push(createdMarker);
@@ -404,7 +407,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
         const scope = args.count_scope ?? "per_track";
         const script = buildToolScript(`
           var seq = __getCurrentActiveSequence();
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var everyNth = ${everyNth};
           var offset = ${offset};
           var perTrack = ${scope === "per_track" ? "true" : "false"};
@@ -522,7 +525,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
         const trackType = args.track_type ?? "both";
         const script = buildToolScript(`
           var seq = __getCurrentActiveSequence();
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var action = "${args.action}";
           var frames = ${frames};
           var trackIndexFilter = ${args.track_index === undefined ? "null" : args.track_index};
@@ -580,7 +583,9 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           if (target === null || isNaN(target)) return __error((detail || "Premiere did not provide a target position for " + action) + "; the playhead was not moved.");
           if (target < 0) target = 0;
           if (isFinite(endTicks) && endTicks > 0 && target > endTicks) target = endTicks;
-          seq.setPlayerPosition(String(Math.round(target)));
+          var targetDigits = __tickDigits(target);
+          if (!targetDigits) return __error("The target position for " + action + " is not a valid non-negative tick value; the playhead was not moved.");
+          seq.setPlayerPosition(targetDigits);
           var observed = parseFloat(seq.getPlayerPosition().ticks);
           if (Math.abs(observed - target) > frameTicks) {
             return __error("Premiere reports the playhead at " + __ticksToSeconds(observed) + "s instead of " + __ticksToSeconds(target) + "s after " + action + ".");
@@ -741,9 +746,11 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           output_path: { type: "string", maxLength: MAX_PATH_LENGTH, description: "Optional absolute .edl path to write. Requires approved_workspace_path; the file must not already exist. When omitted the EDL text is returned inline." },
           approved_workspace_path: { type: "string", maxLength: MAX_PATH_LENGTH, description: "Absolute existing directory that must contain output_path. Required with output_path." },
           timeout_minutes: { type: "number", minimum: 1, maximum: 240, description: "Maximum wait for Premiere timeline readback (default: 30 minutes)." },
+          return_content: { type: "boolean", description: "Include the per-event list and reel list in the result (default true). With output_path, false returns only the path, event count, record duration, checksum and validation, which keeps long EDLs out of the conversation." },
         },
       },
       handler: async (args: {
+        return_content?: boolean;
         sequence_id?: string;
         track_type?: "video" | "audio";
         track_index?: number;
@@ -769,6 +776,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           const hasOutput = args.output_path !== undefined;
           if (hasOutput && args.approved_workspace_path === undefined) throw new Error("approved_workspace_path is required when output_path is provided");
           if (!hasOutput && args.approved_workspace_path !== undefined) throw new Error("approved_workspace_path is only accepted together with output_path");
+          if (!hasOutput && args.return_content === false) throw new Error("return_content: false needs output_path, because the EDL text is otherwise the result");
           target = hasOutput ? resolveContainedOutputPath(args.approved_workspace_path, args.output_path) : null;
           if (target && path.extname(target).toLowerCase() !== ".edl") throw new Error("output_path must use the .edl extension");
         } catch (error) {
@@ -844,12 +852,16 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           });
           const bytes = Buffer.byteLength(exported.edl, "utf8");
           const { edl, ...summary } = exported;
+          const lastEvent = exported.events[exported.events.length - 1];
+          const recordDurationSeconds = lastEvent ? Number((lastEvent.record_out_seconds - exported.record_start_seconds).toFixed(6)) : 0;
           if (target) {
             writeFileSync(target, edl, { encoding: "utf8", flag: "wx" });
+            const { events, reels, ...compact } = summary;
             return {
               success: true,
               data: {
-                ...summary,
+                ...(args.return_content === false ? { ...compact, reel_count: reels.length, content_omitted: true } : summary),
+                record_duration_seconds: recordDurationSeconds,
                 written: true,
                 output_path: target,
                 bytes,

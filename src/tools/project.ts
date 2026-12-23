@@ -3,7 +3,9 @@ import {
   buildToolScript,
   escapeForExtendScript,
 } from "../bridge/script-builder.js";
-import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
+import { runWithExpectedProject, runWithExpectedHostTarget } from "../bridge/project-guard.js";
+import { runWithUndoTracking } from "../bridge/undo-tracking.js";
+import { sendCommand, withBridgeWorkflow, BridgeOptions } from "../bridge/file-bridge.js";
 import { applyScratchDisks } from "./scratch-disks.js";
 
 const PROJECT_PANEL_METADATA_MIN_CHARS = 256;
@@ -19,14 +21,14 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var project = app.project;
-          if (!project) return __error("No project is open");
+          if (!project) return __refuse("No project is open");
           var projectPath = String(project.path || "");
           if (!projectPath) {
-            return __error("This project has no saved path; use save_project_as. Premiere was not asked to save.");
+            return __refuse("This project has no saved path; use save_project_as. Premiere was not asked to save.");
           }
           var outputFile = new File(projectPath);
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The project directory does not exist: " + outputFile.parent + "; Premiere was not asked to save.");
+            return __refuse("The project directory does not exist: " + outputFile.parent + "; Premiere was not asked to save.");
           }
           function saveFileEvidence(file) {
             try {
@@ -61,10 +63,11 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
 
     save_project_as: {
       description:
-        "Save the current project to a new .prproj path. Premiere then has the NEW copy open and closes the original, so later edits go to the copy; the result reports both paths. Fails when Premiere writes no file or leaves a pre-existing path unchanged. Use open_project to return to the original.",
+        "Save the current project to a new .prproj path. Existing outputs require overwrite true. Premiere then has the NEW copy open and closes the original, so later edits go to the copy; the result reports both paths. Fails when Premiere writes no file or leaves a pre-existing path unchanged. Use open_project to return to the original.",
       parameters: {
         type: "object" as const,
         properties: {
+          overwrite: { type: "boolean", description: "Explicitly allow replacing an existing output file (default: false)." },
           path: {
             type: "string",
             description:
@@ -73,25 +76,26 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         },
         required: ["path"],
       },
-      handler: async (args: { path: string }) => {
+      handler: async (args: { path: string; overwrite?: boolean }) => {
         if (typeof args.path !== "string" || !/\.prproj$/i.test(args.path.trim())) {
           return { success: false, error: "path must be a .prproj file path" };
         }
         const target = escapeForExtendScript(args.path.trim());
         const script = buildToolScript(`
           var project = app.project;
-          if (!project) return __error("No project is open");
+          if (!project) return __refuse("No project is open");
           var previousPath = String(project.path || "");
           if (__normProjectPath(previousPath) === __normProjectPath("${target}")) {
-            return __error("That is the current project's own path; use save_project instead.");
+            return __refuse("That is the current project's own path; use save_project instead.");
           }
           var outputFile = new File("${target}");
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The Save As directory does not exist: " + outputFile.parent);
+            return __refuse("The Save As directory does not exist: " + outputFile.parent);
           }
+          if (outputFile.exists && ${args.overwrite !== true}) return __refuse("Output already exists; choose a new path or explicitly set overwrite true. Save As was not attempted.");
           var existedBefore = !!outputFile.exists;
           var lengthBefore = existedBefore ? Number(outputFile.length) : -1;
-          if (existedBefore && !isFinite(lengthBefore)) return __error("Cannot read the existing output size; Save As was not attempted.");
+          if (existedBefore && !isFinite(lengthBefore)) return __refuse("Cannot read the existing output size; Save As was not attempted.");
           function readModified(file) {
             try {
               var modified = file.modified;
@@ -206,7 +210,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { sequence_id: string }) => {
         const script = buildToolScript(`
           var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}");
-          if (!seq) return __error("Sequence not found: ${escapeForExtendScript(args.sequence_id)}");
+          if (!seq) return __refuse("Sequence not found: ${escapeForExtendScript(args.sequence_id)}");
           app.project.activeSequence = seq;
           var active = __getCurrentActiveSequence();
           if (!active || String(active.sequenceID) !== String(seq.sequenceID)) {
@@ -257,10 +261,10 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
           if (expectedIndex !== null) {
             var currentIndex = __readUndoIndex();
             if (currentIndex === null || typeof currentIndex === "undefined" || isNaN(Number(currentIndex))) {
-              return __jsonStringify({ success: false, error: "Premiere did not expose undoStackIndex; undo was not attempted", data: { expectedUndoStackIndex: expectedIndex } });
+              return __jsonStringify({ success: false, error: "Premiere did not expose undoStackIndex; undo was not attempted", data: { expectedUndoStackIndex: expectedIndex, mutationOutcome: "not_applied", timelineChanged: false } });
             }
             if (currentIndex !== expectedIndex) {
-              return __jsonStringify({ success: false, error: "Premiere's undo stack is at " + currentIndex + ", not the expected " + expectedIndex + ": the undo-stack position changed since that call (actions were undone or recorded), so undo was not attempted.", data: { undoStackIndex: currentIndex, expectedUndoStackIndex: expectedIndex } });
+              return __jsonStringify({ success: false, error: "Premiere's undo stack is at " + currentIndex + ", not the expected " + expectedIndex + ": the undo-stack position changed since that call (actions were undone or recorded), so undo was not attempted.", data: { undoStackIndex: currentIndex, expectedUndoStackIndex: expectedIndex, mutationOutcome: "not_applied", timelineChanged: false } });
             }
           }
           var outcome = __qeUndoSteps("undo", ${count}, ${args.acknowledge_untracked_markers === true ? "true" : "false"});
@@ -365,11 +369,19 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           var requestedPath = "${escapeForExtendScript(requestedPath)}";
           function __normalizedProjectPath(path) {
-            return String(path || "").replace(/\\\\/g, "/").toLowerCase();
+            return __hostPathKey(path);
           }
           var beforePath = app.project ? String(app.project.path || "") : "";
           if (__normalizedProjectPath(beforePath) === __normalizedProjectPath(requestedPath)) {
             return __error("A project is already open at " + requestedPath + "; choose a new .prproj file path instead.");
+          }
+          try {
+            var requestedFolder = new File(requestedPath).parent;
+            if (!requestedFolder || requestedFolder.exists !== true) {
+              return __error("The project directory does not exist or could not be read for " + requestedPath + "; no project creation was attempted.", { mutationOutcome: "not_applied", timelineChanged: false });
+            }
+          } catch (folderReadError) {
+            return __error("The project directory could not be read for " + requestedPath + "; no project creation was attempted.", { mutationOutcome: "not_applied", timelineChanged: false });
           }
           // A new project has its own undo stack; do not report a count across it.
           __undoStart = null;
@@ -398,7 +410,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
 
     close_project: {
       description:
-        "Close an open Premiere Pro project: the active one, or the open project at project_path. Verifies it is no longer open and reports which project is active afterwards.",
+        "Close an open Premiere Pro project: the active one, or the open project at project_path. Captures the close reply without reading torn-down project objects, then verifies closure and the active project in a separate read-only call. An unreadable verification remains committed_unverified; a native close that never returns remains unknown.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -419,31 +431,54 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
           : `var project = app.project; if (!project) return __error("No project is open");`;
         const script = buildToolScript(`
           ${lookup}
-          var name = project.name;
+          var name = String(project.name || "");
           var path = String(project.path || "");
-          // Closing leaves a different (or no) project active; no undo count applies.
+          var documentId = String(project.documentID || "");
+          if (!path && !documentId) return __error("Project identity is unreadable; nothing was closed.");
+          // No project-scoped object may be read after closeDocument returns.
           __undoStart = null;
           var closed = project.closeDocument(${save ? "1" : "0"}, 0);
-          if (__findOpenProject(path)) {
-            return __error("Premiere did not close " + path + (closed === false ? " (closeDocument returned false)" : "") + ".");
-          }
-          return __result({
-            closed: true,
-            verified: true,
-            name: name,
-            path: path,
-            saved: ${save},
-            activeProjectPath: app.project ? String(app.project.path || "") : null,
-            openProjects: __openProjectPaths()
-          });
+          return __jsonStringify({ success: true, data: { closeRequested: true, closed: null,
+            verified: false, outcome: "committed_unverified", name: name, path: path,
+            documentId: documentId, saved: ${save}, closeAccepted: closed === true ? true : (closed === false ? false : null) } });
         `);
-        return sendCommand(script, bridgeOptions);
+        return withBridgeWorkflow(bridgeOptions, async () => {
+          // Closing the last project unloads the visible panel mid-command; the
+          // headless connector engine survives the close and can reply.
+          const result = await sendCommand(script, { ...bridgeOptions, mutating: true, mutationOnTimeout: true, hostEngine: "headless" });
+          if (!result.success) return result;
+          const data = result.data as { closeRequested?: boolean; path?: string; documentId?: string };
+          if (data?.closeRequested !== true || typeof data.path !== "string" || typeof data.documentId !== "string") return result;
+          // Closure deliberately changes the active project. Only this read-only
+          // observation clears the old active-project and target guards.
+          const verification = runWithExpectedProject(undefined, () => runWithExpectedHostTarget(undefined, () => runWithUndoTracking(false, () => buildToolScript(`
+            var targetPath = "${escapeForExtendScript(data.path!)}", targetId = "${escapeForExtendScript(data.documentId!)}";
+            var projects = app.projects;
+            if (!projects || typeof projects.numProjects !== "number" || !isFinite(projects.numProjects) || projects.numProjects < 0 || Math.floor(projects.numProjects) !== projects.numProjects || projects.numProjects > 256) return __refuse("Open project collection is unreadable");
+            var paths = [], stillOpen = false;
+            for (var i = 0; i < projects.numProjects; i++) {
+              var candidate = projects[i], candidatePath = String(candidate.path || ""), candidateId = String(candidate.documentID || "");
+              paths.push(candidatePath);
+              if ((targetPath && __normProjectPath(candidatePath) === __normProjectPath(targetPath)) || (targetId && candidateId === targetId)) stillOpen = true;
+            }
+            var active = app.project;
+            return __result({ closed: !stillOpen, activeProjectPath: active ? String(active.path || "") : null, openProjects: paths });
+          `))));
+          let observed;
+          try { observed = await sendCommand(verification, { ...bridgeOptions, mutating: false, mutationOnTimeout: false, timeoutMs: Math.min(bridgeOptions.timeoutMs || 5000, 5000) }); }
+          catch (error) { observed = { success: false, error: String(error) }; }
+          if (!observed.success) return { success: true, data: { ...data, closed: null, verified: false, outcome: "committed_unverified", verificationError: observed.error || "Independent close verification unavailable" } };
+          const state = observed.data as { closed?: boolean; activeProjectPath?: string | null; openProjects?: string[] };
+          if (state?.closed !== true && state?.closed !== false) return { success: true, data: { ...data, closed: null, verified: false, outcome: "committed_unverified", verificationError: "Independent close verification returned no closure state" } };
+          const receipt = { ...data, ...state, verified: state.closed === true, outcome: state.closed ? "verified" : "failed" };
+          return state.closed ? { success: true, data: receipt } : { success: false, error: "Premiere still reports the requested project open.", data: receipt };
+        });
       },
     },
 
     import_ae_comps: {
       description:
-        "Import After Effects compositions from an .aep file, failing closed when the file does not exist or when the target bin gains no items.",
+        "Import After Effects compositions from an .aep file as Dynamic Link clips, failing closed when the file does not exist or when the target bin gains no items. Returns each new item's nodeId and name for placement (add_to_timeline, replace_clip). With comp_names the result is verified only when every requested composition is read back by name and source .aep. Importing all comps verifies the target-bin item-count increase only, because the expected set is unknown; its items list is informational and is omitted when the bin's items cannot be read.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -474,7 +509,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         }
         const aePath = escapeForExtendScript(args.ae_project_path);
         const binLookup = args.target_bin
-          ? `var targetBin = __findProjectItem("${escapeForExtendScript(args.target_bin)}"); if (!targetBin) return __error("Bin not found");`
+          ? `var targetBin = __findBin("${escapeForExtendScript(args.target_bin)}"); if (!targetBin) return __error(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found");`
           : `var targetBin = app.project.rootItem;`;
         // The After Effects import calls report nothing observable, so the file must
         // exist before the call and the target bin must actually gain items after it.
@@ -487,13 +522,40 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             if (!targetBin.children) {
               return __error("The target bin does not expose a children collection, so an After Effects import cannot be verified.");
             }
-            var beforeItems = targetBin.children.numItems;
+            var beforeItems = null;
+            try { beforeItems = targetBin.children.numItems; } catch (countError) {}
+            if (typeof beforeItems !== "number" || !isFinite(beforeItems) || beforeItems < 0 || Math.floor(beforeItems) !== beforeItems) {
+              return __error("The target bin item count could not be read reliably. No compositions were imported.", { verified: false, mutationOutcome: "not_applied", projectChanged: false });
+            }
+            // Item identities let callers place the new comps; null when the bin's items cannot be read.
+            var beforeIds = {};
+            try {
+              for (var bi = 0; bi < beforeItems; bi++) beforeIds[String(targetBin.children[bi].nodeId)] = true;
+            } catch (childReadError) { beforeIds = null; }
         `;
         const verify = (importedDescription: string) => `
-            var afterItems = targetBin.children.numItems;
+            var afterItems = null;
+            try { afterItems = targetBin.children.numItems; } catch (countError) {}
+            if (typeof afterItems !== "number" || !isFinite(afterItems) || afterItems < 0 || Math.floor(afterItems) !== afterItems) {
+              return __error("The import ran, but the target bin item count could not be read reliably afterwards. Inspect the bin before retrying.", { imported: null, verified: false, outcome: "committed_unverified", binItemsBefore: beforeItems, binItemsAfter: null });
+            }
             var addedItems = afterItems - beforeItems;
             if (addedItems <= 0) {
               return __error("Premiere reported no error, but the target bin gained no items, so ${importedDescription} were not imported from ${aePath}.");
+            }
+            // Return the new items so callers can place them without searching the bin.
+            var items = null;
+            if (beforeIds) {
+              try {
+                items = [];
+                for (var ai = 0; ai < afterItems; ai++) {
+                  var addedItem = targetBin.children[ai];
+                  if (beforeIds[String(addedItem.nodeId)]) continue;
+                  var addedPath = "";
+                  try { addedPath = addedItem.getMediaPath ? String(addedItem.getMediaPath()) : ""; } catch (mediaPathError) {}
+                  items.push({ nodeId: String(addedItem.nodeId), name: String(addedItem.name), fromProject: addedPath !== "" && new File(addedPath).fsName === aeFile.fsName });
+                }
+              } catch (itemReadError) { items = null; }
             }
         `;
 
@@ -503,20 +565,38 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             .join(", ");
           const script = buildToolScript(`
             ${preflight}
+            if (!beforeIds) {
+              return __error("The target bin's items could not be read, so the requested compositions could not be verified by name. No compositions were imported.", { verified: false, mutationOutcome: "not_applied", projectChanged: false });
+            }
             try {
               app.project.importAEComps("${aePath}", [${comps}], targetBin);
             } catch (importError) {
               return __error("Premiere could not import the requested After Effects compositions: " + importError.toString());
             }
             ${verify("the requested compositions")}
+            var requested = [${comps}];
+            var verified = items !== null;
+            for (var ri = 0; verified && ri < requested.length; ri++) {
+              var found = false;
+              for (var ii = 0; ii < items.length; ii++) {
+                if (items[ii].fromProject && items[ii].name.indexOf(requested[ri] + "/") === 0) found = true;
+              }
+              if (!found) verified = false;
+            }
+            var verificationText = verified
+              ? "Each requested composition was read back as a new bin item from this .aep (by name and media path); rendered content is not verified."
+              : "The bin gained items, but not every requested composition could be matched by name and media path; inspect items before relying on them.";
             return __result({
               imported: true,
-              verified: true,
-              comps: [${comps}],
+              verified: verified,
+              outcome: verified ? "verified" : "committed_unverified",
+              comps: requested,
+              items: items || [],
               addedItems: addedItems,
               binItemsBefore: beforeItems,
               binItemsAfter: afterItems,
-              verification: "Target-bin item-count increase only; composition identity and rendered content are not verified."
+              verification: verificationText,
+              verificationScope: verificationText
             });
           `);
           return sendCommand(script, bridgeOptions);
@@ -533,10 +613,12 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
               imported: true,
               verified: true,
               allComps: true,
+              items: items || undefined,
               addedItems: addedItems,
               binItemsBefore: beforeItems,
               binItemsAfter: afterItems,
-              verification: "Target-bin item-count increase only; composition identity and rendered content are not verified."
+              verification: "Target-bin item-count increase only; composition identity and rendered content are not verified.",
+              verificationScope: "Target-bin item-count increase only; composition identity and rendered content are not verified."
             });
           `);
           return sendCommand(script, bridgeOptions);
@@ -545,7 +627,8 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
     },
 
     delete_bin: {
-      description: "Delete a bin (folder) from the project panel",
+      description:
+        "Delete a bin (folder) and everything inside it from the project panel, and read back that it is gone. Deleting a bin also removes its media's clips from every sequence and deletes sequences stored in the bin, so a bin whose contents are used on a timeline — including a Sequences bin whose media lives elsewhere — is refused unless confirm_remove_from_sequences is true; the refusal lists the sequences and tracks (see find_item_usages). Bins holding offline media are refused unless allow_offline is true.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -553,21 +636,37 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             type: "string",
             description: "Name or node ID of the bin to delete",
           },
+          confirm_remove_from_sequences: {
+            type: "boolean",
+            description: "Delete even when something inside the bin is used in a sequence, which also removes those timeline clips (default: false).",
+          },
+          allow_offline: {
+            type: "boolean",
+            description: "Also delete a bin that holds offline (missing-media) items. Premiere can open a modal while deleting missing media, which blocks every later bridge command until it is closed (default: false).",
+          },
         },
         required: ["bin_id"],
       },
-      handler: async (args: { bin_id: string }) => {
+      handler: async (args: { bin_id: string; confirm_remove_from_sequences?: boolean; allow_offline?: boolean }) => {
         const script = buildToolScript(`
           var bin = __findProjectItem("${escapeForExtendScript(args.bin_id)}");
-          if (!bin) return __error("Bin not found: ${escapeForExtendScript(args.bin_id)}");
-          if (bin.type !== 2) return __error("Item is not a bin");
+          if (!bin) return __refuse("Bin not found: ${escapeForExtendScript(args.bin_id)}");
+          if (bin.type !== 2) return __refuse("Item is not a bin");
           var nodeId = String(bin.nodeId);
           var name = bin.name;
+          var usage = __projectItemUsage(bin);
+          if (usage.clips > 0 && ${args.confirm_remove_from_sequences === true ? "false" : "true"}) {
+            return __jsonStringify({ success: false, error: name + " holds media used by " + usage.clips + " timeline clip(s) in " + usage.sequences.join(", ") + ". Deleting the bin would remove those clips too, and this cannot be undone here, so nothing was deleted. Move the used items out first, or pass confirm_remove_from_sequences: true.", data: { code: "ITEM_IN_USE", usages: usage.details, mutationOutcome: "not_applied", timelineChanged: false } });
+          }
+          var offline = __offlineItemsIn(bin);
+          if (offline.length > 0 && ${args.allow_offline === true ? "false" : "true"}) {
+            return __jsonStringify({ success: false, error: name + " holds offline media: " + offline.join(", ") + ". Premiere can open a modal while deleting missing media, which blocks the bridge, so nothing was deleted. Use organize_project_items_uxp with action 'remove', delete it in the Project panel, or pass allow_offline: true.", data: { code: "ITEM_OFFLINE", offlineItems: offline, mutationOutcome: "not_applied", timelineChanged: false } });
+          }
           bin.deleteBin();
           if (__findProjectItem(nodeId)) {
             return __error("Premiere did not remove bin: " + name + ". The deletion is not reported as successful.");
           }
-          return __result({ deleted: true, verified: true, name: name, nodeId: nodeId });
+          return __result({ deleted: true, verified: true, name: name, nodeId: nodeId, timelineClipsRemoved: usage.clips, sequencesChanged: usage.sequences });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -592,8 +691,8 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { bin_id: string; new_name: string }) => {
         const script = buildToolScript(`
           var bin = __findProjectItem("${escapeForExtendScript(args.bin_id)}");
-          if (!bin) return __error("Bin not found: ${escapeForExtendScript(args.bin_id)}");
-          if (bin.type !== 2) return __error("Item is not a bin");
+          if (!bin) return __refuse("Bin not found: ${escapeForExtendScript(args.bin_id)}");
+          if (bin.type !== 2) return __refuse("Item is not a bin");
           var oldName = bin.name;
           bin.renameBin("${escapeForExtendScript(args.new_name)}");
           if (String(bin.name) !== "${escapeForExtendScript(args.new_name)}") return __error("Premiere kept the bin name " + bin.name + ".");
@@ -691,13 +790,13 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       parameters: {},
       handler: async () => {
         const script = buildToolScript(`
-          if (!app.encoder || typeof app.encoder.startBatch !== "function") return __error("Adobe Media Encoder is not available");
+          if (!app.encoder || typeof app.encoder.startBatch !== "function") return __refuse("Adobe Media Encoder is not available");
           try {
             var startResult = app.encoder.startBatch();
             // Premiere reports an accepted batch-start request as 1/true.
-            if (startResult !== 1 && startResult !== true) return __error("Adobe Media Encoder did not accept the start request.");
+            if (startResult !== 1 && startResult !== true) return __refuse("Adobe Media Encoder did not accept the start request.");
           } catch (e) {
-            return __error("Adobe Media Encoder rejected the start request: " + e.message);
+            return __refuse("Adobe Media Encoder rejected the start request: " + e.message);
           }
           return __result({
             requested: true,
@@ -783,7 +882,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
           .join(", ");
         const script = buildToolScript(`
           var sourceProject = new File("${escapeForExtendScript(args.project_path)}");
-          if (!sourceProject.exists) return __error("Source Premiere project does not exist: " + sourceProject.fsName);
+          if (!sourceProject.exists) return __refuse("Source Premiere project does not exist: " + sourceProject.fsName);
           var beforeIds = {};
           for (var beforeIndex = 0; beforeIndex < app.project.sequences.numSequences; beforeIndex++) {
             beforeIds[String(app.project.sequences[beforeIndex].sequenceID)] = true;
@@ -931,7 +1030,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
 
     import_fcp_xml: {
       description:
-        "Import a Final Cut Pro XML file. Default mode new_project opens it as a new Premiere project: app.openFCPXML(path, projPath) requires a destination project path, and verified is true only when that destination exists as a file and Premiere has that exact path open. Mode into_open_project instead imports the XML into the currently open project with project.importFiles and succeeds only when the sequence count grew; the XML also brings its own clips, which can duplicate existing items.",
+        "Import a Final Cut Pro XML file. Default mode new_project opens it as a new Premiere project: app.openFCPXML(path, projPath) requires a destination project path, and verified is true only when that destination exists as a file and Premiere has that exact path open. Mode into_open_project instead imports the XML into the currently open project with project.importFiles and succeeds only when the sequence count grew; the XML also brings its own clips, which can duplicate existing items, or Premiere can link them to existing items that point at the same media. That mode reports reusedItems (pre-existing project items and their bins that the new sequences use), so a later bin cleanup does not silently empty the new timelines.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -965,21 +1064,65 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         }
         if (args.mode === "into_open_project") {
           const binLookup = args.target_bin
-            ? `var targetBin = __findProjectItem("${escapeForExtendScript(args.target_bin)}");
-               if (!targetBin) return __error("Bin not found: ${escapeForExtendScript(args.target_bin)}");`
+            ? `var targetBin = __findBin("${escapeForExtendScript(args.target_bin)}");
+               if (!targetBin) return __error(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found: ${escapeForExtendScript(args.target_bin)}");`
             : `var targetBin = app.project.rootItem;`;
           const intoScript = buildToolScript(`
             var xmlFile = new File("${escapeForExtendScript(args.path)}");
-            if (!xmlFile.exists) return __error("FCP XML file not found on disk: ${escapeForExtendScript(args.path)}");
-            if (!app.project) return __error("No open project to import into");
+            if (!xmlFile.exists) return __refuse("FCP XML file not found on disk: ${escapeForExtendScript(args.path)}");
+            if (!app.project) return __refuse("No open project to import into");
             ${binLookup}
             var sequencesBefore = app.project.sequences.numSequences;
+            // Premiere can link the XML's clips to project items that already
+            // point at the same media instead of importing new ones. Record which
+            // items existed (and where) so the reuse can be reported: deleting the
+            // old bin later would also remove the new sequences' clips.
+            var existingItems = {};
+            var walk = function (bin, binPath) {
+              var count = __childCount(bin);
+              for (var w = 0; w < count; w++) {
+                var child = __childAt(bin, w);
+                if (!child) continue;
+                if (__isBinItem(child)) walk(child, binPath + "/" + child.name);
+                else existingItems[String(child.nodeId)] = binPath || "/";
+              }
+            };
+            walk(app.project.rootItem, "");
+            var sequenceIdsBefore = {};
+            for (var sb = 0; sb < sequencesBefore; sb++) sequenceIdsBefore[String(app.project.sequences[sb].sequenceID)] = true;
             var importReturned = app.project.importFiles([xmlFile.fsName], true, targetBin, false);
             var sequencesAfter = app.project.sequences.numSequences;
             if (!(sequencesAfter > sequencesBefore)) {
               return __jsonStringify({ success: false, error: "Premiere did not add a sequence from the FCP XML; nothing verifiable was imported.", data: { importReturned: !!importReturned, sequencesBefore: sequencesBefore, sequencesAfter: sequencesAfter } });
             }
-            return __result({ imported: true, verified: true, mode: "into_open_project", newSequences: sequencesAfter - sequencesBefore, sequenceCount: sequencesAfter, targetBin: targetBin.name });
+            var reused = [];
+            var reusedSeen = {};
+            var newClipItems = {};
+            var newSequenceNames = [];
+            for (var sa = 0; sa < sequencesAfter; sa++) {
+              var importedSeq = app.project.sequences[sa];
+              if (sequenceIdsBefore[String(importedSeq.sequenceID)]) continue;
+              newSequenceNames.push(String(importedSeq.name));
+              var trackGroups = [importedSeq.videoTracks, importedSeq.audioTracks];
+              for (var tg = 0; tg < trackGroups.length; tg++) {
+                for (var tt = 0; tt < trackGroups[tg].numTracks; tt++) {
+                  var importedClips = trackGroups[tg][tt].clips;
+                  for (var ic = 0; ic < importedClips.numItems; ic++) {
+                    var clipItem = null;
+                    try { clipItem = importedClips[ic].projectItem; } catch (eItem) {}
+                    if (!clipItem) continue;
+                    var clipItemId = String(clipItem.nodeId);
+                    if (existingItems[clipItemId] === undefined) { newClipItems[clipItemId] = true; continue; }
+                    if (reusedSeen[clipItemId] || reused.length >= 200) continue;
+                    reusedSeen[clipItemId] = true;
+                    reused.push({ nodeId: clipItemId, name: String(clipItem.name), bin: existingItems[clipItemId] });
+                  }
+                }
+              }
+            }
+            var newItemCount = 0;
+            for (var nk in newClipItems) if (newClipItems.hasOwnProperty(nk)) newItemCount++;
+            return __result({ imported: true, verified: true, mode: "into_open_project", newSequences: sequencesAfter - sequencesBefore, newSequenceNames: newSequenceNames, sequenceCount: sequencesAfter, targetBin: targetBin.name, reusedItems: reused, reusedItemCount: reused.length, newClipItemCount: newItemCount, reuseNote: reused.length > 0 ? "The new sequences use project items that existed before this import. Deleting those items or their bins also removes these clips; check with find_item_usages first." : "No pre-existing project items are used by the new sequences." });
           `);
           return sendCommand(intoScript, bridgeOptions);
         }
@@ -1125,7 +1268,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { enabled: boolean }) => {
         const script = buildToolScript(`
           if (!app.project || typeof app.project.setEnableTranscodeOnIngest !== "function") {
-            return __error("This Premiere build does not expose setEnableTranscodeOnIngest; no change was attempted.");
+            return __refuse("This Premiere build does not expose setEnableTranscodeOnIngest; no change was attempted.");
           }
           var hostReturn;
           try { hostReturn = app.project.setEnableTranscodeOnIngest(${args.enabled ? 1 : 0}); }
@@ -1145,7 +1288,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var bin = app.project.getInsertionBin();
-          if (!bin) return __error("No insertion bin found");
+          if (!bin) return __refuse("No insertion bin found");
           return __result({ name: bin.name, nodeId: bin.nodeId, treePath: bin.treePath });
         `);
         return sendCommand(script, bridgeOptions);
@@ -1181,7 +1324,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var meta = app.project.getProjectPanelMetadata();
-          if (!meta) return __error("Could not retrieve project panel metadata");
+          if (!meta) return __refuse("Could not retrieve project panel metadata");
           var text = String(meta);
           var maxChars = ${maxChars};
           var totalChars = text.length;

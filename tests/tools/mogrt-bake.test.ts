@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -13,6 +13,38 @@ import {
   templateKind,
   writeZip,
 } from "../../src/tools/mogrt-bake.js";
+
+const archiveFault = vi.hoisted(() => ({ phase: "" as "" | "write" | "rename" | "collision", stages: new Map<number, string>(), collisionPath: "" }));
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  return {
+    ...actual,
+    openSync: (path: string, flags: string | number, mode?: number) => {
+      if (String(path).endsWith(".tmp") && archiveFault.phase === "collision") {
+        actual.writeFileSync(path, "unrelated stage", { mode: 0o600, flag: "wx" });
+        archiveFault.collisionPath = path;
+        throw Object.assign(new Error("archive collision"), { code: "EEXIST" });
+      }
+      const descriptor = actual.openSync(path, flags, mode);
+      if (String(path).endsWith(".tmp")) archiveFault.stages.set(descriptor, path);
+      return descriptor;
+    },
+    closeSync: (descriptor: number) => { archiveFault.stages.delete(descriptor); actual.closeSync(descriptor); },
+    writeFileSync: (file: string | number, bytes: any, options: any) => {
+      const path = typeof file === "number" ? archiveFault.stages.get(file) : file;
+      if (path?.endsWith(".tmp") && archiveFault.phase === "write") {
+        actual.writeFileSync(file, bytes.subarray(0, 7), options);
+        throw new Error("archive write fault");
+      }
+      actual.writeFileSync(file, bytes, options);
+    },
+    renameSync: (from: string, to: string) => {
+      if (String(from).endsWith(".tmp") && archiveFault.phase === "rename") throw new Error("archive rename fault");
+      actual.renameSync(from, to);
+    },
+  };
+});
+afterEach(() => { archiveFault.phase = ""; archiveFault.collisionPath = ""; });
 
 const workspace = mkdtempSync(join(tmpdir(), "mogrt-bake-"));
 afterAll(() => rmSync(workspace, { recursive: true, force: true }));
@@ -116,6 +148,36 @@ describe("bakePremiereTitle", () => {
     expect(readPremiereTitleText(again.path)).toEqual(["Beta", "Alpha"]);
   });
 
+  it.each(["write", "rename"] as const)("cleans its owned staging archive after a %s failure and preserves cached bytes", (phase) => {
+    const directory = join(workspace, `archive-failure-${phase}`);
+    const wanted = bakePremiereTitle(lowerThird, ["Wanted", "Text"], directory);
+    const other = bakePremiereTitle(lowerThird, ["Other", "Text"], join(workspace, `other-${phase}`));
+    writeFileSync(wanted.path, readFileSync(other.path));
+    const before = readFileSync(wanted.path);
+    archiveFault.phase = phase;
+    expect(() => bakePremiereTitle(lowerThird, ["Wanted", "Text"], directory)).toThrow(`archive ${phase} fault`);
+    expect(readFileSync(wanted.path)).toEqual(before);
+    expect(readdirSync(directory).filter(name => name.endsWith(".tmp"))).toEqual([]);
+    expect(archiveFault.stages.size).toBe(0);
+    archiveFault.phase = "";
+    const retry = bakePremiereTitle(lowerThird, ["Wanted", "Text"], directory);
+    expect(retry.checks.every(check => check.actual === check.expected)).toBe(true);
+  });
+
+  it("preserves an unrelated staging archive when exclusive creation collides", () => {
+    archiveFault.phase = "collision";
+    expect(() => bakePremiereTitle(lowerThird, ["Collision", "Text"], join(workspace, "archive-collision"))).toThrow("archive collision");
+    expect(readFileSync(archiveFault.collisionPath, "utf8")).toBe("unrelated stage");
+    expect(archiveFault.stages.size).toBe(0);
+  });
+
+  it("refuses a linked cache directory instead of writing outside its private cache", () => {
+    const outside = join(workspace, "outside-cache"), link = join(workspace, "linked-cache");
+    mkdirSync(outside);
+    symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+    expect(() => bakePremiereTitle(lowerThird, ["Role", "Name"], link)).toThrow(/symbolic link|junction/);
+  });
+
   it("fills a partial set of lines and leaves the other layer's default text", () => {
     const { path } = bakePremiereTitle(lowerThird, ["Only role"], outDir);
     expect(readPremiereTitleText(path)).toEqual(["Your Name Here", "Only role"]);
@@ -149,5 +211,47 @@ describe("readZipEntries size limits", () => {
 
   it("refuses entries whose total exceeds the cap, even when each is under the per-entry cap", () => {
     expect(() => readZipEntries(archive, 4096, 5000)).toThrow(/over the 5000-byte limit/);
+  });
+});
+
+describe("bakePremiereTitle with untouched fields", () => {
+  const outDir = join(workspace, "titles-untouched");
+  const lowerThird = premiereTemplate(join(workspace, "Untouched Lower Third.mogrt"), ["Second Line is Smaller", "Your Name Here"], ["Your Name Here", "Second Line is Smaller"]);
+
+  it("leaves a null field's layer and localized definition values unchanged and only checks written fields", () => {
+    const result = bakePremiereTitle(lowerThird, [null, "Name"], outDir, () => "cap");
+    expect(result.checks).toEqual([{ index: 1, expected: "Name", actual: "Name" }]);
+    expect(readPremiereTitleText(result.path)).toEqual(["Name", "Second Line is Smaller"]);
+    const definition = JSON.parse(readZipEntry(readFileSync(result.path), "definition.json")!.toString("utf8").replace(/^﻿/, ""));
+    const texts = definition.clientControls.filter((c: { type: number }) => c.type === 6).map((c: { value: { strDB: Array<{ str: string }> } }) => c.value.strDB.map((e) => e.str));
+    expect(texts).toEqual([["Second Line is Smaller", "fr-Second Line is Smaller"], ["Name", "Name"]]);
+  });
+
+  it("reserves a layer for each skipped field so duplicate default text still lands in the right layer", () => {
+    const twins = premiereTemplate(join(workspace, "Twin Defaults.mogrt"), ["Text", "Text"], ["Text", "Text"]);
+    const result = bakePremiereTitle(twins, [null, "Second"], outDir, () => "cap");
+    expect(readPremiereTitleText(result.path)).toEqual(["Text", "Second"]);
+  });
+
+  it("refuses to guess in strict mode when a written field's default text matches several layers", () => {
+    const twins = premiereTemplate(join(workspace, "Twin Strict.mogrt"), ["Text", "Text"], ["Text", "Text"]);
+    expect(() => bakePremiereTitle(twins, [null, "Second"], outDir, () => "cap", { strictLayerMapping: true })).toThrow(/ambiguous/);
+    const distinct = bakePremiereTitle(lowerThird, [null, "Name"], outDir, () => "cap", { strictLayerMapping: true });
+    expect(distinct.checks[0].actual).toBe("Name");
+  });
+
+  it("does not let a skipped field claim the uniquely matching named layer", () => {
+    const edited = premiereTemplate(join(workspace, "Edited Defaults.mogrt"), ["Old Role", "Name Here"], ["Name Here", "Other"]);
+    const result = bakePremiereTitle(edited, [null, "Ada"], outDir, () => "cap", { strictLayerMapping: true });
+    expect(readPremiereTitleText(result.path)).toEqual(["Ada", "Other"]);
+  });
+
+  it("refuses a single matching layer when several controls share its default", () => {
+    const mismatched = premiereTemplate(join(workspace, "Twin Controls.mogrt"), ["Text", "Text"], ["Text", "Other"]);
+    expect(() => bakePremiereTitle(mismatched, [null, "Second"], outDir, () => "cap", { strictLayerMapping: true })).toThrow(/ambiguous/);
+  });
+
+  it("rejects a request that writes no field", () => {
+    expect(() => bakePremiereTitle(lowerThird, [null, null], outDir)).toThrow(/no text/i);
   });
 });

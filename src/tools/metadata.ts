@@ -86,7 +86,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           parse_fields: {
             type: "boolean",
@@ -130,7 +130,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         const readXmp = includeXmpMetadata || (parseFields && args.include_xmp_metadata !== false);
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           var metadata = {};
           var projectPacket = "";
@@ -138,7 +138,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
           ${readProject ? 'try { projectPacket = String(item.getProjectMetadata() || ""); } catch (eProject) {}' : ""}
           ${readXmp ? 'try { xmpPacket = String(item.getXMPMetadata() || ""); } catch (eXmp) {}' : ""}
           if (projectPacket.length > 262144 || xmpPacket.length > 262144) {
-            return __error("Metadata packet exceeds the 256 Ki character limit; use bounded Project-panel columns instead");
+            return __refuse("Metadata packet exceeds the 256 Ki character limit; use bounded Project-panel columns instead");
           }
           ${parseFields ? `${CEP_XMP_FIELD_HELPERS}
           var loadError = __loadAdobeXmp();
@@ -174,7 +174,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           field_name: {
             type: "string",
@@ -260,7 +260,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
             : "\"\"";
           const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
           ${CEP_XMP_FIELD_HELPERS}
           var loadError = __loadAdobeXmp();
           if (loadError) return __error(loadError);
@@ -324,7 +324,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         const updatedFields = JSON.stringify(args.updated_fields);
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           var requestedMetadata = "${escapeForExtendScript(args.metadata_xml!)}";
           var updatedFields = ${updatedFields};
@@ -352,7 +352,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           color_index: {
             type: "number",
@@ -368,7 +368,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
           
           item.setColorLabel(${args.color_index});
           var observed = null;
@@ -388,7 +388,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
         },
         required: ["item_id"],
@@ -396,7 +396,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { item_id: string }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
           
           var colorIndex = item.getColorLabel();
           return __result({ item: item.name, colorIndex: colorIndex });
@@ -412,7 +412,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
         },
         required: ["item_id"],
@@ -420,10 +420,10 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { item_id: string }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
           
           var interp = item.getFootageInterpretation();
-          if (!interp) return __error("No footage interpretation available");
+          if (!interp) return __refuse("No footage interpretation available");
           
           return __result({
             item: item.name,
@@ -446,7 +446,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           frame_rate: {
             type: "number",
@@ -477,10 +477,10 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
           
           var interp = item.getFootageInterpretation();
-          if (!interp) return __error("No footage interpretation available");
+          if (!interp) return __refuse("No footage interpretation available");
           
           ${args.frame_rate !== undefined ? `interp.frameRate = ${args.frame_rate};` : ""}
           ${args.pixel_aspect_ratio !== undefined ? `interp.pixelAspectRatio = ${args.pixel_aspect_ratio};` : ""}
@@ -511,7 +511,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
       parameters: {
         type: "object" as const,
         properties: {
-          item_id: { type: "string", description: "Node ID or name of the project item" },
+          item_id: { type: "string", description: "Node ID or name of the project item, or the sequence ID of a sequence" },
           include_raw: { type: "boolean", description: "Opt in to raw XMP instead of parsed fields (maximum 256 Ki characters). Requires include_sensitive true; default false." },
           include_sensitive: { type: "boolean", description: "Opt in to GPS, serial, author and contact fields; required for raw XMP; default false." },
         },
@@ -530,13 +530,13 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
 
     set_xmp_metadata: {
       description:
-        "Merge a raw XMP XML patch into a project item's existing XMP metadata without removing unrelated fields. WARNING: Premiere writes XMP into the source media file on disk (the file's metadata block and modification time change; picture and sound are untouched). Requires the filesystem capability.",
+        "Merge a raw XMP XML patch into a project item's existing XMP metadata without removing unrelated fields. WARNING: Premiere writes XMP into the source media file on disk (the file's metadata block and modification time change; picture and sound are untouched). Each supplied leaf field is compared with host readback (maximum 256); unreadable readback remains committed_unverified. Requires the filesystem capability.",
       parameters: {
         type: "object" as const,
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           xmp_xml: {
             type: "string",
@@ -548,45 +548,72 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { item_id: string; xmp_xml: string }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           try {
             if (ExternalObject.AdobeXMPScript === undefined) {
               ExternalObject.AdobeXMPScript = new ExternalObject("lib:AdobeXMPScript");
             }
           } catch (e) {
-            return __error("Premiere could not load the Adobe XMP library; no metadata was changed: " + e.toString());
+            return __error("Premiere could not load the Adobe XMP library; no metadata was changed: " + e.toString(), { outcome: "not_applied", mutationOutcome: "not_applied", timelineChanged: false });
           }
           if (typeof XMPMeta !== "function" || typeof XMPUtils === "undefined" || typeof XMPUtils.appendProperties !== "function" ||
               typeof XMPConst === "undefined" || typeof XMPConst.APPEND_ALL_PROPERTIES !== "number" || typeof XMPConst.APPEND_REPLACE_OLD_VALUES !== "number") {
-            return __error("Premiere's XMP merge APIs are unavailable; no metadata was changed.");
+            return __error("Premiere's XMP merge APIs are unavailable; no metadata was changed.", { outcome: "not_applied", mutationOutcome: "not_applied", timelineChanged: false });
           }
 
+          var writeAttempted = false;
           try {
             var existingPacket = String(item.getXMPMetadata() || "");
-            if (!existingPacket) return __error("The project item has no readable XMP packet; no metadata was changed.");
+            if (!existingPacket) return __error("The project item has no readable XMP packet; no metadata was changed.", { outcome: "not_applied", mutationOutcome: "not_applied", timelineChanged: false });
             var existingXmp = new XMPMeta(existingPacket);
             var patchXmp = new XMPMeta("${escapeForExtendScript(args.xmp_xml)}");
+            if (typeof patchXmp.iterator !== "function" || typeof existingXmp.getProperty !== "function" || typeof XMPConst.ITERATOR_JUST_LEAFNODES !== "number") return __error("XMP field inspection is unavailable; no metadata was changed.", { outcome: "not_applied", mutationOutcome: "not_applied", timelineChanged: false });
+            var patchFields = [], patchIterator = patchXmp.iterator(XMPConst.ITERATOR_JUST_LEAFNODES, "", "");
+            var patchField = patchIterator.next();
+            while (patchField) {
+              var fieldNamespace = String(patchField.namespace || ""), fieldPath = String(patchField.path || "");
+              if (!fieldNamespace || !fieldPath) return __error("The patch has an unreadable field identity; no metadata was changed.", { outcome: "not_applied", mutationOutcome: "not_applied", timelineChanged: false });
+              if (patchFields.length >= 256) return __error("The XMP patch exceeds 256 leaf fields; no metadata was changed.", { outcome: "not_applied", mutationOutcome: "not_applied", timelineChanged: false });
+              patchFields.push({ namespace: fieldNamespace, name: fieldPath, value: String(patchField.value == null ? "" : patchField.value) });
+              patchField = patchIterator.next();
+            }
+            if (!patchFields.length) return __error("The XMP patch has no readable leaf fields; no metadata was changed.", { outcome: "not_applied", mutationOutcome: "not_applied", timelineChanged: false });
             // Copy every supplied top-level field into the existing packet, replacing
             // only fields named by the patch and retaining unrelated metadata.
             // AdobeXMPScript signature: appendProperties(source, dest, options: Number).
             var appendOptions = XMPConst.APPEND_ALL_PROPERTIES | XMPConst.APPEND_REPLACE_OLD_VALUES;
             XMPUtils.appendProperties(patchXmp, existingXmp, appendOptions);
+            writeAttempted = true;
             item.setXMPMetadata(existingXmp.serialize());
 
             // Reparse the host readback so a malformed or rejected packet never
             // reports success. Exact serialized XML formatting is host-dependent.
             var writtenPacket = String(item.getXMPMetadata() || "");
-            if (!writtenPacket) return __error("Premiere wrote no readable XMP packet; inspect the item before retrying.");
-            new XMPMeta(writtenPacket);
+            if (!writtenPacket) return __error("Premiere wrote no readable XMP packet; inspect the item before retrying.", { updated: null, verified: false, outcome: "committed_unverified" });
+            var writtenXmp = new XMPMeta(writtenPacket), fieldChecks = [], mismatchedFieldCount = 0;
+            for (var fi = 0; fi < patchFields.length; fi++) {
+              var wantedField = patchFields[fi];
+              var observed = writtenXmp.getProperty(wantedField.namespace, wantedField.name);
+              var observedValue = observed == null ? null : String(observed.value === undefined ? observed : observed.value);
+              var matched = observedValue !== null && observedValue === wantedField.value;
+              if (!matched) mismatchedFieldCount++;
+              fieldChecks.push({ namespace: wantedField.namespace, name: wantedField.name, matched: matched });
+            }
+            if (mismatchedFieldCount) return __error("Premiere's XMP readback does not contain every requested field value.", { updated: false, merged: true, item: item.name, verified: false, outcome: "failed", checkedFieldCount: fieldChecks.length, mismatchedFieldCount: mismatchedFieldCount, fieldChecks: fieldChecks });
             return __result({
               updated: true,
               merged: true,
               item: item.name,
-              verification: "readback_xmp_packet_reparsed"
+              verified: true,
+              outcome: "verified",
+              checkedFieldCount: fieldChecks.length,
+              mismatchedFieldCount: 0,
+              fieldChecks: fieldChecks,
+              verification: "field_value_readback"
             });
           } catch (e) {
-            return __error("Premiere could not merge XMP metadata; no success is reported: " + e.toString());
+            return __error("Premiere could not merge or verify XMP metadata; inspect before retrying: " + e.toString(), { updated: null, verified: false, outcome: writeAttempted ? "committed_unverified" : "failed" });
           }
         `);
         return sendCommand(script, bridgeOptions);
@@ -600,7 +627,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
         },
         required: ["item_id"],
@@ -608,7 +635,7 @@ export function getMetadataTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { item_id: string }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
           
           var info = { item: item.name };
           try { info.colorSpace = item.getColorSpace(); } catch(e) { info.colorSpace = "unknown"; }

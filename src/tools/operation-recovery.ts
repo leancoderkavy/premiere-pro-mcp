@@ -3,6 +3,7 @@ import { type BridgeOptions, getTempDir, sendCommand, withBridgeWorkflow } from 
 import { acknowledgeHostRecovery, inspectHostRecovery } from "../bridge/host-lease.js";
 import { buildToolScript } from "../bridge/script-builder.js";
 import type { UxpWebSocketBridge } from "../bridge/uxp-websocket-bridge.js";
+import { OPERATION_LOG_LIMIT, recentOperations, runningOperations } from "../workflows/operation-log.js";
 
 const HOST_STATE_SCRIPT = `
   var project = app.project;
@@ -44,12 +45,34 @@ export function getOperationRecoveryTools(uxpBridge: UxpWebSocketBridge | undefi
     return { backend, ...state, hostStateRevision: digest(snapshot.data), snapshotBoundary: "bounded_active_sequence_clip_identity_and_ranges", snapshot: snapshot.data };
   }
   return {
+    get_last_operations: {
+      description: "Read-only: list the most recent state-changing tool calls this MCP server process handled, newest first, with status (running, succeeded, failed), receipt outcome and timing. Use it after a client-side timeout before retrying an edit: a call still running, or one that already succeeded, must not be sent again. The running count includes all active calls, even outside the history window; runningOperations lists up to limit active calls and runningOperationsTruncated flags omitted entries. Entries made with idempotency_key carry idempotencyKeyHash, a 12-character SHA-256 prefix (never the raw key). Records only tool names, timing and outcomes; it does not prove Premiere state, and it starts empty when the server restarts.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      parameters: { type: "object", additionalProperties: false, properties: {
+        limit: { type: "integer", minimum: 1, maximum: OPERATION_LOG_LIMIT, description: `How many operations to return, newest first (default 10, max ${OPERATION_LOG_LIMIT}).` },
+      } },
+      handler: async (args: { limit?: number }) => {
+        const limit = args.limit ?? 10;
+        if (!Number.isInteger(limit) || limit < 1 || limit > OPERATION_LOG_LIMIT) return { success: false, error: `limit must be an integer from 1 through ${OPERATION_LOG_LIMIT}` };
+        const operations = recentOperations(limit);
+        const active = runningOperations(limit);
+        return { success: true, data: { operations, running: active.count, runningOperations: active.operations, runningOperationsTruncated: active.truncated, scope: "this_server_process_memory", boundary: "Tool-call bookkeeping only; read the timeline back before relying on an edit's effect." } };
+      },
+    },
     inspect_operation_recovery: {
       description: "Inspect unknown execution outcomes and a bounded current host-state revision. Inspection remains available while dependent mutations are blocked. No edit is replayed.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      parameters: { type: "object", additionalProperties: false, properties, required: ["backend"] },
-      handler: async (args: { backend: "cep" | "uxp" }) => {
-        try { return { success: true, data: await inspect(args.backend) }; } catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
+      parameters: { type: "object", additionalProperties: false, properties: { ...properties, include_snapshot: { type: "boolean", description: "Include the bounded CEP clip snapshot (default true). Set false for compact status checks; host-state revision is still computed from the full snapshot. UXP diagnostics are unchanged." } }, required: ["backend"] },
+      handler: async (args: { backend: "cep" | "uxp"; include_snapshot?: boolean }) => {
+        if (args.include_snapshot !== undefined && typeof args.include_snapshot !== "boolean") return { success: false, error: "include_snapshot must be a boolean" };
+        try {
+          const data = await inspect(args.backend);
+          if (args.include_snapshot === false && "snapshot" in data) {
+            const { snapshot: _snapshot, ...status } = data;
+            return { success: true, data: status };
+          }
+          return { success: true, data };
+        } catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
       },
     },
     acknowledge_operation_recovery: {

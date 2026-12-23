@@ -1,7 +1,7 @@
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, resolve, win32 } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { describePresetFolder } from "./encoder-formats.js";
 
 /**
@@ -134,7 +134,8 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
     },
 
     duplicate_sequence: {
-      description: "Duplicate an existing sequence",
+      description:
+        "Duplicate an existing sequence and report the new copy's sequence ID (id) and, when Premiere exposes it, its project item node ID (projectItemNodeId). Project-item tools accept either. Readback verifies identity only; audio track-to-master routing is not verified. When sound is expected, check an export with export_sequence audio_check=expect_signal.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -148,7 +149,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { sequence_id: string }) => {
         const script = buildToolScript(`
           var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}");
-          if (!seq) return __error("Sequence not found: ${escapeForExtendScript(args.sequence_id)}");
+          if (!seq) return __refuse("Sequence not found: ${escapeForExtendScript(args.sequence_id)}");
           
           // Report the copy itself: Premiere names every copy "<name> Copy", so a caller
           // looking it up by name can land on an older copy (live: a rerun edited the
@@ -162,14 +163,19 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             if (!existingIds[String(candidate.sequenceID)]) { copy = candidate; break; }
           }
           if (!copy) return __error("Premiere did not create a copy of " + seq.name);
-          return __result({ duplicated: true, verified: true, originalName: seq.name, originalId: seq.sequenceID, name: copy.name, id: copy.sequenceID });
+          // The copy's project item has its own node ID. Report it so project-item
+          // tools (rename, move, delete) can address the copy without a name lookup.
+          var copyItemNodeId = "";
+          try { copyItemNodeId = __nodeIdOf(copy.projectItem); } catch (eCopyItem) {}
+          return __result({ duplicated: true, verified: true, originalName: seq.name, originalId: seq.sequenceID, name: copy.name, id: copy.sequenceID, projectItemNodeId: copyItemNodeId || undefined, audioRoutingVerified: false, verificationScope: "Sequence copy identity only; audio track-to-master routing was not verified." });
         `);
         return sendCommand(script, bridgeOptions);
       },
     },
 
     delete_sequence: {
-      description: "Delete a sequence from the project",
+      description:
+        "Delete a sequence from the project and read back that it is gone. A sequence nested on another timeline is refused unless confirm_remove_from_sequences is true, matching delete_project_item; deleting it would remove or orphan those nested clips.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -177,22 +183,39 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             type: "string",
             description: "Sequence name or ID to delete",
           },
+          confirm_remove_from_sequences: {
+            type: "boolean",
+            description: "Delete even when this sequence is nested on another timeline, which also removes those nested clips (default: false).",
+          },
         },
         required: ["sequence_id"],
       },
-      handler: async (args: { sequence_id: string }) => {
+      handler: async (args: { sequence_id: string; confirm_remove_from_sequences?: boolean }) => {
         const script = buildToolScript(`
           var project = app.project;
           var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}");
-          if (!seq) return __error("Sequence not found: ${escapeForExtendScript(args.sequence_id)}");
+          if (!seq) return __refuse("Sequence not found: ${escapeForExtendScript(args.sequence_id)}");
           var sequenceId = String(seq.sequenceID);
           var name = seq.name;
+          var usage = { clips: 0, sequences: [], details: [] };
+          var item = null;
+          try { item = seq.projectItem; } catch (eItem) {}
+          if (!item) {
+            if (${args.confirm_remove_from_sequences === true ? "false" : "true"}) {
+              return __jsonStringify({ success: false, error: name + " has no readable project item, so nested timeline usage could not be checked. Nothing was deleted. Inspect find_item_usages or pass confirm_remove_from_sequences: true.", data: { code: "ITEM_USAGE_UNKNOWN", mutationOutcome: "not_applied", timelineChanged: false } });
+            }
+          } else {
+            usage = __projectItemUsage(item);
+            if (usage.clips > 0 && ${args.confirm_remove_from_sequences === true ? "false" : "true"}) {
+              return __jsonStringify({ success: false, error: name + " is used by " + usage.clips + " timeline clip(s) in " + usage.sequences.join(", ") + ". Deleting it would remove those nested clips too, and this cannot be undone here, so nothing was deleted. Remove the nested clips first, or pass confirm_remove_from_sequences: true.", data: { code: "ITEM_IN_USE", usages: usage.details, mutationOutcome: "not_applied", timelineChanged: false } });
+            }
+          }
           var accepted = project.deleteSequence(seq);
           if (accepted === false) return __error("Premiere rejected deletion of sequence: " + name);
           if (__findSequence(sequenceId)) {
             return __error("Premiere did not remove sequence: " + name + ". The deletion is not reported as successful.");
           }
-          return __result({ deleted: true, verified: true, name: name, id: sequenceId });
+          return __result({ deleted: true, verified: true, name: name, id: sequenceId, timelineClipsRemoved: usage.clips, sequencesChanged: usage.sequences });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -265,7 +288,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { ignore_track_targeting?: boolean }) => {
         const script = buildToolScript(`
           var seq = __getCurrentActiveSequence();
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var before = {};
           for (var i = 0; i < app.project.sequences.numSequences; i++) {
@@ -419,16 +442,16 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { node_id: string }) => {
         const script = buildToolScript(`
           var seq = __getCurrentActiveSequence();
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found: ${escapeForExtendScript(args.node_id)}");
+          if (!result) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
           
           var clip = result.clip;
           var clipName = clip.name;
           var projectItem = clip.projectItem;
           
-          if (!projectItem) return __error("Cannot find project item for this clip");
+          if (!projectItem) return __refuse("Cannot find project item for this clip");
           
           // Check if the project item is a sequence (type 3 = sequence)
           // For nested sequences, the projectItem should reference another sequence
@@ -447,7 +470,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             }
           }
           
-          if (!nestedSeq) return __error("Clip is not a nested sequence: " + clipName);
+          if (!nestedSeq) return __refuse("Clip is not a nested sequence: " + clipName);
           
           var startTicks = String(clip.start.ticks);
           var endTicks = String(clip.end.ticks);
@@ -472,7 +495,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           collectLinkedReferences(seq.videoTracks, "video");
           collectLinkedReferences(seq.audioTracks, "audio");
           if (linkedReferences.length !== 1) {
-            return __error(
+            return __refuse(
               "Legacy CEP cannot atomically unnest linked video and audio references. " +
               "No clips were changed; use Premiere's Unnest command to preserve linked tracks."
             );
@@ -501,10 +524,10 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           }
 
           if (isRetimed(reference.clip)) {
-            return __error("Unnest refused; nothing was changed. The nested clip has a speed change or is reversed, so placing its contents at normal speed would change what plays.");
+            return __refuse("Unnest refused; nothing was changed. The nested clip has a speed change or is reversed, so placing its contents at normal speed would change what plays.");
           }
           if (__isTrackLocked(targetTracks[reference.trackIndex])) {
-            return __error("Unnest refused; nothing was changed. The nested clip's " + reference.mediaType + " track " + reference.trackIndex + " is locked.");
+            return __refuse("Unnest refused; nothing was changed. The nested clip's " + reference.mediaType + " track " + reference.trackIndex + " is locked.");
           }
 
           // Preflight: plan every placement and prove it is safe before touching
@@ -519,13 +542,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             for (var c = 0; c < tracks[t].clips.numItems; c++) {
               var nestedClip = tracks[t].clips[c];
               if (targetTrackIndex >= targetTracks.numTracks) {
-                return __error("Cannot unnest safely because the destination " + reference.mediaType + " track " + targetTrackIndex + " does not exist. No clips were changed.");
+                return __refuse("Cannot unnest safely because the destination " + reference.mediaType + " track " + targetTrackIndex + " does not exist. No clips were changed.");
               }
               if (!nestedClip.projectItem) {
-                return __error("Cannot unnest safely because a nested " + reference.mediaType + " clip has no project item. No clips were changed.");
+                return __refuse("Cannot unnest safely because a nested " + reference.mediaType + " clip has no project item. No clips were changed.");
               }
               if (isRetimed(nestedClip)) {
-                return __error("Unnest refused; nothing was changed. Nested clip " + nestedClip.name + " has a speed change or is reversed, so it cannot be re-placed with the same timing.");
+                return __refuse("Unnest refused; nothing was changed. Nested clip " + nestedClip.name + " has a speed change or is reversed, so it cannot be re-placed with the same timing.");
               }
               var nestedStart = parseFloat(nestedClip.start.ticks);
               var nestedEnd = parseFloat(nestedClip.end.ticks);
@@ -543,13 +566,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
               expectedByTrack[t]++;
             }
           }
-          if (planned.length === 0) return __error("Nested sequence has no " + reference.mediaType + " clips to unnest. No clips were changed.");
+          if (planned.length === 0) return __refuse("Nested sequence has no " + reference.mediaType + " clips to unnest. No clips were changed.");
 
           // A trimmed nest plays only part of the nested content; unnesting would
           // bring back the hidden head or tail and change what plays.
           var trimTol = frameTicks / 2;
           if (refIn > contentStart + trimTol || refOut < contentEnd - trimTol) {
-            return __error(
+            return __refuse(
               "Unnest refused; nothing was changed. The nested clip is trimmed: it plays " + secondsLabel(refIn) + "-" + secondsLabel(refOut) +
               " of " + nestedSeq.name + ", whose " + reference.mediaType + " content spans " + secondsLabel(contentStart) + "-" + secondsLabel(contentEnd) +
               ". Unnesting would change what plays. Extend the nested clip to its full content first, or unnest it manually in Premiere."
@@ -560,7 +583,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
             var pre = planned[q];
             var destTrack = targetTracks[pre.targetTrackIndex];
             if (__isTrackLocked(destTrack)) {
-              return __error("Unnest refused; nothing was changed. Destination " + reference.mediaType + " track " + pre.targetTrackIndex + " is locked.");
+              return __refuse("Unnest refused; nothing was changed. Destination " + reference.mediaType + " track " + pre.targetTrackIndex + " is locked.");
             }
             for (var d = 0; d < destTrack.clips.numItems; d++) {
               var occupant = destTrack.clips[d];
@@ -568,7 +591,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
               var occupantStart = parseFloat(occupant.start.ticks);
               var occupantEnd = parseFloat(occupant.end.ticks);
               if (occupantStart < pre.expectedEnd - __TICK_MATCH_TOL && occupantEnd > pre.expectedStart + __TICK_MATCH_TOL) {
-                return __error(
+                return __refuse(
                   "Unnest refused; nothing was changed. The destination range " + secondsLabel(pre.expectedStart) + "-" + secondsLabel(pre.expectedEnd) +
                   " on " + reference.mediaType + " track " + pre.targetTrackIndex + " is already occupied by " + occupant.name +
                   ". Clear that range or move the nested clip, then retry."
@@ -598,18 +621,25 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           // Live 26.5.2: Track.overwriteClip with an item that also has the other
           // media type places that media too, on the matching track (or a new
           // one if it is locked), overwriting whatever is there.
+          // These checks only read, so finish them for every item before
+          // __itemAcceptsRange writes and restores any source marks.
           for (var pf = 0; pf < planned.length; pf++) {
             var otherType = mediaType === 1 ? 2 : 1;
             var otherSpan = NaN;
             try { otherSpan = parseFloat(planned[pf].projectItem.getOutPoint(otherType).ticks) - parseFloat(planned[pf].projectItem.getInPoint(otherType).ticks); } catch (eOther) {}
-            if (!isFinite(otherSpan) || otherSpan < 0) return __error("Unnest refused; other-media timing is unreadable, so Track.overwriteClip cannot be safely preflighted. Nothing was changed; use Premiere's Unnest command.");
+            if (!isFinite(otherSpan) || otherSpan < 0) return __refuse("Unnest refused; other-media timing is unreadable, so Track.overwriteClip cannot be safely preflighted. Nothing was changed; use Premiere's Unnest command.");
             if (otherSpan > __TICK_MATCH_TOL) {
               var otherLabel = otherType === 2 ? "audio" : "video";
-              return __error("Unnest refused; nothing was changed. " + planned[pf].name + " also has " + otherLabel + ", and Premiere's Track.overwriteClip would place that " + otherLabel + " on the matching " + otherLabel + " track too, overwriting the clips there. Unnest a nest of " + reference.mediaType + "-only items, or use Premiere's Unnest command.");
+              return __refuse("Unnest refused; nothing was changed. " + planned[pf].name + " also has " + otherLabel + ", and Premiere's Track.overwriteClip would place that " + otherLabel + " on the matching " + otherLabel + " track too, overwriting the clips there. Unnest a nest of " + reference.mediaType + "-only items, or use Premiere's Unnest command.");
             }
-            var check = __itemAcceptsRange(planned[pf].projectItem, planned[pf].inTicks, planned[pf].outTicks, mediaType);
-            if (!check.marksRestored) markWarnings.push(planned[pf].projectItem.name);
-            if (!check.ok) return __error("Unnest refused; nothing was changed. " + check.error + "." + markNote());
+          }
+          for (var pa = 0; pa < planned.length; pa++) {
+            var check = __itemAcceptsRange(planned[pa].projectItem, planned[pa].inTicks, planned[pa].outTicks, mediaType);
+            if (!check.marksRestored) markWarnings.push(planned[pa].projectItem.name);
+            if (!check.ok && markWarnings.length) {
+              return __error("Unnest stopped before changing the timeline. " + check.error + "." + markNote() + " Inspect those marks before another edit.", { mutationOutcome: "unknown", timelineChanged: false, marksRestored: false });
+            }
+            if (!check.ok) return __refuse("Unnest refused; nothing was changed. " + check.error + "." + markNote());
           }
 
           // Mutation. Track.overwriteClip places each nested clip's exact source
@@ -789,9 +819,9 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
         const propertyValue = escapeForExtendScript(args.property_value);
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           if (typeof seq.attachCustomProperty !== "function") {
-            return __error("This Premiere build does not expose sequence.attachCustomProperty; no custom property was attached.");
+            return __refuse("This Premiere build does not expose sequence.attachCustomProperty; no custom property was attached.");
           }
 
           // A custom property is only real once it is in the sequence project
@@ -799,13 +829,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           var sequenceItem = null;
           try { sequenceItem = seq.projectItem; } catch (itemError) { sequenceItem = null; }
           if (!sequenceItem || typeof sequenceItem.getXMPMetadata !== "function") {
-            return __error("The active sequence exposes no readable project item XMP packet, so an attached custom property cannot be verified. No property was attached.");
+            return __refuse("The active sequence exposes no readable project item XMP packet, so an attached custom property cannot be verified. No property was attached.");
           }
 
           var beforePacket = "";
           try { beforePacket = String(sequenceItem.getXMPMetadata() || ""); } catch (beforeError) { beforePacket = ""; }
           if (!beforePacket) {
-            return __error("Premiere returned no readable XMP packet for the active sequence, so an attached custom property cannot be verified. No property was attached.");
+            return __refuse("Premiere returned no readable XMP packet for the active sequence, so an attached custom property cannot be verified. No property was attached.");
           }
 
           try {
@@ -844,7 +874,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var enabled = __workAreaEnabled(seq);
           if (enabled === null) return __error("Work-area enabled state could not be read from this host.", { outcome: "failed" });
           return __result({ sequenceName: seq.name, workAreaEnabled: enabled });
@@ -854,7 +884,7 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
     },
 
     get_export_file_extension: {
-      description: "Get the export file extension from Premiere. If Premiere returns none, infer it only for an existing .epr in a recognized Adobe Media Encoder format folder; that fallback is marked unconfirmed and should be checked before delivery.",
+      description: "Get the export file extension from Premiere. If Premiere returns none, infer it only for an existing .epr whose real filesystem parent is a recognized Adobe Media Encoder format folder; report that resolved preset path. This fallback is unconfirmed and should be checked before delivery.",
       operationalCapability: {
         backend: "local + CEP/ExtendScript" as const,
         backends: ["local" as const, "cep" as const, "extendscript" as const],
@@ -868,18 +898,23 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
         properties: {
           preset_path: {
             type: "string",
-            description: "Full path to the export preset file (.epr)",
+            minLength: 1,
+            maxLength: 4096,
+            description: "Absolute path on this server to the export preset file (.epr). Relative paths, NUL bytes and trailing directory separators are refused before host dispatch.",
           },
         },
         required: ["preset_path"],
       },
       handler: async (args: { preset_path: string }) => {
+        if (typeof args.preset_path !== "string" || !isAbsolute(args.preset_path) || args.preset_path.length > 4096 || args.preset_path.includes("\0") || args.preset_path.endsWith("/") || (process.platform === "win32" && args.preset_path.endsWith("\\"))) {
+          return { success: false, error: "preset_path must be an absolute path to a named preset on this server, at most 4096 characters, without NUL bytes or trailing directory separators." };
+        }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var ext = null;
           try { ext = seq.getExportFileExtension("${escapeForExtendScript(args.preset_path)}"); }
-          catch (extensionError) { return __error("Premiere could not determine the export extension for this preset: " + extensionError.toString()); }
+          catch (extensionError) { return __refuse("Premiere could not determine the export extension for this preset: " + extensionError.toString()); }
           return __result({ sequenceName: seq.name, presetPath: "${escapeForExtendScript(args.preset_path)}", extension: ext === null || ext === undefined ? null : String(ext) });
         `);
         const result = await sendCommand(script, bridgeOptions);
@@ -891,18 +926,20 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
         }
 
         const presetPath = args.preset_path;
-        const pathApi = presetPath.includes("\\") ? win32 : { basename, dirname, extname };
         let usablePreset = false;
+        let resolvedPresetPath: string | null = null;
         try {
-          const presetStats = statSync(presetPath);
-          usablePreset = pathApi.extname(presetPath).toLowerCase() === ".epr" && presetStats.isFile() && presetStats.size > 0;
+          resolvedPresetPath = realpathSync(presetPath);
+          const presetStats = statSync(resolvedPresetPath);
+          usablePreset = extname(resolvedPresetPath).toLowerCase() === ".epr" && presetStats.isFile() && presetStats.size > 0;
         } catch { /* unavailable */ }
-        const format = usablePreset ? describePresetFolder(pathApi.basename(pathApi.dirname(presetPath))) : null;
+        const format = usablePreset && resolvedPresetPath ? describePresetFolder(basename(dirname(resolvedPresetPath))) : null;
         if (!format?.extension) {
           return { success: false, error: "Premiere did not provide an export extension for this preset on this host, and its .epr format folder cannot establish one. Inspect the preset or choose an output path explicitly before exporting." };
         }
         return { success: true, data: {
           ...data,
+          presetPath: resolvedPresetPath,
           extension: `.${format.extension}`,
           extensionSource: "preset_folder",
           hostConfirmed: false,

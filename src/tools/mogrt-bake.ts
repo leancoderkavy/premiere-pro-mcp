@@ -1,5 +1,7 @@
+import { ensurePrivateBridgeDirectory } from "../bridge/file-bridge.js";
+import { readBoundedRegularFile } from "../security/file-safety.js";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { openSync, closeSync, existsSync, lstatSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
@@ -175,7 +177,7 @@ export function templateKind(entryNames: string[]): TemplateKind {
 }
 
 export function readTemplateKind(mogrtPath: string): TemplateKind {
-  return templateKind(centralDirectory(readFileSync(mogrtPath)).map((entry) => entry.name));
+  return templateKind(centralDirectory(readBoundedRegularFile(mogrtPath, MAX_TEMPLATE_BYTES)).map((entry) => entry.name));
 }
 
 interface SourceTextBlob {
@@ -214,7 +216,7 @@ function prprojOf(prgraphic: Buffer): { entries: ZipEntry[]; index: number; xml:
 
 /** Text of every Source Text layer in a Premiere-built template, in document order. */
 export function readPremiereTitleText(mogrtPath: string): string[] {
-  const prgraphic = readZipEntry(readFileSync(mogrtPath), "project.prgraphic");
+  const prgraphic = readZipEntry(readBoundedRegularFile(mogrtPath, MAX_TEMPLATE_BYTES), "project.prgraphic");
   if (!prgraphic) throw new Error("Template has no project.prgraphic");
   const texts: string[] = [];
   for (const match of prprojOf(prgraphic).xml.matchAll(SOURCE_TEXT_BLOB)) {
@@ -278,18 +280,35 @@ function localizedDefault(value: unknown): string {
  * default text, falling back to layer order). The copy is content-addressed, so
  * the same template and text reuse one file and capsuleID.
  */
+export interface BakeOptions {
+  /**
+   * Refuse to write a field unless exactly one layer carries its default text.
+   * Without it, fields fall back to layer order when default text is shared or
+   * has been edited, which is only a guess.
+   */
+  strictLayerMapping?: boolean;
+}
+
+/**
+ * `lines[i]` is the text for field i; `null` leaves that field and its layer
+ * exactly as the template has them. A skipped field still reserves its layer,
+ * so fields with identical default text keep their own layers.
+ */
 export function bakePremiereTitle(
   templatePath: string,
-  lines: string[],
+  lines: Array<string | null>,
   outDir: string = defaultTitleDir(),
   newCapsuleId: () => string = randomUUID,
+  options: BakeOptions = {},
 ): BakeResult {
+  if (lines.every((line) => line === null)) throw new Error("There is no text to write; every field was left untouched");
   if (statSync(templatePath).size > MAX_TEMPLATE_BYTES) throw new Error("Template file is too large");
-  const entries = readZipEntries(readFileSync(templatePath));
+  const entries = readZipEntries(readBoundedRegularFile(templatePath, MAX_TEMPLATE_BYTES));
   const byName = new Map(entries.map((entry) => [entry.name, entry]));
   if (templateKind([...byName.keys()]) !== "premiere") throw new Error("Not a Premiere-built template (no project.prgraphic)");
 
-  const digest = createHash("sha256").update(readFileSync(templatePath)).update("\u0000").update(JSON.stringify(lines)).digest("hex").slice(0, 16);
+  const cacheKey = options.strictLayerMapping ? { namedFields: lines } : lines;
+  const digest = createHash("sha256").update(readBoundedRegularFile(templatePath, MAX_TEMPLATE_BYTES)).update("\u0000").update(JSON.stringify(cacheKey)).digest("hex").slice(0, 16);
   const slug = (templatePath.split(/[\\/]/).pop() ?? "title").replace(/\.mogrt$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-");
   const outPath = join(outDir, `${slug}-${digest}.mogrt`);
 
@@ -313,8 +332,21 @@ export function bakePremiereTitle(
   // Assign each field to a layer: same default text first, then layer order.
   const used = new Set<number>();
   const assignment: number[] = [];
-  lines.forEach((_line, field) => {
+  lines.forEach((line, field) => {
     const wanted = localizedDefault(textControls[field]?.value);
+    if (options.strictLayerMapping) {
+      if (line === null) {
+        assignment.push(-1);
+        return;
+      }
+      const matchingControls = textControls.filter((control: Record<string, unknown>) => localizedDefault(control.value) === wanted);
+      const matchingLayers = blobs.filter((candidate) => candidate.blob.text === wanted);
+      if (matchingControls.length !== 1 || matchingLayers.length !== 1) {
+        throw new Error(`Text field #${field + 1} is ambiguous: ${matchingControls.length} control(s) and ${matchingLayers.length} layer(s) share its default text "${wanted}"`);
+      }
+      assignment.push(blobs.indexOf(matchingLayers[0]));
+      return;
+    }
     let layer = blobs.findIndex((candidate, index) => !used.has(index) && candidate.blob.text === wanted);
     if (layer < 0) layer = blobs.findIndex((_candidate, index) => !used.has(index) && index >= field);
     if (layer < 0) layer = blobs.findIndex((_candidate, index) => !used.has(index));
@@ -326,8 +358,9 @@ export function bakePremiereTitle(
   // match in some other layer does not count. Rewriting keeps layer order.
   const verify = (): BakeCheck[] => {
     const texts = readPremiereTitleText(outPath);
-    return lines.map((expected, index) => ({ index, expected, actual: texts[assignment[index]] ?? null }));
+    return lines.flatMap((expected, index) => expected === null ? [] : [{ index, expected, actual: texts[assignment[index]] ?? null }]);
   };
+  ensurePrivateBridgeDirectory(outDir);
   if (existsSync(outPath)) {
     const checks = verify();
     if (checks.every((check) => check.actual === check.expected)) {
@@ -341,11 +374,12 @@ export function bakePremiereTitle(
   blobs.forEach((entry, layer) => {
     const field = assignment.indexOf(layer);
     rewritten += xml.slice(cursor, entry.start);
-    if (field < 0) {
+    const line = field < 0 ? null : lines[field];
+    if (line === null) {
       rewritten += xml.slice(entry.start, entry.end);
     } else {
       const json = structuredClone(entry.blob.json);
-      json.mTextParam.mStyleSheet.mText = lines[field];
+      json.mTextParam.mStyleSheet.mText = line;
       rewritten += entry.open + encodeSourceText(json) + entry.close;
     }
     cursor = entry.end;
@@ -353,6 +387,7 @@ export function bakePremiereTitle(
   rewritten += xml.slice(cursor);
 
   lines.forEach((line, field) => {
+    if (line === null) return;
     const table = textControls[field]?.value?.strDB;
     if (Array.isArray(table)) for (const localizedValue of table) localizedValue.str = line;
     else if (textControls[field]) textControls[field].value = line;
@@ -370,10 +405,18 @@ export function bakePremiereTitle(
     else output.push(entry);
   }
 
-  mkdirSync(outDir, { recursive: true, mode: 0o700 });
-  const staging = `${outPath}.${process.pid}.tmp`;
-  writeFileSync(staging, writeZip(output), { mode: 0o600 });
-  renameSync(staging, outPath);
+  const staging = `${outPath}.${randomUUID()}.tmp`;
+  // A successful exclusive open proves ownership even if the write is partial.
+  // Keep the open outside cleanup so an EEXIST collision is never removed.
+  const descriptor = openSync(staging, "wx", 0o600);
+  try {
+    try { writeFileSync(descriptor, writeZip(output)); }
+    finally { closeSync(descriptor); }
+    renameSync(staging, outPath);
+  } catch (error) {
+    try { unlinkSync(staging); } catch { /* Preserve the original publication error. */ }
+    throw error;
+  }
   const checks = verify();
   pruneTitleCache(outDir);
   return { path: outPath, reused: false, checks };

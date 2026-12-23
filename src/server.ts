@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { requiredArgumentError } from "./security/required-arguments.js";
 import {
+  type CallToolResult,
   fromJsonSchema,
   McpServer,
   type JsonSchemaType,
@@ -17,6 +20,7 @@ import { getTimelineTools } from "./tools/timeline.js";
 import { getRippleRemoveRangesTools } from "./tools/ripple-remove-ranges.js";
 import { getEffectsTools } from "./tools/effects.js";
 import { getTransitionsTools } from "./tools/transitions.js";
+import { getAudioTransitionTools } from "./tools/audio-transitions.js";
 import { getAudioTools } from "./tools/audio.js";
 import { getSourceToTimelineTools } from "./tools/source-to-timeline.js";
 import { getTextTools } from "./tools/text.js";
@@ -38,7 +42,7 @@ import { getSourceMonitorTools } from "./tools/source-monitor.js";
 import { getTrackTargetingTools } from "./tools/track-targeting.js";
 import { getUtilityTools } from "./tools/utility.js";
 import { getHealthTools } from "./tools/health.js";
-import { getWorkspaceTools } from "./tools/workspace.js";
+import { getWorkspaceTools, getExtensionActionTools, extensionActionsEnabled, EXTENSION_ACTION_TOOL_NAMES } from "./tools/workspace.js";
 import { getCaptionTools } from "./tools/captions.js";
 import { getPlaybackTools } from "./tools/playback.js";
 import { getProjectManagerTools } from "./tools/project-manager.js";
@@ -64,6 +68,9 @@ import { getMaskFitTools } from "./tools/mask-fit.js";
 import { getRhythmPlanTools } from "./tools/rhythm-plans.js";
 import { getShortsIntelligenceTools } from "./tools/shorts-intelligence.js";
 import { getCaptionAuthoringTools } from "./tools/caption-authoring.js";
+import { getCaptionPlanningTools } from "./tools/caption-planning.js";
+import { getCaptionTranscriptionTools } from "./tools/caption-transcription.js";
+import { getCaptionGraphicsTools } from "./tools/caption-graphics.js";
 import { getReactionShortsTools } from "./tools/reaction-shorts.js";
 import { getTranscriptWordEditTools } from "./tools/transcript-word-edits.js";
 import { getPlatformDeliveryTools } from "./tools/platform-delivery.js";
@@ -74,18 +81,21 @@ import { getOperationRecoveryTools } from "./tools/operation-recovery.js";
 import { getTimelineEditorialTools } from "./tools/timeline-editorial.js";
 import { getInterchangeWorkflowTools } from "./tools/interchange-workflows.js";
 import { getTemporalRenderEvidenceTools } from "./tools/temporal-render-evidence.js";
+import { getSessionGuardTools, SessionGuardStore } from "./tools/session-guard.js";
 import { deriveToolOperationalCapability } from "./tool-capability-report.js";
 import { getUxpTools } from "./tools/uxp.js";
 import { getMogrtAuthoringTools } from "./tools/mogrt-authoring.js";
 import { getMogrtStudioTools } from "./tools/mogrt-studio.js";
 import { getRenderHandoffTools } from "./tools/render-handoff.js";
+import { getSendToAfterEffectsTools } from "./tools/send-to-after-effects.js";
 import type { UxpWebSocketBridge } from "./bridge/uxp-websocket-bridge.js";
+import { resolvePremiereBridgeMode, type PremiereBridgeMode } from "./bridge/transport-selection.js";
 import {
   guardToolHandler,
   isToolPermitted,
   resolveCapabilities,
 } from "./security/index.js";
-import { capabilitiesForToolInvocation } from "./security/capabilities.js";
+import { capabilitiesForToolInvocation, toolMayChangeState } from "./security/capabilities.js";
 import { EXTENDSCRIPT_REFERENCE } from "./resources/extendscript-reference.js";
 import { getLiveContextResources } from "./resources/live-context-resources.js";
 import { PROJECT_CONTEXT_RESOURCE } from "./context/project-context-resource.js";
@@ -98,10 +108,15 @@ import {
 import {
   isToolInSelectedPacks,
   resolveToolPacks,
+  unknownExplicitTools,
   type ToolPackSelection,
 } from "./workflows/tool-packs.js";
 import { getTelemetry, telemetryErrorType, type Telemetry } from "./telemetry.js";
+import { resolveSchemaProfile, SESSION_GUARD_TOOL_NAME, type SchemaProfileSelection } from "./workflows/schema-profile.js";
+import { EXPECTED_CEP_TARGET_SCHEMA, EXPECTED_PROJECT_PATH_SCHEMA, GUARD_ARGUMENT_NAMES, GUARD_ARGUMENTS_SCHEMA } from "./workflows/guard-schemas.js";
 import { currentInvocation, withInvocationContext, reportProgress } from "./workflows/invocation-context.js";
+import { beginOperation, finishOperation, type OperationLogEntry } from "./workflows/operation-log.js";
+import { claimIdempotencyKey, completeIdempotencyKey, idempotencyResponse, IDEMPOTENCY_KEY_SCHEMA, STATELESS_HTTP_IDEMPOTENCY_NAMESPACE, type IdempotencyClaim } from "./workflows/idempotency.js";
 import { mutationReceipt } from "./workflows/mutation-receipt.js";
 import { argumentDiagnostics, strictDeclaredObjects } from "./workflows/strict-schema.js";
 import { recordPerformance } from "./workflows/performance-diagnostics.js";
@@ -172,6 +187,11 @@ const toolResultOutputSchema = fromJsonSchema({
       description: "Versioned common mutation receipt; success never implies rendered verification.",
       additionalProperties: true,
     },
+    idempotency: {
+      type: "object",
+      description: "Present when idempotency_key deduplicated this call: replayed is true when the original outcome was returned instead of running again.",
+      additionalProperties: true,
+    },
   },
   required: ["ok", "tool"],
 } as JsonSchemaType);
@@ -231,6 +251,40 @@ function namingUnknownArguments(
             ...issues.filter((issue) => !/additional properties/.test(issue.message)),
           ],
         };
+      },
+    },
+  } as StandardSchemaWithJSON<unknown, unknown>;
+}
+
+/**
+ * Compact profile: tools/list omits expected_project_path and
+ * expected_cep_target, but a client that sends them per call must still be
+ * honored. Validate those two against the full guard schema, validate the rest
+ * against the listed schema, then hand the tool both.
+ */
+function withUnlistedGuardArguments(
+  listed: StandardSchemaWithJSON<unknown, unknown>,
+): StandardSchemaWithJSON<unknown, unknown> {
+  const guards = jsonSchemaToInputSchema(GUARD_ARGUMENTS_SCHEMA as unknown as Record<string, unknown>);
+  const standard = listed["~standard"];
+  return {
+    "~standard": {
+      ...standard,
+      validate: async (value: unknown) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return standard.validate(value);
+        const input = value as Record<string, unknown>;
+        const guardInput: Record<string, unknown> = {};
+        const rest: Record<string, unknown> = {};
+        for (const [key, entry] of Object.entries(input)) {
+          if ((GUARD_ARGUMENT_NAMES as readonly string[]).includes(key)) guardInput[key] = entry;
+          else rest[key] = entry;
+        }
+        if (Object.keys(guardInput).length === 0) return standard.validate(value);
+        const guardResult = await guards["~standard"].validate(guardInput);
+        if ("issues" in guardResult && guardResult.issues) return guardResult;
+        const restResult = await standard.validate(rest);
+        if ("issues" in restResult && restResult.issues) return restResult;
+        return { value: { ...(restResult.value as Record<string, unknown>), ...(guardResult.value as Record<string, unknown>) } };
       },
     },
   } as StandardSchemaWithJSON<unknown, unknown>;
@@ -297,6 +351,7 @@ function collectStaticTools(
     ...getRippleRemoveRangesTools(bridgeOptions, { capabilities }),
     ...getEffectsTools(bridgeOptions),
     ...getTransitionsTools(bridgeOptions),
+    ...getAudioTransitionTools(bridgeOptions),
     ...getAudioTools(bridgeOptions),
     ...getSourceToTimelineTools(bridgeOptions),
     ...getTextTools(bridgeOptions),
@@ -304,6 +359,7 @@ function collectStaticTools(
     ...getMogrtAuthoringTools(bridgeOptions),
     ...getMogrtStudioTools(bridgeOptions),
     ...getRenderHandoffTools(bridgeOptions),
+    ...getSendToAfterEffectsTools(bridgeOptions),
     ...getMarkerTools(bridgeOptions),
     ...getTrackTools(bridgeOptions),
     ...getPlayheadTools(bridgeOptions),
@@ -339,6 +395,9 @@ function collectStaticTools(
     ...getRhythmPlanTools(),
     ...getShortsIntelligenceTools(),
     ...getCaptionAuthoringTools(),
+    ...getCaptionPlanningTools(),
+    ...getCaptionTranscriptionTools(bridgeOptions),
+    ...getCaptionGraphicsTools(bridgeOptions),
     ...getReactionShortsTools(),
     ...getTranscriptWordEditTools(),
     ...getPlatformDeliveryTools(),
@@ -360,21 +419,28 @@ export function collectTools(
   toolPacks?: ToolPackSelection,
   projectContextRepository = new ProjectContextRepository(),
   mediaWatchRegistry = new MediaWatchRegistry(),
+  bridgeMode: PremiereBridgeMode = resolvePremiereBridgeMode(),
+  sessionGuard?: SessionGuardStore,
 ): Record<string, ToolDef> {
   // Streamable HTTP creates an independent McpServer for every request. Most
   // tool definitions are immutable, while context, telemetry, and UXP tools
   // close over server-specific state. Reuse only the former so initialization
   // stays fast without ever leaking one request's project context or bridge.
+  const selectedUxpBridge = bridgeMode === "cep" ? undefined : uxpBridge;
   const tools: Record<string, ToolDef> = {
     ...collectStaticTools(bridgeOptions, capabilities),
+    ...(sessionGuard ? getSessionGuardTools(sessionGuard) : {}),
     ...getProjectContextTools(bridgeOptions, { repository: projectContextRepository }),
     ...getEditorialContextPackTools({ repository: projectContextRepository }),
     ...getFilmEditorialTools({ repository: projectContextRepository }),
-    ...getEditorialPlanTools({ repository: projectContextRepository, uxpBridge }),
-    ...getCompetitorGapTools(bridgeOptions, uxpBridge),
+    ...getEditorialPlanTools({ repository: projectContextRepository, uxpBridge: selectedUxpBridge }),
+    ...getCompetitorGapTools(bridgeOptions, selectedUxpBridge),
     ...getMediaWatchTools(mediaWatchRegistry),
-    ...getOperationRecoveryTools(uxpBridge, bridgeOptions),
-    ...(uxpBridge ? getUxpTools(uxpBridge) : {}),
+    ...getOperationRecoveryTools(selectedUxpBridge, bridgeOptions),
+    ...(selectedUxpBridge ? getUxpTools(selectedUxpBridge) : {}),
+    // Experimental and off by default: they run third-party extension code. Read at
+    // collection time (not cached) so the gate is never baked into the static catalog.
+    ...(extensionActionsEnabled() ? getExtensionActionTools(bridgeOptions) : {}),
   };
   // Compositions use the same schema and authority boundary as external calls.
   // A plan token or a discovered tool name is never authority to bypass it.
@@ -390,14 +456,24 @@ export function collectTools(
   Object.assign(
     tools,
     getTimelineEditorialTools(bridgeOptions, { getToolCatalog: getCompositionCatalog, capabilities }),
-    getExecutionWorkflowTools(bridgeOptions, { getToolCatalog: getCompositionCatalog, capabilities, uxpBridge }),
+    getExecutionWorkflowTools(bridgeOptions, { getToolCatalog: getCompositionCatalog, capabilities, uxpBridge: selectedUxpBridge }),
     getHealthTools(bridgeOptions, capabilities, () => tools, {
       telemetry,
       uxpBridge,
       toolPacks,
+      bridgeMode,
     }),
   );
-  return tools;
+  // Clone definitions: cached static tools must not retain another caller's authority.
+  return Object.fromEntries(Object.entries(tools).map(([name, tool]) => {
+    const handler = guardToolHandler(name, async (args: unknown) => {
+      const refused = requiredArgumentError(tool.parameters, args);
+      return refused ?? tool.handler(args);
+    }, capabilities);
+    // Source audits inspect handler text; execution still uses the guarded function.
+    Object.defineProperty(handler, "toString", { value: () => tool.handler.toString() });
+    return [name, { ...tool, handler }];
+  }));
 }
 
 export interface ServerOptions {
@@ -409,6 +485,53 @@ export interface ServerOptions {
   mediaWatchRegistry?: MediaWatchRegistry;
   /** Overrides PREMIERE_MCP_TOOL_PACKS for this server instance. */
   toolPacks?: string;
+  /** Selects connected UXP by default, or forces the CEP compatibility bridge. */
+  bridgeMode?: PremiereBridgeMode;
+  /** Overrides PREMIERE_MCP_SCHEMA_PROFILE (full or compact) for this server instance. */
+  schemaProfile?: string;
+  /** Request-scoped transports cannot retain client-isolated session guards. Shares one process-wide idempotency namespace. */
+  statelessHttp?: boolean;
+  /** Overrides PREMIERE_MCP_TOOL_LIST for this server instance. */
+  toolList?: string;
+}
+
+/**
+ * Resolves the pack and explicit-list selection for a server and refuses a
+ * PREMIERE_MCP_TOOL_LIST entry that names no tool. UXP tools count as known
+ * even without a UXP bridge, because the same list is meant to work with and
+ * without PREMIERE_UXP_TOKEN; they are simply not registered without one.
+ */
+export function resolveToolSelection(
+  bridgeOptions: BridgeOptions,
+  serverOptions: Pick<ServerOptions, "toolPacks" | "toolList" | "uxpBridge" | "schemaProfile"> = {},
+  capabilities = resolveCapabilities(),
+): ToolPackSelection {
+  const explicit = serverOptions.toolPacks !== undefined || serverOptions.toolList !== undefined;
+  const selection = resolveToolPacks(
+    serverOptions.toolPacks,
+    explicit ? "explicit" : undefined,
+    serverOptions.toolList,
+  );
+  if (!selection.explicitTools?.length) return selection;
+  const known = new Set<string>(Object.keys(collectTools(bridgeOptions, capabilities, serverOptions.uxpBridge)));
+  const profile = serverOptions.schemaProfile === undefined ? resolveSchemaProfile() : resolveSchemaProfile(serverOptions.schemaProfile, "explicit");
+  if (profile.profile === "compact") known.add(SESSION_GUARD_TOOL_NAME);
+  if (!serverOptions.uxpBridge) {
+    // getUxpTools only closes over the bridge inside handlers, so an absent
+    // bridge is enough to enumerate the names it would register.
+    for (const name of Object.keys(getUxpTools(undefined as unknown as UxpWebSocketBridge))) known.add(name);
+  }
+  // Like UXP tools, the opt-in extension-action tools are known names that are simply not
+  // registered while PREMIERE_MCP_EXTENSION_ACTIONS is off; listing them never enables them.
+  for (const name of EXTENSION_ACTION_TOOL_NAMES) known.add(name);
+  const unknown = unknownExplicitTools(selection, known);
+  if (unknown.length > 0) {
+    throw new Error(
+      `PREMIERE_MCP_TOOL_LIST names ${unknown.length} unknown tool(s): ${unknown.join(", ")}. ` +
+        "Check the spelling against docs/supported-actions.md; tool packs and the list never add tools that do not exist.",
+    );
+  }
+  return selection;
 }
 
 /**
@@ -437,11 +560,26 @@ export function createServer(
   bridgeOptions: BridgeOptions,
   serverOptions: ServerOptions = {},
 ): McpServer {
+  // Idempotency keys are scoped to this server instance for stdio (one
+  // process). Stateless HTTP constructs a server per request, so those
+  // instances share one process-wide namespace — the same Premiere host —
+  // otherwise a client retry after timeout would apply the edit twice.
+  const idempotencyNamespace = serverOptions.statelessHttp
+    ? STATELESS_HTTP_IDEMPOTENCY_NAMESPACE
+    : randomUUID();
 
   const capabilities = resolveCapabilities();
-  const toolPacks = serverOptions.toolPacks === undefined
-    ? resolveToolPacks()
-    : resolveToolPacks(serverOptions.toolPacks, "explicit");
+  const schemaProfile: SchemaProfileSelection = serverOptions.schemaProfile === undefined
+    ? resolveSchemaProfile()
+    : resolveSchemaProfile(serverOptions.schemaProfile, "explicit");
+  if (serverOptions.statelessHttp && schemaProfile.compactGuards) {
+    throw new Error("Compact schema/session guards are unavailable on stateless HTTP; use the full profile and per-call guards.");
+  }
+  // The session guard is per server instance, like idempotency keys: one per
+  // stdio process. Stateless HTTP must not enable it. It is only settable under the compact
+  // profile, where set_session_guard is registered.
+  const sessionGuard = new SessionGuardStore();
+  const toolPacks = resolveToolSelection(bridgeOptions, serverOptions, capabilities);
   const telemetry = serverOptions.telemetry ?? getTelemetry();
   // Context consumers must share a single in-memory backend as well as the
   // durable backends; independent repository instances would otherwise make
@@ -458,6 +596,8 @@ export function createServer(
     toolPacks,
     projectContextRepository,
     mediaWatchRegistry,
+    serverOptions.bridgeMode ?? resolvePremiereBridgeMode(),
+    schemaProfile.compactGuards ? sessionGuard : undefined,
   );
 
   const premiereInstructions = buildPremiereInstructions(new Set(
@@ -505,50 +645,33 @@ export function createServer(
     // Tool packs are a discovery/context optimization. They only decide which
     // permitted tools this server registers; they never change the capability
     // guard that protects every registered handler.
-    if (!isToolInSelectedPacks(name, toolPacks)) {
+    if (name !== SESSION_GUARD_TOOL_NAME && !isToolInSelectedPacks(name, toolPacks)) {
       packWithheld++;
       continue;
     }
 
-    const inputSchema = jsonSchemaToInputSchema({
+    // Only tools that can change state advertise idempotency_key. A key sent
+    // with a read-only action of a multi-action tool is accepted and ignored.
+    const acceptsIdempotencyKey = toolMayChangeState(name);
+    // The session guard tool carries its own guard schema; every other tool
+    // accepts the guards per call. Under the compact profile the listed schema
+    // omits them (they are still validated and honored when sent).
+    const advertisesGuards = name !== SESSION_GUARD_TOOL_NAME && !schemaProfile.compactGuards;
+    const acceptsGuardsUnlisted = name !== SESSION_GUARD_TOOL_NAME && schemaProfile.compactGuards;
+    const listedSchema = {
       ...tool.parameters,
       properties: {
         ...(tool.parameters as { properties?: Record<string, unknown> }).properties,
-        expected_project_path: {
-          type: "string", minLength: 1, maxLength: 4096,
-          description: "Optional absolute saved-project path. Every generated CEP command refuses before its body when the active project differs or is unsaved. UXP commands refuse this CEP-only guard; local-only tools do not inspect Premiere. Omit to keep existing behavior.",
-        },
-        expected_cep_target: {
-          type: "object", additionalProperties: false,
-          description: "Optional reviewed CEP sequence/clip identity and exact tick ranges. Checked before every generated command; UXP refuses this CEP-only guard.",
-          properties: {
-            backend: { type: "string", const: "cep", description: "Backend namespace for these IDs." },
-            sequence_id: { type: "string", minLength: 1, maxLength: 512, description: "Stable expected active sequence ID." },
-            project_document_id: { type: "string", minLength: 1, maxLength: 512, description: "Exact Premiere project document ID observed during review." },
-            source_item: { type: "object", additionalProperties: false, description: "Reviewed source identity for a source-only operation.", properties: {
-              node_id: { type: "string", minLength: 1, maxLength: 512, description: "Exact project-item node ID." },
-              media_path: { type: "string", minLength: 1, maxLength: 4096, description: "Optional exact source-media path." },
-            }, required: ["node_id"] },
-            clip: { type: "object", additionalProperties: false, description: "Optional exact reviewed timeline clip.", properties: {
-              node_id: { type: "string", minLength: 1, maxLength: 512, description: "Stable CEP node ID." },
-              track_type: { type: "string", enum: ["video", "audio"], description: "Expected media track group." },
-              track_index: { type: "integer", minimum: 0, maximum: 255, description: "Expected zero-based track index; identity still checked." },
-              project_item_id: { type: "string", minLength: 1, maxLength: 512, description: "Expected source project-item node ID." },
-              start_ticks: { type: "string", pattern: "^-?\\d{1,30}$", description: "Exact expected timeline start ticks." },
-              end_ticks: { type: "string", pattern: "^-?\\d{1,30}$", description: "Exact expected exclusive timeline end ticks." },
-              in_ticks: { type: "string", pattern: "^-?\\d{1,30}$", description: "Exact expected source In ticks." },
-              out_ticks: { type: "string", pattern: "^-?\\d{1,30}$", description: "Exact expected exclusive source Out ticks." },
-              effect: { type: "object", additionalProperties: false, description: "Reviewed effect and parameter identity checked before mutation.", properties: {
-                match_name: { type: "string", minLength: 1, maxLength: 512, description: "Effect match name from host inspection." },
-                display_name: { type: "string", minLength: 1, maxLength: 512, description: "Optional exact host display name." },
-                parameter_index: { type: "integer", minimum: 0, maximum: 255, description: "Inspected zero-based parameter index." },
-                parameter_name: { type: "string", minLength: 1, maxLength: 512, description: "Exact inspected parameter name." },
-              }, required: ["match_name", "parameter_index", "parameter_name"] },
-            }, required: ["node_id", "track_type", "track_index"] },
-          }, required: ["backend"], anyOf: [{ required: ["sequence_id"] }, { required: ["source_item"] }],
-        },
+        ...(acceptsIdempotencyKey ? { idempotency_key: IDEMPOTENCY_KEY_SCHEMA } : {}),
+        ...(advertisesGuards ? {
+          expected_project_path: EXPECTED_PROJECT_PATH_SCHEMA,
+          expected_cep_target: EXPECTED_CEP_TARGET_SCHEMA,
+        } : {}),
       },
-    });
+    };
+    const inputSchema = acceptsGuardsUnlisted
+      ? withUnlistedGuardArguments(jsonSchemaToInputSchema(listedSchema))
+      : jsonSchemaToInputSchema(listedSchema);
     const guardedHandler = guardToolHandler(name, withFrameRateDefaultWarning(tool), capabilities);
 
     const annotations = annotationsForTool(name, tool.annotations);
@@ -567,121 +690,161 @@ export function createServer(
         notify: ctx.mcpReq.notify,
       }, async () => {
         const startedAt = Date.now();
-        const mutating = capabilitiesForToolInvocation(name, args).some(capability => capability !== "inspect");
-        const structured = (success: boolean, data?: unknown, error?: string) => ({
-          ...structuredToolResult(name, success, data, error),
-          ...(mutating ? { receipt: mutationReceipt(success, data, currentInvocation()) } : {}),
-        });
-        try {
-          await reportProgress(0, 1, "Tool started; host completion remains unverified.");
-          // Every call that may change the project records the undo position:
-          // anything that needs more than inspect (edit, and also filesystem or
-          // export tools such as import_*, relink_*, consolidate_* that add
-          // project items). Only inspect-only calls skip it.
-          const tracksUndo = capabilitiesForToolInvocation(name, args).some((capability) => capability !== "inspect");
-          const { expected_project_path, expected_cep_target, ...toolArgs } = args as Record<string, unknown>;
-          const work = () => runWithExpectedHostTarget(expected_cep_target,
-            () => runWithUndoTracking(tracksUndo, () => guardedHandler(toolArgs)));
-          const usesHost = deriveToolOperationalCapability(name, tool, capabilities).backends.some(backend => ["cep", "extendscript", "qe", "uxp"].includes(backend));
-          const protectedHostWork = async () => {
-            try {
-              const result = await work();
-              if (currentInvocation()?.dispatched && mutationReceipt(result.success, result.data, currentInvocation()).outcome === "unknown") {
-                markHostRecovery(getTempDir(bridgeOptions), "unknown_command_outcome");
-              }
-              return result;
-            } catch (error) {
-              // An earlier command may have written before a later readback or
-              // cancellation failed. Persist uncertainty before releasing the
-              // workflow lease so another backend cannot race the next edit.
-              if (currentInvocation()?.dispatched) markHostRecovery(getTempDir(bridgeOptions), "unknown_command_outcome");
-              throw error;
-            }
+        const { idempotency_key: idempotencyKey, ...callArgs } = (args ?? {}) as Record<string, unknown>;
+        const { expected_project_path: callProjectPath, expected_cep_target: callTarget, ...restArgs } = callArgs;
+        // A per-call guard always wins; the session guard fills in when a
+        // call omits one. The session guard tool itself runs unguarded and
+        // receives the guard values as its own arguments.
+        const isSessionGuardTool = name === SESSION_GUARD_TOOL_NAME;
+        const stored: { expected_project_path?: string; expected_cep_target?: unknown } = isSessionGuardTool ? {} : sessionGuard.get();
+        const toolArgs = isSessionGuardTool ? callArgs : restArgs;
+        const expected_project_path = isSessionGuardTool ? undefined : (callProjectPath ?? stored.expected_project_path);
+        const expected_cep_target = isSessionGuardTool ? undefined : (callTarget ?? stored.expected_cep_target);
+        const effectiveArgs = isSessionGuardTool ? callArgs : {
+          ...restArgs,
+          ...(expected_project_path !== undefined ? { expected_project_path } : {}),
+          ...(expected_cep_target !== undefined ? { expected_cep_target } : {}),
+        };
+        const mutating = capabilitiesForToolInvocation(name, callArgs).some(capability => capability !== "inspect");
+        // Claim synchronously, before any await, so two concurrent retries
+        // cannot both start. Read-only invocations are never deduplicated.
+        const operation: { entry: OperationLogEntry | null } = { entry: null };
+        const claim: IdempotencyClaim | null = mutating && typeof idempotencyKey === "string"
+          ? claimIdempotencyKey(name, idempotencyKey, effectiveArgs, () => (operation.entry = beginOperation(name, startedAt)).sequence, startedAt, idempotencyNamespace)
+          : null;
+        if (claim && claim.kind !== "new") return idempotencyResponse(name, claim) as CallToolResult;
+        if (claim && operation.entry) operation.entry.idempotencyKeyHash = claim.record.keyHashPrefix;
+        else if (mutating) operation.entry = beginOperation(name, startedAt);
+        const logEntry = operation.entry;
+        const run = async () => {
+          const structured = (success: boolean, data?: unknown, error?: string) => {
+            const receipt = mutating ? mutationReceipt(success, data, currentInvocation(), name) : undefined;
+            if (logEntry && receipt) finishOperation(logEntry, success, receipt.outcome);
+            return {
+              ...structuredToolResult(name, success, data, error),
+              ...(receipt ? { receipt } : {}),
+            };
           };
-          const result = await runWithExpectedProject(expected_project_path,
-            () => mutating && usesHost && name !== "acknowledge_operation_recovery" ? withBridgeWorkflow(bridgeOptions, protectedHostWork) : work());
-          let payloadBytes: number | null = null;
-          try { payloadBytes = Buffer.byteLength(JSON.stringify(result.data ?? null)); } catch { /* non-JSON diagnostic */ }
-          recordPerformance({ durationMs: Date.now() - startedAt, payloadBytes, stages: currentInvocation()?.stages ?? {}, cacheHit: (result.data as { analysisCache?: { hit?: boolean } } | undefined)?.analysisCache?.hit ?? null });
-          telemetry.capture("mcp_tool_call", {
-            tool: name,
-            outcome: result.success ? "succeeded" : "failed",
-            duration_ms: Date.now() - startedAt,
-          });
-          if (result.success) {
-            // Special handling for capture_frame: return image content block
-            const data = result.data as Record<string, unknown> | undefined;
-            if (
-              data &&
-              data.mimeType === "image/png" &&
-              typeof data.base64 === "string"
-            ) {
+          try {
+            await reportProgress(0, 1, "Tool started; host completion remains unverified.");
+            // Every call that may change the project records the undo position:
+            // anything that needs more than inspect (edit, and also filesystem or
+            // export tools such as import_*, relink_*, consolidate_* that add
+            // project items). Only inspect-only calls skip it.
+            const tracksUndo = capabilitiesForToolInvocation(name, callArgs).some((capability) => capability !== "inspect");
+            const work = () => runWithExpectedHostTarget(expected_cep_target,
+              () => runWithUndoTracking(tracksUndo, () => guardedHandler(toolArgs)));
+            const usesHost = deriveToolOperationalCapability(name, tool, capabilities).backends.some(backend => ["cep", "extendscript", "qe", "uxp"].includes(backend));
+            const protectedHostWork = async () => {
+              try {
+                const result = await work();
+                if (currentInvocation()?.dispatched && mutationReceipt(result.success, result.data, currentInvocation(), name).outcome === "unknown") {
+                  markHostRecovery(getTempDir(bridgeOptions), "unknown_command_outcome");
+                }
+                return result;
+              } catch (error) {
+                // An earlier command may have written before a later readback or
+                // cancellation failed. Persist uncertainty before releasing the
+                // workflow lease so another backend cannot race the next edit.
+                if (currentInvocation()?.dispatched) markHostRecovery(getTempDir(bridgeOptions), "unknown_command_outcome");
+                throw error;
+              }
+            };
+            const result = await runWithExpectedProject(expected_project_path,
+              () => mutating && usesHost && name !== "acknowledge_operation_recovery" ? withBridgeWorkflow(bridgeOptions, protectedHostWork) : work());
+            let payloadBytes: number | null = null;
+            try { payloadBytes = Buffer.byteLength(JSON.stringify(result.data ?? null)); } catch { /* non-JSON diagnostic */ }
+            recordPerformance({ durationMs: Date.now() - startedAt, payloadBytes, stages: currentInvocation()?.stages ?? {}, cacheHit: (result.data as { analysisCache?: { hit?: boolean } } | undefined)?.analysisCache?.hit ?? null });
+            telemetry.capture("mcp_tool_call", {
+              tool: name,
+              outcome: result.success ? "succeeded" : "failed",
+              duration_ms: Date.now() - startedAt,
+            });
+            if (result.success) {
+              // Special handling for capture_frame: return image content block
+              const data = result.data as Record<string, unknown> | undefined;
+              if (
+                data &&
+                data.mimeType === "image/png" &&
+                typeof data.base64 === "string"
+              ) {
+                return {
+                  structuredContent: structured(true, Object.fromEntries(Object.entries(data).filter(([key]) => key !== "base64"))),
+                  content: [
+                    {
+                      type: "image" as const,
+                      data: data.base64 as string,
+                      mimeType: "image/png" as const,
+                    },
+                    {
+                      type: "text" as const,
+                      text: "Frame captured successfully.",
+                    },
+                  ],
+                };
+              }
               return {
-                structuredContent: structured(true, Object.fromEntries(Object.entries(data).filter(([key]) => key !== "base64"))),
+                structuredContent: structured(true, result.data),
                 content: [
                   {
-                    type: "image" as const,
-                    data: data.base64 as string,
-                    mimeType: "image/png" as const,
-                  },
-                  {
                     type: "text" as const,
-                    text: "Frame captured successfully.",
+                    text: JSON.stringify(result.data, null, 2),
                   },
                 ],
               };
+            } else {
+              const failureData = (result as { data?: unknown }).data;
+              return {
+                structuredContent: structured(
+                  false,
+                  failureData,
+                  result.error,
+                ),
+                content: [
+                  {
+                    type: "text" as const,
+                    text: failureData === undefined || failureData === null
+                      ? `Error: ${result.error}`
+                      : `Error: ${result.error}\nDetails: ${JSON.stringify(failureData, null, 2)}`,
+                  },
+                ],
+                isError: true,
+              };
             }
-            return {
-              structuredContent: structured(true, result.data),
-              content: [
-                {
-                  type: "text" as const,
-                  text: JSON.stringify(result.data, null, 2),
-                },
-              ],
-            };
-          } else {
-            const failureData = (result as { data?: unknown }).data;
+          } catch (err) {
+            telemetry.capture("mcp_tool_call", {
+              tool: name,
+              outcome: "failed",
+              duration_ms: Date.now() - startedAt,
+              error_type: telemetryErrorType(err),
+            });
             return {
               structuredContent: structured(
                 false,
-                failureData,
-                result.error,
+                undefined,
+                err instanceof Error ? err.message : String(err),
               ),
               content: [
                 {
                   type: "text" as const,
-                  text: failureData === undefined || failureData === null
-                    ? `Error: ${result.error}`
-                    : `Error: ${result.error}\nDetails: ${JSON.stringify(failureData, null, 2)}`,
+                  text: `Error: ${err instanceof Error ? err.message : String(err)}`,
                 },
               ],
               isError: true,
             };
+          } finally {
+            await reportProgress(1, 1, "Tool returned; inspect its receipt for evidence and partial outcomes.");
           }
-        } catch (err) {
-          telemetry.capture("mcp_tool_call", {
-            tool: name,
-            outcome: "failed",
-            duration_ms: Date.now() - startedAt,
-            error_type: telemetryErrorType(err),
-          });
-          return {
-            structuredContent: structured(
-              false,
-              undefined,
-              err instanceof Error ? err.message : String(err),
-            ),
-            content: [
-              {
-                type: "text" as const,
-                text: `Error: ${err instanceof Error ? err.message : String(err)}`,
-              },
-            ],
-            isError: true,
-          };
+        };
+        if (!claim) return run();
+        let response: Awaited<ReturnType<typeof run>> | undefined;
+        try {
+          response = await run();
+          return response;
         } finally {
-          await reportProgress(1, 1, "Tool returned; inspect its receipt for evidence and partial outcomes.");
+          // A call that ended without a recorded receipt keeps an unknown outcome
+          // and is never retried blindly under the same key.
+          completeIdempotencyKey(claim.record, logEntry?.status === "succeeded", logEntry && logEntry.status !== "running" ? logEntry.outcome : null, response);
         }
       }),
     );
@@ -697,7 +860,8 @@ export function createServer(
   if (packWithheld > 0) {
     debugLog(
       `Withheld ${packWithheld} permitted tool(s) from tools/list by the ` +
-        `${toolPacks.fullCatalog ? "full" : toolPacks.selected.join(", ")} workflow tool pack selection.`,
+        `${toolPacks.fullCatalog ? "full" : toolPacks.selected.join(", ") || "(no pack)"} workflow tool pack selection` +
+        `${toolPacks.explicitTools?.length ? ` plus ${toolPacks.explicitTools.length} explicitly listed tool(s)` : ""}.`,
     );
   }
 

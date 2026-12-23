@@ -1,12 +1,12 @@
 {
-  "version": "1.24.0",
-  "coreTools": 434,
-  "defaultProfileTools": 432,
-  "uxpAdditionalTools": 96,
-  "defaultProfileWithUxpTools": 528,
-  "toolModules": 67,
+  "version": "1.33.0",
+  "coreTools": 453,
+  "defaultProfileTools": 451,
+  "uxpAdditionalTools": 98,
+  "defaultProfileWithUxpTools": 549,
+  "toolModules": 72,
   "resources": 4,
   "guidedWorkflows": 29,
-  "premiereVersions": "2020–2026",
+  "premiereVersions": "2020\u20132026",
   "uxpMinimumVersion": "25.6.0"
 }

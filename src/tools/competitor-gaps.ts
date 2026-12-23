@@ -1,7 +1,91 @@
+import { pointUnitsError } from "./point-units.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
 import { AUDIO_KEYFRAME_READBACK, dbToPremiereLevel, PREMIERE_MAX_LEVEL_DB } from "./audio.js";
 import type { UxpWebSocketBridge } from "../bridge/uxp-websocket-bridge.js";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { CAPTION_EXPORT_FORMATS, countTtmlCues, parseSubtitles, writeCaptions, type CaptionExportFormat } from "../ai/caption-export.js";
+import { resolveContainedOutputPath } from "./caption-authoring.js";
+
+type CaptionExportRequest = { format: CaptionExportFormat; output_path: string; approved_workspace_path: string; track_index?: number };
+
+function parseCaptionExportRequest(value: unknown): CaptionExportRequest | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("export must be an object with format, output_path and approved_workspace_path");
+  const raw = value as Record<string, unknown>;
+  const format = raw.format;
+  if (typeof format !== "string" || !(CAPTION_EXPORT_FORMATS as readonly string[]).includes(format)) throw new Error(`export.format must be one of: ${CAPTION_EXPORT_FORMATS.join(", ")}`);
+  if (typeof raw.output_path !== "string" || typeof raw.approved_workspace_path !== "string") throw new Error("export.output_path and export.approved_workspace_path are required");
+  if (raw.track_index !== undefined && (!Number.isInteger(raw.track_index) || (raw.track_index as number) < 0)) throw new Error("export.track_index must be a non-negative integer");
+  const target = resolveContainedOutputPath(raw.approved_workspace_path, raw.output_path);
+  if (path.extname(target).toLocaleLowerCase() !== `.${format}`) throw new Error(`export.output_path must end in .${format}`);
+  return { format: format as CaptionExportFormat, output_path: raw.output_path, approved_workspace_path: raw.approved_workspace_path, ...(raw.track_index !== undefined ? { track_index: raw.track_index as number } : {}) };
+}
+
+type HostCaption = { trackIndex?: unknown; startSeconds?: unknown; endSeconds?: unknown; text?: unknown };
+type QaReadyCue = { start_seconds: number; end_seconds: number; text: string };
+
+/** Captions with finite start, end after start, and non-empty text, in QA shape; null if any caption is unreadable. */
+function readableCaptionCues(captions: HostCaption[]): QaReadyCue[] | null {
+  if (!captions.length) return null;
+  const cues: QaReadyCue[] = [];
+  for (const c of captions) {
+    if (typeof c.startSeconds !== "number" || typeof c.endSeconds !== "number" || !Number.isFinite(c.startSeconds) || !Number.isFinite(c.endSeconds)) return null;
+    if (c.endSeconds <= c.startSeconds || typeof c.text !== "string" || !c.text.trim()) return null;
+    cues.push({ start_seconds: c.startSeconds, end_seconds: c.endSeconds, text: c.text });
+  }
+  return cues;
+}
+
+const captionTrackOf = (c: HostCaption): number => (typeof c.trackIndex === "number" ? c.trackIndex : 0);
+
+/** Readable cues per caption track (tracks with an unreadable caption are left out), in track order. */
+function cuesByTrack(captions: HostCaption[]): Array<{ track_index: number; cues: QaReadyCue[] }> {
+  const indices = [...new Set(captions.map(captionTrackOf))].sort((a, b) => a - b);
+  const out: Array<{ track_index: number; cues: QaReadyCue[] }> = [];
+  for (const index of indices) {
+    const cues = readableCaptionCues(captions.filter((c) => captionTrackOf(c) === index));
+    if (cues) out.push({ track_index: index, cues });
+  }
+  return out;
+}
+
+function exportReadableCaptions(request: CaptionExportRequest, captions: HostCaption[], trackCount: number) {
+  const tracks = new Set(captions.map(captionTrackOf));
+  let chosen = captions;
+  if (request.track_index !== undefined) {
+    const known = Math.max(trackCount, tracks.size ? Math.max(...tracks) + 1 : 0);
+    if (known > 0 && request.track_index >= known) {
+      return { written: false, refused: true, reason: `export.track_index ${request.track_index} matches no caption track: the host reports ${known} caption track${known === 1 ? "" : "s"} (index 0${known > 1 ? ` to ${known - 1}` : ""}). Nothing was exported.` };
+    }
+    chosen = captions.filter((c) => c.trackIndex === request.track_index);
+  } else if (tracks.size > 1) return { written: false, refused: true, reason: `The sequence has captions on ${tracks.size} caption tracks; pass export.track_index to choose one.` };
+  const cues = readableCaptionCues(chosen);
+  if (!cues) {
+    return {
+      written: false,
+      refused: true,
+      reason: "This Premiere host did not expose text and start/end times for every caption, so nothing was exported: most CEP builds expose no caption text. Export from the plan file or the SRT that create_caption_track import_plan wrote, or use Premiere's File > Export > Captions by hand.",
+    };
+  }
+  const exportCues = cues.map((c) => ({ start: c.start_seconds, end: c.end_seconds, lines: c.text.split(/\r\n?|\n/) }));
+  const out = writeCaptions(request.format, exportCues);
+  const target = resolveContainedOutputPath(request.approved_workspace_path, request.output_path);
+  writeFileSync(target, out.text, { encoding: "utf8", flag: "wx" });
+  const text = readFileSync(target, "utf8");
+  const readback = request.format === "ttml" ? countTtmlCues(text) : parseSubtitles(text, request.format).cues.length;
+  return {
+    written: readback === cues.length,
+    refused: false,
+    format: request.format,
+    path: target,
+    bytes: Buffer.byteLength(out.text, "utf8"),
+    cue_count: cues.length,
+    cue_count_readback: readback,
+    warnings: out.warnings,
+  };
+}
 
 type BatchTimelineClip = {
   item_id: string;
@@ -17,6 +101,7 @@ type DuckingWindow = {
 };
 
 type ClipPropertyBatchItem = {
+  units?: "pixels" | "normalized";
   node_id: string;
   opacity?: number;
   scale?: number;
@@ -157,7 +242,7 @@ export function getCompetitorGapTools(
 
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var placements = [${emittedClips}];
           var i;
 
@@ -266,7 +351,7 @@ export function getCompetitorGapTools(
             }
 
             try {
-              var outcome = __insertClipHonoringSyncLock(seq, placement.item, __secondsToTicks(placement.startSeconds).toString(), placement.trackIndex, placement.audioTrackIndex, "sync_locked");
+              var outcome = __insertClipHonoringSyncLock(seq, placement.item, __secondsToTickDigits(placement.startSeconds), placement.trackIndex, placement.audioTrackIndex, "sync_locked");
               if (!outcome.ok) {
                 var partialFailure = readFinalPlacements();
                 return __error("Batch insertion " + i + " failed after " + results.length + " completed placement(s): " + outcome.error,
@@ -281,7 +366,7 @@ export function getCompetitorGapTools(
             var matched = null;
             var matchedType = null;
             var insertedComponents = [];
-            var requestedTicks = parseFloat(__secondsToTicks(placement.startSeconds).toString());
+            var requestedTicks = __secondsToTicks(placement.startSeconds);
             var matchFrameTicks = parseFloat(seq.timebase);
             if (!matchFrameTicks || isNaN(matchFrameTicks)) matchFrameTicks = TICKS_PER_SECOND / 24;
             var addedCount = 0;
@@ -392,8 +477,8 @@ export function getCompetitorGapTools(
 
         const script = buildToolScript(`
           var found = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!found) return __error("Clip not found: ${escapeForExtendScript(args.node_id)}");
-          if (found.trackType !== "video") return __error("crop_clip only supports video timeline clips.");
+          if (!found) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
+          if (found.trackType !== "video") return __refuse("crop_clip only supports video timeline clips.");
           var clip = found.clip;
           var crop = null;
           var componentIndex = -1;
@@ -538,13 +623,13 @@ export function getCompetitorGapTools(
 
         const script = buildToolScript(`
           var found = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!found) return __error("Clip not found: ${escapeForExtendScript(args.node_id)}");
-          if (found.trackType !== "audio") return __error("setup_ducking only supports audio timeline clips. Target the music or SFX audio clip, not its linked video clip.");
+          if (!found) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
+          if (found.trackType !== "audio") return __refuse("setup_ducking only supports audio timeline clips. Target the music or SFX audio clip, not its linked video clip.");
           var clip = found.clip;
           var base = __clipKeyframeBase(clip);
-          if (!base.ok) return __error(base.error);
+          if (!base.ok) return __refuse(base.error);
           var duration = base.durationSeconds;
-          if (!isFinite(duration) || duration <= 0) return __error("The audio clip has no readable positive duration; no automation was written.");
+          if (!isFinite(duration) || duration <= 0) return __refuse("The audio clip has no readable positive duration; no automation was written.");
           var windows = [${emittedWindows}];
           var i;
           for (i = 0; i < windows.length; i++) {
@@ -596,7 +681,7 @@ export function getCompetitorGapTools(
             level.setTimeVarying(true);
             for (i = 0; i < keys.length; i++) {
               var key = keys[i];
-              key.time = new Time(); key.time.ticks = String(inTicks + key.offset);
+              key.time = new Time(); if (!__setTimeTicks(key.time, inTicks + key.offset)) throw new Error("Unreadable audio keyframe clock");
               var amplitude = levelAmplitudes[String(key.db)];
               try { level.addKey(key.time); } catch (addKeyError) {}
               try { level.setValueAtKey(key.time, amplitude, 1); }
@@ -826,15 +911,33 @@ export function getCompetitorGapTools(
 
     read_sequence_captions: {
       description:
-        "Diagnose whether the active Premiere scripting host can enumerate caption tracks. It never treats an empty result as proof that the sequence has no captions, because most CEP builds expose caption creation but not caption reads.",
+        "Diagnose whether the active Premiere scripting host can enumerate caption tracks. It never treats an empty result as proof that the sequence has no captions, because most CEP builds expose caption creation but not caption reads. Cues are returned per track as cues_by_track [{track_index, cues:[{start_seconds,end_seconds,text}]}] for every caption track whose captions all have readable text and times, and as a flat cues list (ready for check_captions) only when the sequence has exactly one caption track and it is readable. Optional export {format, output_path, approved_workspace_path, track_index?} writes those cues to a new .srt/.vtt/.ttml (never overwriting, cue-count readback) and refuses with an explanation when the host exposes no caption text; the diagnostic is returned either way. Without export the call is read-only.",
       parameters: {
         type: "object" as const,
         additionalProperties: false,
         properties: {
           sequence_id: { type: "string", minLength: 1, maxLength: 512, description: "Sequence ID or name. Defaults to the active sequence." },
+          export: {
+            type: "object",
+            additionalProperties: false,
+            description: "Optional. Write the readable captions to a new caption file. Refused (with the diagnostic still returned) when the host exposes no caption text or timing.",
+            properties: {
+              format: { type: "string", enum: [...CAPTION_EXPORT_FORMATS], description: "srt, vtt or ttml." },
+              output_path: { type: "string", maxLength: 4096, description: "Absolute path of the new file, ending in the format's extension, inside approved_workspace_path. An existing file is never overwritten." },
+              approved_workspace_path: { type: "string", maxLength: 4096, description: "Absolute path of an existing directory the caller approved for file access." },
+              track_index: { type: "integer", minimum: 0, description: "Caption track to export when the sequence has several (0-based). An index that matches no caption track is refused with its own message." },
+            },
+            required: ["format", "output_path", "approved_workspace_path"],
+          },
         },
       },
-      handler: async (args: { sequence_id?: string }) => {
+      handler: async (args: { sequence_id?: string; export?: CaptionExportRequest }) => {
+        let exportRequest: CaptionExportRequest | undefined;
+        try {
+          exportRequest = parseCaptionExportRequest(args.export);
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
         const sequenceLookup = args.sequence_id
           ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __error("Sequence not found: ${escapeForExtendScript(args.sequence_id)}");`
           : "var seq = app.project.activeSequence; if (!seq) return __error(\"No active sequence\");";
@@ -880,13 +983,30 @@ export function getCompetitorGapTools(
               : "Premiere CEP normally exposes createCaptionTrack but not a caption-track read API. trackCount:0 and captions:[] do not prove this sequence has no captions. Read the source SRT/VTT outside Premiere when cue text and timing are required."
           });
         `);
-        return sendCommand(script, bridgeOptions);
+        const response = await sendCommand(script, bridgeOptions);
+        if (!response || !response.success || !response.data || typeof response.data !== "object" || Array.isArray(response.data)) return response;
+        const data = response.data as Record<string, unknown>;
+        const captions = Array.isArray(data.captions) ? (data.captions as HostCaption[]) : [];
+        const perTrack = cuesByTrack(captions);
+        const extra: Record<string, unknown> = {};
+        if (perTrack.length) extra.cues_by_track = perTrack;
+        // A flat list only when there is one caption track and it is readable: with several tracks a merged list would mix them.
+        if (perTrack.length === 1 && new Set(captions.map(captionTrackOf)).size === 1) extra.cues = perTrack[0].cues;
+        if (exportRequest) {
+          try {
+            const reportedTracks = Number(data.trackCount);
+            extra.export = exportReadableCaptions(exportRequest, captions, Number.isFinite(reportedTracks) && reportedTracks > 0 ? reportedTracks : 0);
+          } catch (error) {
+            extra.export = { written: false, refused: true, reason: error instanceof Error ? error.message : String(error) };
+          }
+        }
+        return Object.keys(extra).length ? { ...response, data: { ...data, ...extra } } : response;
       },
     },
 
     set_clip_properties_batch: {
       description:
-        "Apply Motion/Opacity values to up to 16 clips after preflighting every target property. The handler reads each requested value back and never reports a partial batch as verified.",
+        "Apply Motion/Opacity values to up to 16 clips after preflighting every target property. Position defaults to pixels or accepts explicit normalized 0–1 fractions; omitted-unit 0–1 pairs retain pixels and add per-item warnings. The handler reads each requested value back and never reports a partial batch as verified.",
       parameters: {
         type: "object" as const,
         additionalProperties: false,
@@ -903,8 +1023,9 @@ export function getCompetitorGapTools(
                 node_id: { type: "string", minLength: 1, maxLength: 512, description: "Timeline clip node ID." },
                 opacity: { type: "number", minimum: 0, maximum: 100, description: "Opacity percentage." },
                 scale: { type: "number", exclusiveMinimum: 0, description: "Motion scale percentage." },
-                position_x: { type: "number", description: "Motion horizontal position in sequence pixels." },
-                position_y: { type: "number", description: "Motion vertical position in sequence pixels." },
+                units: { type: "string", enum: ["pixels", "normalized"], description: "Position units, pixels by default or normalized 0–1 sequence-frame fractions; requires a position value." },
+                position_x: { type: "number", description: "Motion horizontal position in selected units: sequence pixels by default or normalized 0–1 fractions." },
+                position_y: { type: "number", description: "Motion vertical position in selected units: sequence pixels by default or normalized 0–1 fractions." },
                 rotation: { type: "number", description: "Motion rotation in degrees." },
                 speed: { type: "number", description: "Unsupported; supplying it fails before any clip is changed." },
               },
@@ -926,6 +1047,8 @@ export function getCompetitorGapTools(
           }
           if (seen.has(item.node_id)) return { success: false, error: `items contains duplicate node_id '${item.node_id}'; combine changes for each clip into one item.` };
           seen.add(item.node_id);
+          const invalidUnits = pointUnitsError(item.units, item.position_x, item.position_y, true);
+          if (invalidUnits) return { success: false, error: `items[${index}]: ${invalidUnits}` };
           if (item.speed !== undefined) {
             return { success: false, error: "Changing timeline speed is not exposed by Premiere's supported scripting APIs. No batch mutation was attempted." };
           }
@@ -944,6 +1067,8 @@ export function getCompetitorGapTools(
           nodeId: "${escapeForExtendScript(item.node_id)}",
           opacity: ${item.opacity === undefined ? "null" : item.opacity},
           scale: ${item.scale === undefined ? "null" : item.scale},
+          units: "${escapeForExtendScript(item.units ?? "pixels")}",
+          unitsProvided: ${item.units !== undefined},
           positionX: ${item.position_x === undefined ? "null" : item.position_x},
           positionY: ${item.position_y === undefined ? "null" : item.position_y},
           rotation: ${item.rotation === undefined ? "null" : item.rotation}
@@ -1004,7 +1129,7 @@ export function getCompetitorGapTools(
                   if (!resolved.old.position || resolved.old.position.length < 2) return __error("Motion Position was unreadable on batch item " + i + ". No batch mutation was attempted.");
                 } catch (positionReadError) { return __error("Position could not be read on batch item " + i + ". No batch mutation was attempted."); }
                 // position_x/y are sequence pixels; Premiere 25.2 stores Position normalized.
-                resolved.positionScale = __motionPointScale(resolved.position, __sequenceFrameSize(app.project.activeSequence));
+                resolved.positionScale = __motionPointScale(resolved.position, __sequenceFrameSize(app.project.activeSequence), spec.units);
                 if (!resolved.positionScale) return __error("The sequence frame size is unreadable on batch item " + i + ". No batch mutation was attempted.");
               }
               if (spec.rotation !== null) {
@@ -1026,6 +1151,10 @@ export function getCompetitorGapTools(
               try { if (prior.rotation) prior.rotation.setValue(prior.old.rotation, true); } catch (restoreRotationError) {}
             }
           }
+          function numericReadbackMatches(actual, expected) {
+            return typeof actual === "number" && isFinite(actual) &&
+              typeof expected === "number" && isFinite(expected) && Math.abs(actual - expected) <= 0.0001;
+          }
           for (i = 0; i < prepared.length; i++) {
             var update = prepared[i];
             var spec = update.spec;
@@ -1043,23 +1172,23 @@ export function getCompetitorGapTools(
               return __error("Premiere rejected batch item " + i + "; a best-effort restore was attempted: " + writeError.toString());
             }
             var mismatch = false;
-            try { if (update.opacity && Math.abs(Number(update.opacity.getValue()) - Number(spec.opacity)) > 0.0001) mismatch = true; } catch (readOpacityError) { mismatch = true; }
-            try { if (update.scale && Math.abs(Number(update.scale.getValue()) - Number(spec.scale)) > 0.0001) mismatch = true; } catch (readScaleError) { mismatch = true; }
-            try { if (update.scaleWidth && Math.abs(Number(update.scaleWidth.getValue()) - Number(spec.scale)) > 0.0001) mismatch = true; } catch (readScaleWidthError) { mismatch = true; }
+            try { if (update.opacity && !numericReadbackMatches(update.opacity.getValue(), spec.opacity)) mismatch = true; } catch (readOpacityError) { mismatch = true; }
+            try { if (update.scale && !numericReadbackMatches(update.scale.getValue(), spec.scale)) mismatch = true; } catch (readScaleError) { mismatch = true; }
+            try { if (update.scaleWidth && !numericReadbackMatches(update.scaleWidth.getValue(), spec.scale)) mismatch = true; } catch (readScaleWidthError) { mismatch = true; }
             try {
               if (update.position) {
                 var actualPosition = update.position.getValue();
                 var expectedX = spec.positionX === null ? update.old.position[0] : spec.positionX * update.positionScale.x;
                 var expectedY = spec.positionY === null ? update.old.position[1] : spec.positionY * update.positionScale.y;
-                if (!actualPosition || Math.abs(Number(actualPosition[0]) - Number(expectedX)) > 0.0001 || Math.abs(Number(actualPosition[1]) - Number(expectedY)) > 0.0001) mismatch = true;
+                if (Object.prototype.toString.call(actualPosition) !== "[object Array]" || actualPosition.length !== 2 || !numericReadbackMatches(actualPosition[0], expectedX) || !numericReadbackMatches(actualPosition[1], expectedY)) mismatch = true;
               }
             } catch (readPositionError) { mismatch = true; }
-            try { if (update.rotation && Math.abs(Number(update.rotation.getValue()) - Number(spec.rotation)) > 0.0001) mismatch = true; } catch (readRotationError) { mismatch = true; }
+            try { if (update.rotation && !numericReadbackMatches(update.rotation.getValue(), spec.rotation)) mismatch = true; } catch (readRotationError) { mismatch = true; }
             if (mismatch) {
               restoreAll();
               return __error("Premiere did not verify batch item " + i + "; a best-effort restore was attempted. No partial batch is reported as verified.");
             }
-            applied.push({ nodeId: spec.nodeId, clipName: update.clip.name });
+            applied.push({ nodeId: spec.nodeId, clipName: update.clip.name, units: spec.units, warning: __pointUnitsWarning(spec.positionX, spec.positionY, spec.unitsProvided, app.project.activeSequence) });
           }
           return __result({ updated: true, verified: true, renderVerified: false, verificationScope: "Premiere parameter readback only; verify playback or exported frames before delivery.", items: applied });
         `);

@@ -5,8 +5,10 @@
 import { createHash } from "node:crypto";
 import { expectedProjectPath, expectedHostTarget } from "./project-guard.js";
 import { undoTrackingEnabled } from "./undo-tracking.js";
+import { HOST_PATH_HELPERS } from "./host-paths.js";
 
 const HELPERS = `
+${HOST_PATH_HELPERS}
 // === MCP Bridge Helpers (auto-prepended) ===
 
 // ExtendScript (ES3) has no native JSON object. Tool scripts use __jsonStringify
@@ -75,6 +77,22 @@ function __sequenceFrameTicks(sequence) {
   return isFinite(ticks) && ticks > 0 ? ticks : NaN;
 }
 
+// Host padding at an existing media end is not an additional source handle.
+function __sourceWindowError(clip, physicalEnd, proposedIn, proposedOut, label) {
+  var frame = __sequenceFrameTicks(app.project.activeSequence);
+  if (!isFinite(frame)) return "The active sequence frame grid is unreadable; no source-window edit was attempted.";
+  var inside = parseFloat(clip.inPoint.ticks), outside = parseFloat(clip.outPoint.ticks);
+  var over = outside - physicalEnd;
+  if (!isFinite(physicalEnd) || physicalEnd <= 0 || !isFinite(inside) || !isFinite(outside) || inside < 0 || outside <= inside || inside >= physicalEnd) return "An existing source window for " + String(clip.nodeId) + " is invalid or unreadable; nothing was changed.";
+  if (over >= frame) return "An existing source window for " + String(clip.nodeId) + " is over its physical media end by " + over + " ticks (" + __ticksToSeconds(over) + "s), at least one sequence frame (" + frame + " ticks). Nothing was changed.";
+  var limit = Math.max(physicalEnd, outside);
+  if (proposedIn === null) proposedIn = inside;
+  if (proposedOut === null) proposedOut = outside;
+  if (!isFinite(proposedIn) || !isFinite(proposedOut) || proposedIn < 0 || proposedIn >= physicalEnd || proposedOut <= proposedIn) return "Proposed " + label + " source window is invalid (invalid adjacent source range); nothing was changed.";
+  if (proposedOut > limit) return "Proposed " + label + " source window would exceed physical media duration (real media duration limit), over its physical end by " + (proposedOut - physicalEnd) + " ticks (" + __ticksToSeconds(proposedOut - physicalEnd) + "s), exceeding existing padding by " + (proposedOut - limit) + " ticks. Nothing was changed.";
+  return null;
+}
+
 function __snapSequenceTicks(sequence, ticks) {
   var frameTicks = __sequenceFrameTicks(sequence);
   if (!isFinite(frameTicks)) throw new Error("the active sequence frame grid could not be read");
@@ -99,12 +117,15 @@ function __writeClipSpan(item, startTicks, endTicks) {
   var wantedStart = parseFloat(startTicks);
   var wantedEnd = parseFloat(endTicks);
   if (!(wantedEnd > wantedStart)) throw new Error("clip span must end after it starts");
+  var startDigits = __tickDigits(wantedStart);
+  var endDigits = __tickDigits(wantedEnd);
+  if (!startDigits || !endDigits) throw new Error("clip span ticks are not valid");
   if (wantedStart > parseFloat(item.start.ticks)) {
-    item.end = String(wantedEnd);
-    item.start = String(wantedStart);
+    item.end = endDigits;
+    item.start = startDigits;
   } else {
-    item.start = String(wantedStart);
-    item.end = String(wantedEnd);
+    item.start = startDigits;
+    item.end = endDigits;
   }
 }
 
@@ -127,11 +148,39 @@ function __restoreSecondsFromTicks(ticks, gridTicks) {
   return (parseFloat(ticks) + grid / 4) / TICKS_PER_SECOND;
 }
 
+function __itemAudioSampleRate(item) {
+  try {
+    var xml = String(item.getProjectMetadata() || "");
+    if (xml.length <= 1000000) {
+      var field = /Column\\.Intrinsic\\.MediaTimebase[^>]*>([\\s\\S]*?)<\\/[A-Za-z0-9_:.-]*Column\\.Intrinsic\\.MediaTimebase>/.exec(xml);
+      var value = field ? field[1].replace(/<[^>]*>/g, "") : "";
+      var match = /^\\s*([0-9]+(?:\\.[0-9]+)?)\\s*Hz\\s*$/i.exec(value);
+      var hz = match ? Number(match[1]) : NaN;
+      if (isFinite(hz) && Math.floor(hz) === hz && hz >= 1 && hz <= 768000) return hz;
+    }
+  } catch (audioRateError) {}
+  return 48000;
+}
+
+// Footage interpretation reports NTSC rates rounded (23.976); use the exact
+// 1000/1001 rate so a frame grid lines up with Premiere's tick grid.
+function __exactNtscFrameRate(fps) {
+  if (Math.abs(fps - 23.976) < 0.001) return 24000 / 1001;
+  if (Math.abs(fps - 29.97) < 0.001) return 30000 / 1001;
+  if (Math.abs(fps - 47.952) < 0.001) return 48000 / 1001;
+  if (Math.abs(fps - 59.94) < 0.001) return 60000 / 1001;
+  if (Math.abs(fps - 119.88) < 0.001) return 120000 / 1001;
+  return fps;
+}
+
 function __restoreGridFromItem(item, mediaType) {
-  if (mediaType === 2) return TICKS_PER_SECOND / 48000;
+  if (mediaType === 2) return TICKS_PER_SECOND / __itemAudioSampleRate(item);
   try {
     var fps = parseFloat(item.getFootageInterpretation().frameRate);
-    if (fps > 0) return TICKS_PER_SECOND / fps;
+    if (fps >= 1 && fps <= 240) return TICKS_PER_SECOND / __exactNtscFrameRate(fps);
+    // Audio-only items and sequences report about 2.75e-8 fps on 26.5.2;
+    // that would make a "frame" of about a year. Use the audio sample grid.
+    if (fps > 0 && fps < 1) return TICKS_PER_SECOND / __itemAudioSampleRate(item);
   } catch (eGrid) {}
   return TICKS_PER_SECOND / 24;
 }
@@ -175,15 +224,16 @@ function __itemMarksForRestore(item, mediaType) {
   var timebase = value(field("Column.Intrinsic.MediaTimebase", xml));
   function point(block, audio) {
     if (block === null) return null;
-    var tc = value(block), match = /^(\\d+):(\\d{2}):(\\d{2})([:;])(\\d+)$/.exec(tc);
-    if (!match) return null;
-    var hours = Number(match[1]), minutes = Number(match[2]), seconds = Number(match[3]), last = Number(match[5]);
+    // Drop-frame metadata can use a semicolon for every separator (00;05;26;11).
+    var tc = value(block), match = /^(\\d+)([:;])(\\d{2})([:;])(\\d{2})([:;])(\\d+)$/.exec(tc);
+    if (!match || (match[6] === ":" && (match[2] === ";" || match[4] === ";"))) return null;
+    var hours = Number(match[1]), minutes = Number(match[3]), seconds = Number(match[5]), last = Number(match[7]);
     if (minutes > 59 || seconds > 59) return null;
     var rateText = value(field("frame_rate", block));
     var hz = audio && timebase && (/Hz/i.test(timebase) || parseFloat(timebase) > 240) ? parseFloat(timebase) : NaN;
     if (audio && isFinite(hz) && hz > 0) {
-      if (match[4] === ";" || last >= hz || Math.floor(hz) !== hz) return null;
-      return { ticks: Math.round(((hours * 3600 + minutes * 60 + seconds) * hz + last) * TICKS_PER_SECOND / hz), frameTicks: TICKS_PER_SECOND / hz };
+      if (match[6] === ";" || last >= hz || Math.floor(hz) !== hz) return null;
+      return { ticks: Math.round(((hours * 3600 + minutes * 60 + seconds) * hz + last) * TICKS_PER_SECOND / hz), frameTicks: TICKS_PER_SECOND / hz, dayTicks: 86400 * TICKS_PER_SECOND };
     }
     var frameTicks = rateText !== null ? Number(rateText) : NaN;
     if (rateText !== null && (!isFinite(frameTicks) || frameTicks <= 0)) return null;
@@ -201,20 +251,28 @@ function __itemMarksForRestore(item, mediaType) {
     var actualRate = TICKS_PER_SECOND / frameTicks, nominal = Math.round(actualRate);
     if (nominal < 1 || nominal > 240 || last >= nominal) return null;
     var frames = (hours * 3600 + minutes * 60 + seconds) * nominal + last;
-    if (match[4] === ";") {
+    var framesPerDay = 86400 * nominal;
+    if (match[6] === ";") {
       var dropped = 0;
       if (nominal === 30) dropped = 2;
       else if (nominal === 60) dropped = 4;
       if (!dropped || Math.abs(actualRate - nominal * 1000 / 1001) > 0.01 || (minutes % 10 !== 0 && seconds === 0 && last < dropped)) return null;
       var totalMinutes = hours * 60 + minutes;
       frames -= dropped * (totalMinutes - Math.floor(totalMinutes / 10));
+      framesPerDay -= dropped * (1440 - 144);
     }
-    return { ticks: Math.round(frames * frameTicks), frameTicks: frameTicks };
+    return { ticks: Math.round(frames * frameTicks), frameTicks: frameTicks, dayTicks: Math.round(framesPerDay * frameTicks) };
   }
   var kind = mediaType === 2 ? "Audio" : "Video";
   var inBlock = field("Column.Intrinsic." + kind + "InPoint", xml), outBlock = field("Column.Intrinsic." + kind + "OutPoint", xml);
   var videoFieldsPresent = xml.indexOf("Column.Intrinsic.VideoInPoint") >= 0 || xml.indexOf("Column.Intrinsic.VideoOutPoint") >= 0;
-  if (mediaType === 4 && inBlock === null && outBlock === null && !videoFieldsPresent) {
+  // Audio-only items still carry VideoInPoint/VideoOutPoint blocks on 26.5.2,
+  // with an empty <rdf:value/>; their range lives in the Audio fields.
+  function emptyPoint(block) {
+    return block === null || /<(?:[A-Za-z_][\\w.-]*:)?value\\s*\\/>/.test(block) || value(block) === "";
+  }
+  var noVideoRange = inBlock === null && outBlock === null ? !videoFieldsPresent : emptyPoint(inBlock) && emptyPoint(outBlock);
+  if (mediaType === 4 && noVideoRange) {
     kind = "Audio";
     inBlock = field("Column.Intrinsic.AudioInPoint", xml); outBlock = field("Column.Intrinsic.AudioOutPoint", xml);
   }
@@ -223,9 +281,26 @@ function __itemMarksForRestore(item, mediaType) {
     return __biasedDomMarks(dom, __restoreGridFromItem(item, mediaType));
   }
   var left = point(inBlock, kind === "Audio"), right = point(outBlock, kind === "Audio");
-  // The private VideoOutPoint names the last frame (inclusive): a subclip made
-  // with an exclusive Out at frame 719 shows 00:00:29:22 (frame 718) on 26.5.2.
-  if (right && kind !== "Audio") right.ticks += right.frameTicks;
+  // Private In/Out values include the source file's absolute start timecode,
+  // while ProjectItem DOM marks are zero-based. Subtract MediaStart before
+  // comparing or restoring time-of-day camera media.
+  var mediaStartBlock = field("Column.Intrinsic.MediaStart", xml);
+  if (mediaStartBlock !== null) {
+    var mediaStart = point(mediaStartBlock, kind === "Audio");
+    if (!mediaStart || !left || !right || Math.abs(mediaStart.frameTicks - left.frameTicks) > 1 || Math.abs(mediaStart.frameTicks - right.frameTicks) > 1) {
+      return __biasedDomMarks(dom, __restoreGridFromItem(item, mediaType));
+    }
+    left.ticks -= mediaStart.ticks;
+    right.ticks -= mediaStart.ticks;
+    // Time-of-day timecode wraps at midnight: a camera started at 22:52:31:00
+    // that ran two hours has a private Out of 00:51:07:23 (live 26.0.2).
+    if (left.ticks < 0) left.ticks += left.dayTicks;
+    if (right.ticks < left.ticks) right.ticks += right.dayTicks;
+  }
+  // The private Out names the last frame or sample (inclusive): a subclip made
+  // with an exclusive Out at frame 719 shows 00:00:29:22 (frame 718) on 26.5.2,
+  // and a 15 s 48 kHz WAV shows an AudioOutPoint of 00:00:14:47999.
+  if (right) right.ticks += right.frameTicks;
   if (!left || !right || !isFinite(left.ticks) || !isFinite(right.ticks) || left.ticks < 0 || right.ticks > 9007199254740991 || right.ticks <= left.ticks || Math.abs(left.frameTicks - right.frameTicks) > 1) return null;
   var tolerance = Math.max(left.frameTicks, right.frameTicks);
   // DOM already matches the private range. Still bias the write seconds: 26.5.2
@@ -255,11 +330,86 @@ function __mediaGridTicks(item, mediaType) {
   if (mediaType !== 2) {
     try {
       var fps = parseFloat(item.getFootageInterpretation().frameRate);
-      if (fps > 0) return TICKS_PER_SECOND / fps;
+      if (fps >= 1 && fps <= 240) return TICKS_PER_SECOND / fps;
+      // Audio-only items report about 2.75e-8 fps; use the sample grid.
+      if (fps > 0 && fps < 1) return TICKS_PER_SECOND / __itemAudioSampleRate(item);
     } catch (eInterp) {}
     return TICKS_PER_SECOND / 24;
   }
-  return TICKS_PER_SECOND / 48000;
+  return TICKS_PER_SECOND / __itemAudioSampleRate(item);
+}
+
+// Media type to use for a caller's "all" (4) marks. On 26.5.2 an audio-only
+// item floors type-4 marks to a 25 fps grid (setInPoint(0.5, 4) on a 48 kHz
+// WAV reads back 0.48 s) while type 2 keeps the sample, so audio-only items
+// use type 2 for every write, read and restore.
+function __markMediaTypeForItem(item, mediaType) {
+  if (mediaType !== 4) return mediaType;
+  try {
+    var xml = typeof item.getProjectMetadata === "function" ? String(item.getProjectMetadata() || "") : "";
+    if (/Column\\.Intrinsic\\.MediaType>\\s*Audio\\s*</.test(xml)) return 2;
+  } catch (eMarkType) {}
+  return mediaType;
+}
+
+// Video frame ticks of a project item for a caller's requested mark, or 0 when
+// the item has no usable frame rate. Audio items and sequences report a
+// meaningless rate (2.75e-8 on 26.5.2), so only 1-240 fps counts.
+function __requestedMarkFrameTicks(item, mediaType) {
+  if (mediaType === 2) return 0;
+  try {
+    var fps = parseFloat(item.getFootageInterpretation().frameRate);
+    if (fps >= 1 && fps <= 240) return TICKS_PER_SECOND / fps;
+  } catch (eRate) {}
+  return 0;
+}
+
+// Accept a requested mark within one media frame (Premiere floors video marks
+// to the media's own grid) or within half a millisecond for sample-floored audio.
+function __requestedMarkToleranceSeconds(item, mediaType) {
+  var frameTicks = __requestedMarkFrameTicks(item, mediaType);
+  return frameTicks > 0 ? frameTicks / TICKS_PER_SECOND : 0.0005;
+}
+
+// Seconds Premiere should store for a caller's requested video mark: the
+// request floored to the item's frame grid, with exact boundaries (within
+// floating-point error) kept on their own frame. Null when the item has no
+// usable frame grid, so callers fall back to __requestedMarkToleranceSeconds.
+function __requestedMarkExpectedSeconds(item, mediaType, seconds) {
+  var frameTicks = __requestedMarkFrameTicks(item, mediaType);
+  if (!(frameTicks > 0)) return null;
+  var frames = seconds * TICKS_PER_SECOND / frameTicks;
+  var nearest = Math.round(frames);
+  var boundaryTolerance = 16 * 2.220446049250313e-16 * Math.max(1, Math.abs(frames));
+  var whole = Math.abs(frames - nearest) <= boundaryTolerance ? nearest : Math.floor(frames);
+  return whole * frameTicks / TICKS_PER_SECOND;
+}
+
+// A stored mark matches a request when it sits on the frame the request
+// floors to (within a quarter frame), not merely within one frame of it.
+function __requestedMarkMatches(item, mediaType, observed, requestedSeconds) {
+  if (!observed || !isFinite(Number(observed.seconds))) return false;
+  var expected = __requestedMarkExpectedSeconds(item, mediaType, requestedSeconds);
+  if (expected === null) return Math.abs(Number(observed.seconds) - requestedSeconds) < __requestedMarkToleranceSeconds(item, mediaType);
+  return Math.abs(Number(observed.seconds) - expected) < __requestedMarkFrameTicks(item, mediaType) / 4 / TICKS_PER_SECOND;
+}
+
+// Seconds to write for a caller's requested mark. 26.5.2 floors an exact frame
+// (or sample) boundary one frame early (0.5005 s, frame 12 on 23.976 media, reads back as
+// frame 11), so a request on a boundary is written a quarter frame late.
+// Requests between frames are written unchanged and floor as Premiere does.
+function __requestedMarkWriteSeconds(item, mediaType, seconds) {
+  var frameTicks = __requestedMarkFrameTicks(item, mediaType);
+  // Audio marks floor an exact sample boundary one sample early the same way
+  // (1.001 s reads back as sample 48047 on a 48 kHz item).
+  if (!(frameTicks > 0) && mediaType === 2) frameTicks = TICKS_PER_SECOND / __itemAudioSampleRate(item);
+  if (!(frameTicks > 0)) return seconds;
+  var frames = seconds * TICKS_PER_SECOND / frameTicks;
+  var nearest = Math.round(frames);
+  // Only absorb floating-point representation error, never a caller's subframe offset.
+  var boundaryTolerance = 16 * 2.220446049250313e-16 * Math.max(1, Math.abs(frames));
+  if (Math.abs(frames - nearest) > boundaryTolerance) return seconds;
+  return __biasedMarkSeconds(nearest * frameTicks, frameTicks);
 }
 
 function __biasedMarkSeconds(ticks, gridTicks) {
@@ -370,13 +520,55 @@ function __overwriteRangeOnTrack(track, item, startTicks, inTicks, outTicks, med
     return { ok: false, attempted: false, marksRestored: restore(), error: "Premiere did not apply the source In/Out range to project item " + item.name };
   }
   var at = new Time();
-  at.ticks = String(startTicks);
+  if (!__setTimeTicks(at, startTicks)) {
+    return { ok: false, attempted: false, marksRestored: restore(), error: "Overwrite start time is not a valid tick value" };
+  }
   try {
     track.overwriteClip(item, at);
   } catch (eOverwrite) {
     return { ok: false, attempted: true, marksRestored: restore(), error: "Track.overwriteClip rejected project item " + item.name + ": " + eOverwrite.toString() };
   }
   return { ok: true, attempted: true, marksRestored: restore(), error: "" };
+}
+
+// Sequence.overwriteClip treats every index as a real track. A still or
+// audio-only item still receives V0/A0 (default 0), so that unused kind
+// overwrites whatever is already there. Single-kind items use
+// Track.overwriteClip on the receiving track only. A/V items keep
+// Sequence.overwriteClip with both requested indices.
+function __overwriteItemOnRequestedTracks(seq, item, startTicks, videoTrackIndex, audioTrackIndex, videoReceives, audioReceives) {
+  if (!videoReceives && !audioReceives) {
+    return { ok: false, attempted: false, error: "The project item has no video or audio stream to overwrite" };
+  }
+  if (videoReceives && audioReceives) {
+    if (!seq || typeof seq.overwriteClip !== "function") {
+      return { ok: false, attempted: false, error: "Sequence.overwriteClip is unavailable on this Premiere build." };
+    }
+    var overwriteDigits = __tickDigits(startTicks);
+    if (!overwriteDigits) {
+      return { ok: false, attempted: false, error: "Overwrite start time is not a valid tick value" };
+    }
+    try {
+      seq.overwriteClip(item, overwriteDigits, videoTrackIndex, audioTrackIndex);
+    } catch (eOverwrite) {
+      return { ok: false, attempted: true, error: "Sequence.overwriteClip failed: " + eOverwrite.toString() };
+    }
+    return { ok: true, attempted: true, error: "" };
+  }
+  var track = videoReceives ? seq.videoTracks[videoTrackIndex] : seq.audioTracks[audioTrackIndex];
+  if (!track || typeof track.overwriteClip !== "function") {
+    return { ok: false, attempted: false, error: "Track.overwriteClip is unavailable on this Premiere build" };
+  }
+  var at = new Time();
+  if (!__setTimeTicks(at, startTicks)) {
+    return { ok: false, attempted: false, error: "Overwrite start time is not a valid tick value" };
+  }
+  try {
+    track.overwriteClip(item, at);
+  } catch (eTrackOverwrite) {
+    return { ok: false, attempted: true, error: "Track.overwriteClip failed: " + eTrackOverwrite.toString() };
+  }
+  return { ok: true, attempted: true, error: "" };
 }
 
 function __ticksToTimecode(ticks, fps) {
@@ -472,13 +664,19 @@ function __clipSourceFrameSize(clip, seq) {
 }
 
 // Premiere's scripting API stores Motion Position and Anchor Point normalized
-// to the frame (0.5, 0.5 is the centre; verified on 25.2). Tools take pixels,
-// so scale before writing. Writing pixels directly threw clips ~1000 frame
+// to the frame (0.5, 0.5 is the centre; verified on 25.2). Tools default to pixels,
+// with explicit normalized fractions also accepted. Writing pixels directly threw clips ~1000 frame
 // widths off screen. The current value is not used to guess the space: a clip
 // already damaged that way reads back in the thousands.
-function __motionPointScale(prop, frame) {
+function __motionPointScale(prop, frame, units) {
   if (!(frame.width > 0 && frame.height > 0)) return null;
-  return { x: 1 / frame.width, y: 1 / frame.height, normalized: true };
+  return { x: units === "normalized" ? 1 : 1 / frame.width, y: units === "normalized" ? 1 : 1 / frame.height, normalized: true };
+}
+
+function __pointUnitsWarning(x, y, unitsProvided, seq) {
+  var frame = __sequenceFrameSize(seq);
+  if (!unitsProvided && x !== null && y !== null && x >= 0 && x <= 1 && y >= 0 && y <= 1 && frame.width > 2) return "These values look normalized, but omitted units means pixels. Pass units: normalized to use fractions of the frame.";
+  return null;
 }
 
 // Premiere renames Motion "Scale" to "Scale Height" once a clip has been set
@@ -630,7 +828,59 @@ function __isClipDisabled(clip) {
 }
 
 // How many timeline clips, in every sequence, use this project item.
-function __projectItemUsage(item) {
+// One pass over every sequence: which project items sit on which tracks.
+// __projectItemUsage used to walk every sequence per queried item, so checking
+// N items cost N full timeline scans; delete_multiple_project_items and
+// get_unused_media build this index once per call instead.
+function __buildTimelineUsageIndex() {
+  var index = { sequences: [], usedIds: {}, sequenceItemIds: {} };
+  var sequenceCount = 0;
+  try { sequenceCount = app.project.sequences.numSequences; } catch (eCount) { throw new Error("Timeline usage could not be read: " + String(eCount)); }
+  if (typeof sequenceCount !== "number" || !isFinite(sequenceCount) || sequenceCount < 0 || Math.floor(sequenceCount) !== sequenceCount) throw new Error("Unreadable timeline collection count.");
+    for (var sq = 0; sq < sequenceCount; sq++) {
+    var sequenceEntry = { name: "", sequenceId: "", itemId: "", tracks: [] };
+    var liveSequence = null;
+    try { liveSequence = app.project.sequences[sq]; } catch (eSeq) { throw new Error("Timeline usage could not be read: " + String(eSeq)); }
+    if (!liveSequence) throw new Error("Timeline sequence could not be read.");
+    try { sequenceEntry.name = String(liveSequence.name); } catch (eName) { throw new Error("Timeline usage could not be read: " + String(eName)); }
+    try { sequenceEntry.sequenceId = String(liveSequence.sequenceID); } catch (eId) { throw new Error("Timeline usage could not be read: " + String(eId)); }
+    try { if (liveSequence.projectItem) sequenceEntry.itemId = String(liveSequence.projectItem.nodeId); } catch (eSeqItem) { throw new Error("Timeline usage could not be read: " + String(eSeqItem)); }
+    var groups = [];
+    try { groups.push(liveSequence.videoTracks); } catch (eVideo) { throw new Error("Timeline usage could not be read: " + String(eVideo)); }
+    try { groups.push(liveSequence.audioTracks); } catch (eAudio) { throw new Error("Timeline usage could not be read: " + String(eAudio)); }
+    for (var g = 0; g < groups.length; g++) {
+      var trackCount = 0;
+      try { trackCount = groups[g].numTracks; } catch (eTracks) { throw new Error("Timeline usage could not be read: " + String(eTracks)); }
+      if (typeof trackCount !== "number" || !isFinite(trackCount) || trackCount < 0 || Math.floor(trackCount) !== trackCount) throw new Error("Unreadable timeline collection count.");
+    for (var t = 0; t < trackCount; t++) {
+        var trackEntry = { type: g === 0 ? "video" : "audio", index: t, clips: 0, byItem: {} };
+        var clipCount = 0;
+        try { clipCount = groups[g][t].clips.numItems; } catch (eClips) { throw new Error("Timeline usage could not be read: " + String(eClips)); }
+        if (typeof clipCount !== "number" || !isFinite(clipCount) || clipCount < 0 || Math.floor(clipCount) !== clipCount) throw new Error("Unreadable timeline collection count.");
+    for (var c = 0; c < clipCount; c++) {
+          try {
+            var sourceItem = groups[g][t].clips[c].projectItem;
+            var sourceId = sourceItem ? String(sourceItem.nodeId || "") : "";
+            if (!sourceId) throw new Error("Timeline clip source could not be read.");
+            trackEntry.clips++;
+            if (sourceId) {
+              trackEntry.byItem[sourceId] = (trackEntry.byItem[sourceId] || 0) + 1;
+              index.usedIds[sourceId] = true;
+            }
+          } catch (eClip) { throw new Error("Timeline usage could not be read: " + String(eClip)); }
+        }
+        if (trackEntry.clips > 0) sequenceEntry.tracks.push(trackEntry);
+      }
+    }
+    if (sequenceEntry.itemId) index.sequenceItemIds[sequenceEntry.itemId] = sq;
+    index.sequences.push(sequenceEntry);
+  }
+  return index;
+}
+
+// Usage of one item (or everything inside a bin) read from the index: same
+// shape and rules as a live walk, without touching the timelines again.
+function __projectItemUsageFromIndex(item, index) {
   // A bin's usage is the usage of everything inside it: deleting the bin
   // deletes its contents and their timeline clips.
   var wanted = {};
@@ -642,24 +892,60 @@ function __projectItemUsage(item) {
     }
   };
   collect(item);
-  var usage = { clips: 0, sequences: [] };
-  for (var sq = 0; sq < app.project.sequences.numSequences; sq++) {
-    var sequenceInUse = app.project.sequences[sq];
-    var hit = false;
-    var groups = [sequenceInUse.videoTracks, sequenceInUse.audioTracks];
-    for (var g = 0; g < groups.length; g++) {
-      for (var t = 0; t < groups[g].numTracks; t++) {
-        var trackClips = groups[g][t].clips;
-        for (var c = 0; c < trackClips.numItems; c++) {
-          try {
-            if (trackClips[c].projectItem && wanted[String(trackClips[c].projectItem.nodeId)]) { usage.clips++; hit = true; }
-          } catch (eUse) {}
+  var queryId = String(item.nodeId);
+  var usage = { clips: 0, sequences: [], details: [] };
+  for (var sq = 0; sq < index.sequences.length; sq++) {
+    var sequenceEntry = index.sequences[sq];
+    var detail = { sequence: sequenceEntry.name, sequenceId: sequenceEntry.sequenceId, clips: 0, tracks: [] };
+    // A sequence stored in the queried bin is deleted with the bin, including
+    // every clip on it. Those clips usually point at media in another bin, so
+    // matching only wanted media node IDs would miss the entire timeline.
+    var countAllClips = sequenceEntry.itemId !== "" && wanted[sequenceEntry.itemId] && sequenceEntry.itemId !== queryId;
+    for (var t = 0; t < sequenceEntry.tracks.length; t++) {
+      var trackEntry = sequenceEntry.tracks[t];
+      var onTrack = 0;
+      if (countAllClips) {
+        onTrack = trackEntry.clips;
+      } else {
+        for (var sourceId in trackEntry.byItem) {
+          if (wanted[sourceId]) onTrack += trackEntry.byItem[sourceId];
         }
       }
+      if (onTrack > 0) {
+        detail.tracks.push({ type: trackEntry.type, index: trackEntry.index, clips: onTrack });
+        detail.clips += onTrack;
+      }
     }
-    if (hit) usage.sequences.push(String(sequenceInUse.name));
+    if (detail.clips > 0) {
+      usage.clips += detail.clips;
+      usage.sequences.push(detail.sequence);
+      usage.details.push(detail);
+    }
   }
   return usage;
+}
+
+function __projectItemUsage(item) {
+  return __projectItemUsageFromIndex(item, __buildTimelineUsageIndex());
+}
+
+// Names of offline (missing-media) clip/file items at or inside this item.
+// Premiere can raise a modal while deleting missing media, and a modal blocks
+// every later bridge command, so delete tools refuse these by default.
+function __offlineItemsIn(item) {
+  var found = [];
+  var visit = function (entry) {
+    if (found.length >= 20) return;
+    if (__isBinItem(entry)) {
+      var count = __childCount(entry);
+      for (var k = 0; k < count; k++) { var child = __childAt(entry, k); if (child) visit(child); }
+      return;
+    }
+    try { if (entry.type !== 1 && entry.type !== 4) return; } catch (eType) { return; }
+    try { if (typeof entry.isOffline === "function" && entry.isOffline()) found.push(String(entry.name)); } catch (eOffline) {}
+  };
+  visit(item);
+  return found;
 }
 
 // Premiere has no documented delete for a clip/file project item, but deleting
@@ -756,7 +1042,176 @@ function __nodeIdOf(item) {
   }
 }
 
+// Read the in/out range a subclip (or a marked clip) stores in its project
+// metadata. A soft-boundary subclip's getInPoint/getOutPoint read the whole
+// media on Premiere 26.5, so the range comes from the metadata instead. Each
+// point holds an rdf:value timecode and a frame_rate child in ticks per frame;
+// the Out timecode names the last frame (or sample) and is inclusive. The
+// timecodes are in the media's own timecode space: a file with a start
+// timecode (a BWF time_reference, a camera clip starting at 01:00:00:00)
+// reads that start plus the range, and each point's offset child holds the
+// start in ticks, so it is subtracted to give seconds from the file's start.
+// Points without an offset child fall back to Column.Intrinsic.MediaStart
+// (live 26.0.2 time-of-day camera clips store the start only there).
+// Returns null when the range cannot be read.
+function __subclipStoredRange(metadata) {
+  if (!metadata) return null;
+  function __subclipOffsetTicks(body) {
+    var offset = body.match(/offset>\\s*(-?\\d+)\\s*</);
+    if (!offset) return null;
+    var ticks = parseFloat(offset[1]);
+    return isFinite(ticks) ? ticks : null;
+  }
+  // MediaStart on the point's own grid: 0 when absent, null when present but
+  // unreadable, so an absolute start is never treated as zero.
+  function __subclipMediaStartTicks(xml, point, audio) {
+    var tagName = "Column.Intrinsic.MediaStart";
+    var openStart = xml.indexOf(tagName);
+    if (openStart < 0) return 0;
+    var openEnd = xml.indexOf(">", openStart);
+    if (openEnd < 0 || xml.charAt(openEnd - 1) === "/") return null;
+    var closeStart = xml.indexOf(tagName, openEnd);
+    if (closeStart < 0) return null;
+    var body = xml.substring(openEnd + 1, closeStart);
+    var nested = body.match(/<rdf:value>\\s*([^<]*?)\\s*<\\/rdf:value>/);
+    var timecode = nested ? nested[1] : body.replace(/<\\/[^<>]*$/, "").replace(/^\\s+|\\s+$/g, "");
+    if (timecode.indexOf("<") >= 0) return null;
+    if (audio) {
+      var hz = Math.round(TICKS_PER_SECOND / point.frameTicks);
+      var samples = timecode.match(/^(\\d+):(\\d{2}):(\\d{2}):(\\d+)$/);
+      if (!samples || parseInt(samples[4], 10) >= hz) return null;
+      return (((parseInt(samples[1], 10) * 60 + parseInt(samples[2], 10)) * 60 + parseInt(samples[3], 10)) * hz + parseInt(samples[4], 10)) * point.frameTicks;
+    }
+    var rate = body.match(/frame_rate>\\s*(\\d+)\\s*</);
+    if (rate && Math.abs(parseFloat(rate[1]) - point.frameTicks) > 1) return null;
+    var frames = __subclipTimecodeFrames(timecode, point.frameTicks);
+    return isFinite(frames) ? frames * point.frameTicks : null;
+  }
+  function __subclipTimecodeFrames(timecode, frameTicks) {
+    var parts = String(timecode).match(/^\\s*(\\d+)[:;.](\\d+)[:;.](\\d+)([:;.])(\\d+)\\s*$/);
+    if (!parts) return NaN;
+    var nominal = Math.round(TICKS_PER_SECOND / frameTicks);
+    var hours = parseInt(parts[1], 10);
+    var minutes = parseInt(parts[2], 10);
+    var frames = ((hours * 60 + minutes) * 60 + parseInt(parts[3], 10)) * nominal + parseInt(parts[5], 10);
+    if (parts[4] === ";" && (nominal === 30 || nominal === 60)) {
+      var totalMinutes = hours * 60 + minutes;
+      frames -= (nominal / 15) * (totalMinutes - Math.floor(totalMinutes / 10));
+    }
+    return frames;
+  }
+  function __subclipPoint(xml, column) {
+    var tagName = "Column.Intrinsic." + column;
+    var openStart = xml.indexOf(tagName);
+    if (openStart < 0) return null;
+    var openEnd = xml.indexOf(">", openStart);
+    if (openEnd < 0 || xml.charAt(openEnd - 1) === "/") return null;
+    var closeStart = xml.indexOf(tagName, openEnd);
+    if (closeStart < 0) return null;
+    var body = xml.substring(openEnd + 1, closeStart);
+    var value = body.match(/<rdf:value>\\s*([^<]*?)\\s*<\\/rdf:value>/);
+    var rate = body.match(/frame_rate>\\s*(\\d+)\\s*</);
+    if (!value || !rate) return null;
+    var frameTicks = parseFloat(rate[1]);
+    if (!isFinite(frameTicks) || frameTicks <= 0) return null;
+    var frames = __subclipTimecodeFrames(value[1], frameTicks);
+    if (!isFinite(frames)) return null;
+    return { frames: frames, frameTicks: frameTicks, timecode: value[1], offsetTicks: __subclipOffsetTicks(body) };
+  }
+  // Audio-only subclips keep empty Video points; their Audio points count
+  // samples in the last field (00:00:04:00191) and the frame_rate child is
+  // only the 25 fps display rate, so the sample rate comes from MediaTimebase.
+  function __subclipAudioPoint(xml, column) {
+    var base = xml.match(/Column\\.Intrinsic\\.MediaTimebase>\\s*([0-9.]+)\\s*Hz\\s*</);
+    var hz = base ? parseFloat(base[1]) : NaN;
+    if (!isFinite(hz) || hz <= 0 || Math.floor(hz) !== hz) return null;
+    var tagName = "Column.Intrinsic." + column;
+    var openStart = xml.indexOf(tagName);
+    if (openStart < 0) return null;
+    var openEnd = xml.indexOf(">", openStart);
+    if (openEnd < 0 || xml.charAt(openEnd - 1) === "/") return null;
+    var closeStart = xml.indexOf(tagName, openEnd);
+    if (closeStart < 0) return null;
+    var body = xml.substring(openEnd + 1, closeStart);
+    var value = body.match(/<rdf:value>\\s*(\\d+):(\\d{2}):(\\d{2}):(\\d+)\\s*<\\/rdf:value>/);
+    if (!value || parseInt(value[4], 10) >= hz) return null;
+    var samples = ((parseInt(value[1], 10) * 60 + parseInt(value[2], 10)) * 60 + parseInt(value[3], 10)) * hz + parseInt(value[4], 10);
+    return { frames: samples, frameTicks: TICKS_PER_SECOND / hz, timecode: value[1] + ":" + value[2] + ":" + value[3] + ":" + value[4], offsetTicks: __subclipOffsetTicks(body) };
+  }
+  var inPoint = __subclipPoint(metadata, "VideoInPoint");
+  var outPoint = __subclipPoint(metadata, "VideoOutPoint");
+  var audio = false;
+  if (!inPoint && !outPoint) {
+    audio = true;
+    inPoint = __subclipAudioPoint(metadata, "AudioInPoint");
+    outPoint = __subclipAudioPoint(metadata, "AudioOutPoint");
+  }
+  if (!inPoint || !outPoint) return null;
+  var startTicks = inPoint.offsetTicks;
+  if (startTicks === null) startTicks = __subclipMediaStartTicks(metadata, inPoint, audio);
+  if (startTicks === null) return null;
+  var outStartTicks = outPoint.offsetTicks === null ? startTicks : outPoint.offsetTicks;
+  var inTicks = inPoint.frames * inPoint.frameTicks - startTicks;
+  var outTicks = (outPoint.frames + 1) * outPoint.frameTicks - outStartTicks;
+  // Time-of-day timecode wraps at midnight: a camera started at 22:52:31:00
+  // stores a later Out such as 00:51:07:23 (see __itemMarksForRestore).
+  var dayTicks = audio ? 86400 * TICKS_PER_SECOND : __subclipTimecodeFrames(inPoint.timecode.indexOf(";") >= 0 ? "24:00:00;00" : "24:00:00:00", inPoint.frameTicks) * inPoint.frameTicks;
+  if (inTicks < 0) inTicks += dayTicks;
+  if (outTicks < inTicks) outTicks += dayTicks;
+  return {
+    inSeconds: __ticksToSeconds(inTicks),
+    outSeconds: __ticksToSeconds(outTicks),
+    inTimecode: inPoint.timecode,
+    outTimecode: outPoint.timecode,
+    inFrameSeconds: __ticksToSeconds(inPoint.frameTicks),
+    outFrameSeconds: __ticksToSeconds(outPoint.frameTicks),
+    mediaStartSeconds: __ticksToSeconds(startTicks)
+  };
+}
+
+// Ticks per frame of a project item's own media (per sample for audio-only
+// media), or 0 when the item exposes no usable rate. Unlike
+// __restoreGridFromItem there is no 24 fps or 48 kHz guess: a subclip request
+// is snapped to this grid, and a guessed grid would move it.
+function __subclipSourceGridTicks(item) {
+  var fps = NaN;
+  try { fps = parseFloat(item.getFootageInterpretation().frameRate); } catch (subclipRateError) {}
+  if (fps >= 1 && fps <= 240) return TICKS_PER_SECOND / __exactNtscFrameRate(fps);
+  // Audio-only items report about 2.75e-8 fps on 26.5.2; use the sample rate.
+  if (fps > 0 && fps < 1) {
+    try {
+      var xml = String(item.getProjectMetadata() || "");
+      var base = xml.length <= 1000000 ? /Column\\.Intrinsic\\.MediaTimebase[^>]*>\\s*([0-9]+(?:\\.[0-9]+)?)\\s*Hz\\s*</i.exec(xml) : null;
+      var hz = base ? parseFloat(base[1]) : NaN;
+      if (isFinite(hz) && Math.floor(hz) === hz && hz >= 1 && hz <= 768000) return TICKS_PER_SECOND / hz;
+    } catch (subclipHzError) {}
+  }
+  return 0;
+}
+
+// Ticks to send createSubClip for a requested point. Premiere floors a
+// subclip point to the media's frame (or sample) grid, and on 26.5.2 a point
+// sent exactly on a boundary can land one unit early: a 24 fps In of
+// 1826.8333333 s stored 1826.7916667 s, and a 48 kHz Out stored one sample
+// low. Snap the request to the nearest frame and send a quarter frame past
+// it, so the floor lands on that frame with room for the host's rounding and
+// never reaches the next one. Without a known grid, send 1 microsecond past
+// the request: that absorbs a request rounded to 7 decimals and stays under
+// one sample at any rate up to 768 kHz, so it cannot move an exact sample.
+function __subclipWriteTicks(seconds, gridTicks) {
+  var ticks = parseFloat(seconds) * TICKS_PER_SECOND;
+  if (gridTicks > 0) return Math.round((Math.round(ticks / gridTicks) + 0.25) * gridTicks);
+  return Math.round(ticks) + Math.round(TICKS_PER_SECOND / 1000000);
+}
+
+// Match a project item by node ID or exact name anywhere in the tree. When the
+// whole project is searched and nothing matches, a sequence ID (the GUID that
+// create_sequence, duplicate_sequence and list_sequences report) resolves to
+// that sequence's project item. A sequence's project item has its own node ID,
+// so without this fallback the ID a sequence tool just returned was "not found"
+// by every project-item tool.
 function __findProjectItem(nodeIdOrName, rootItem) {
+  var wholeProject = !rootItem;
   if (!rootItem) rootItem = app.project.rootItem;
   var wantedId = String(nodeIdOrName);
   var count = __childCount(rootItem);
@@ -770,6 +1225,34 @@ function __findProjectItem(nodeIdOrName, rootItem) {
       var found = __findProjectItem(nodeIdOrName, item);
       if (found) return found;
     }
+  }
+  return wholeProject ? __findSequenceProjectItem(wantedId) : null;
+}
+
+// Resolve an exact sequence ID to the project item Premiere shows in the
+// Project panel. Returns the tree item (found again by its node ID) so callers
+// get the same object a node-ID lookup would; null when the ID matches no
+// sequence or its project item cannot be read.
+function __findSequenceProjectItem(sequenceId) {
+  var wanted = String(sequenceId);
+  if (!wanted) return null;
+  var sequences = null;
+  var total = 0;
+  try {
+    sequences = app.project.sequences;
+    total = sequences ? Number(sequences.numSequences) || 0 : 0;
+  } catch (eSequences) {
+    return null;
+  }
+  for (var i = 0; i < total; i++) {
+    var seq = null;
+    var seqId = "";
+    try { seq = sequences[i]; seqId = seq ? String(seq.sequenceID) : ""; } catch (eSeq) { continue; }
+    if (seqId !== wanted) continue;
+    var seqItem = null;
+    try { seqItem = seq.projectItem; } catch (eItem) { return null; }
+    var itemId = __nodeIdOf(seqItem);
+    return itemId ? __findProjectItemByNodeId(itemId) : null;
   }
   return null;
 }
@@ -1008,6 +1491,34 @@ function __isBuiltInComponent(component) {
   return !!__BUILT_IN_COMPONENTS[String(component.displayName)];
 }
 
+// Audio components every audio clip carries, as opposed to audio effects.
+// __isBuiltInComponent treats every "Internal ..." match name as built in,
+// so audio removal and parameter checks use this narrower helper. Premiere 26.5.2 also
+// names effects that way ("Internal Highpass", "Internal Parameteric EQ"),
+// while others use GUIDs (DeEsser, Single-band Compressor, Hard Limiter).
+// Live intrinsics: "Internal Volume Mono|Stereo|5.1", "Internal Channel
+// Volume Stereo|5.1", "Internal Audio Balance". Panner's match name is not
+// confirmed, so "Internal (Audio) Panner", the audio* / AE.ADBE intrinsic
+// match names copy_effects_between_clips already skips, and the
+// English/Spanish display names also count; Balance and Pan take raw values
+// (set_clip_pan writes -100..100), so misreading them as normalized effects
+// must be avoided.
+var __INTRINSIC_AUDIO_DISPLAY_NAMES = { "Volume": true, "Channel Volume": true, "Panner": true, "Balance": true, "Volumen": true, "Volumen del canal": true, "Equilibrio": true, "Paneo de balance": true };
+var __INTRINSIC_AUDIO_MATCH_NAMES = { "audioVolume": true, "audioChannelVolume": true, "audioPanner": true, "AE.ADBE Volume": true, "AE.ADBE Channel Volume": true, "AE.ADBE Panner": true };
+function __isIntrinsicAudioComponent(component) {
+  var match = __componentMatchName(component);
+  if (/^Internal (Volume|Channel Volume|Audio Balance|Balance|Audio Panner|Panner)\\b/.test(match) || __INTRINSIC_AUDIO_MATCH_NAMES[match] === true) return true;
+  return !!__INTRINSIC_AUDIO_DISPLAY_NAMES[String(component.displayName)];
+}
+
+function __isBuiltInComponentForClip(component, trackType) {
+  if (trackType === "audio") {
+    if (__isIntrinsicAudioComponent(component)) return true;
+    if (/^Internal /.test(__componentMatchName(component))) return !!__BUILT_IN_COMPONENTS[String(component.displayName)];
+  }
+  return __isBuiltInComponent(component);
+}
+
 // Match names confirmed live (#674). Unlike the guessed entries above, these
 // prove the host language: one of them showing a non-English display name
 // means the built-ins are localized.
@@ -1020,7 +1531,7 @@ function __isConfirmedBuiltInMatchName(match) {
 // built-in's English name. On a localized host, the match names of Time
 // Remapping, Panner and shape layers are not confirmed, so an unknown match
 // name could be one of them: refuse rather than risk removing it (#674).
-function __componentClassificationProblem(clip) {
+function __componentClassificationProblem(clip, trackType) {
   var localized = null;
   for (var i = 0; i < clip.components.numItems; i++) {
     var component = clip.components[i];
@@ -1029,7 +1540,9 @@ function __componentClassificationProblem(clip) {
     if (!match && !__BUILT_IN_COMPONENTS[name]) {
       return "Premiere reports no match name for the component " + name + ", so it cannot be told apart from a built-in component reliably.";
     }
-    if (__isConfirmedBuiltInMatchName(match) && !__BUILT_IN_COMPONENTS[name]) localized = name;
+    var confirmedBuiltIn = __isConfirmedBuiltInMatchName(match);
+    if (trackType === "audio" && /^Internal /.test(match)) confirmedBuiltIn = __isIntrinsicAudioComponent(component);
+    if (confirmedBuiltIn && !__BUILT_IN_COMPONENTS[name]) localized = name;
   }
   if (localized !== null) {
     return "This Premiere host shows built-in components under localized names (" + localized + "). The match names of Time Remapping and Panner are not confirmed yet, so an effect cannot be told apart from them reliably (#674).";
@@ -1048,9 +1561,9 @@ function __componentClassificationProblem(clip) {
 // unsupported } where unsupported explains a refusal made before any removal.
 function __removeClipComponents(result, wanted) {
   var clip = result.clip;
-  var out = { removed: [], failures: [], before: [], remaining: [], verified: false, nothingRemoved: true, unsupported: null };
+  var out = { removed: [], failures: [], before: [], remaining: [], verified: false, nothingRemoved: true, unsupported: null, mutationAttempted: false };
   var targets = [];
-  out.unsupported = __componentClassificationProblem(clip);
+  out.unsupported = __componentClassificationProblem(clip, result.trackType);
   if (out.unsupported) {
     for (var u = 0; u < clip.components.numItems; u++) out.remaining.push(String(clip.components[u].displayName));
     out.before = out.remaining.slice();
@@ -1059,7 +1572,7 @@ function __removeClipComponents(result, wanted) {
   for (var b = 0; b < clip.components.numItems; b++) out.before.push(String(clip.components[b].displayName));
   for (var i = clip.components.numItems - 1; i >= 0; i--) {
     var name = String(clip.components[i].displayName);
-    if (__isBuiltInComponent(clip.components[i])) continue;
+    if (__isBuiltInComponentForClip(clip.components[i], result.trackType)) continue;
     if (wanted(name, i)) targets.push({ index: i, name: name, component: clip.components[i] });
   }
   var qeClip = null;
@@ -1093,10 +1606,10 @@ function __removeClipComponents(result, wanted) {
     var target = targets[t];
     var done = false;
     try {
-      if (target.path === "dom") { target.component.remove(); done = true; }
+      if (target.path === "dom") { out.mutationAttempted = true; target.component.remove(); done = true; }
       else {
         var qeComponent = qeClip.getComponentAt(target.index);
-        if (qeComponent && String(qeComponent.name) === target.name) { qeComponent.remove(); done = true; }
+        if (qeComponent && String(qeComponent.name) === target.name) { out.mutationAttempted = true; qeComponent.remove(); done = true; }
       }
     } catch (eRemove) {}
     if (done) { out.removed.push(target.name); out.nothingRemoved = false; expected.splice(target.index, 1); }
@@ -1366,30 +1879,67 @@ function __findStillPreset(outputPath) {
   return "";
 }
 
-// Returns the path actually written, or "" if nothing was. Media Encoder treats a
-// still export as a one-frame image *sequence* and appends a frame number to the
-// filename, so an exact-path miss is not proof that nothing was written.
-function __firstWrittenFile(outputPath) {
+// Media Encoder treats a still export as a one-frame image sequence and may
+// append a frame number (hero.png -> hero1.png / hero_0001.png). Only those
+// suffixes count as this capture. A prefix match such as hero-v2.png is a
+// sibling the caller already had, not a new still.
+function __ameStillSiblingKind(base, ext, nm) {
+  var lowerNm = String(nm).toLowerCase();
+  var lowerExt = String(ext).toLowerCase();
+  var stem = String(nm);
+  if (lowerExt) {
+    if (lowerNm.length < lowerExt.length || lowerNm.substring(lowerNm.length - lowerExt.length) !== lowerExt) return "";
+    stem = String(nm).substring(0, String(nm).length - String(ext).length);
+  }
+  if (stem === base) return "exact";
+  if (stem.indexOf(base) !== 0) return "";
+  var suffix = stem.substring(base.length);
+  if (/^[_-]?\\d+$/.test(suffix)) return "ame";
+  return "";
+}
+
+function __stillSiblingNames(outputPath) {
+  var names = {};
+  var exact = new File(outputPath);
+  var dir = exact.parent;
+  if (!dir || !dir.exists || typeof dir.getFiles !== "function") return names;
+  var fullName = decodeURI(exact.name);
+  var dot = fullName.lastIndexOf(".");
+  var base = dot === -1 ? fullName : fullName.substring(0, dot);
+  var ext = dot === -1 ? "" : fullName.substring(dot);
+  var files = dir.getFiles();
+  if (!files) return names;
+  for (var i = 0; i < files.length; i++) {
+    if (files[i] instanceof Folder) continue;
+    var nm = decodeURI(files[i].name);
+    if (__ameStillSiblingKind(base, ext, nm)) names[nm] = true;
+  }
+  return names;
+}
+
+// Returns the path actually written, or "" if nothing was. Never rename a
+// sibling that was already on disk before this capture.
+function __firstWrittenFile(outputPath, existingNames) {
   var exact = new File(outputPath);
   if (exact.exists && exact.length > 0) return exact.fsName;
 
   var dir = exact.parent;
-  if (!dir || !dir.exists) return "";
+  if (!dir || !dir.exists || typeof dir.getFiles !== "function") return "";
 
   var fullName = decodeURI(exact.name);
   var dot = fullName.lastIndexOf(".");
   var base = dot === -1 ? fullName : fullName.substring(0, dot);
-  var ext = dot === -1 ? "" : fullName.substring(dot).toLowerCase();
+  var ext = dot === -1 ? "" : fullName.substring(dot);
+  var prior = existingNames || {};
 
   var matches = dir.getFiles(function(candidate) {
     if (candidate instanceof Folder) return false;
     var nm = decodeURI(candidate.name);
-    if (nm.indexOf(base) !== 0) return false;
-    return ext === "" || nm.toLowerCase().substring(nm.length - ext.length) === ext;
+    if (prior[nm]) return false;
+    return __ameStillSiblingKind(base, ext, nm) === "ame";
   });
   if (!matches || !matches.length) return "";
 
-  // Normalize back to the caller's requested path so they get the name they asked for.
   var produced = matches[0];
   if (produced.length <= 0) return "";
   try {
@@ -1414,9 +1964,9 @@ function __qeTimecodeForTicks(seq, ticks) {
   var displayFormat = 100;
   try { displayFormat = seq.getSettings().videoDisplayFormat; } catch (e) {}
   try {
-    var fr = new Time(); fr.ticks = String(tb);
-    var t = new Time(); t.ticks = String(frameTicks);
-    if (typeof t.getFormatted === "function") {
+    var fr = new Time();
+    var t = new Time();
+    if (__setTimeTicks(fr, tb) && __setTimeTicks(t, frameTicks) && typeof t.getFormatted === "function") {
       return { timecode: t.getFormatted(fr, displayFormat), frame: frameIdx };
     }
   } catch (e2) {}
@@ -1438,6 +1988,24 @@ function __qeTimecodeForTicks(seq, ticks) {
 // (they append .png / .jpg themselves). The playhead is never moved: the timecode
 // argument alone selects the frame. We verify against the filesystem rather than the
 // return value, and fall back to a one-frame Media Encoder export.
+function __sequenceMarkWriteSeconds(seq, ticks, restoring) {
+  var seconds = __ticksToSeconds(ticks);
+  if (seconds < 0) return seconds;
+  var hz = 48000;
+  try { var observedRate = __sampleRateHz(seq.getSettings().audioSampleRate); if (observedRate) hz = observedRate; } catch (sampleRateError) {}
+  var samples = seconds * hz;
+  return ((restoring ? Math.round(samples) : Math.ceil(samples)) + 0.25) / hz;
+}
+
+function __sequenceMarkUnset(seq, isIn) {
+  try {
+    var value = isIn ? seq.getInPoint() : seq.getOutPoint();
+    if (value === null || value === undefined || value === "") return false;
+    var seconds = Number(value);
+    return isFinite(seconds) && seconds <= -399999;
+  } catch (markReadError) { return false; }
+}
+
 function __exportStillFrame(outputPath, ticks) {
   var seq = app.project.activeSequence;
   if (!seq) return { ok: false, error: "No active sequence", notes: [] };
@@ -1445,27 +2013,97 @@ function __exportStillFrame(outputPath, ticks) {
   var notes = [];
   var restorationFailure = null;
   var atTicks = ticks;
-  if (!atTicks) {
+  // Only an omitted time (null or undefined) means "the playhead". A time that was
+  // given but could not be converted (see __requestedTickDigits) is refused.
+  if (atTicks === null || atTicks === undefined) {
     try { atTicks = seq.getPlayerPosition().ticks; } catch (e) { atTicks = "0"; }
   }
+
+  if (atTicks === "" || !isFinite(Number(atTicks)) || Number(atTicks) < 0) return { ok: false, notApplied: true, error: "Still-frame export requires a finite non-negative time; nothing was exported", notes: notes };
+  atTicks = __tickDigits(atTicks);
+  if (!atTicks) return { ok: false, notApplied: true, error: "Still-frame export requires a finite non-negative time; nothing was exported", notes: notes };
 
   var dot = outputPath.lastIndexOf(".");
   var slash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf("\\\\"));
   var ext = dot > slash ? outputPath.substring(dot).toLowerCase() : "";
   if (ext === "") { outputPath = outputPath + ".png"; ext = ".png"; }
+  // QE and Media Encoder report a missing folder only as an empty result after the
+  // export ran, so check it before anything is attempted.
+  var outputFolder = new File(outputPath).parent;
+  if (outputFolder && !outputFolder.exists) return { ok: false, notApplied: true, error: "Output folder does not exist: " + outputFolder.fsName + "; nothing was exported. Create the folder or choose an existing one.", notes: [] };
   var basePath = outputPath.substring(0, outputPath.length - ext.length);
   var wantJpeg = ext === ".jpg" || ext === ".jpeg";
   var qeCanWrite = wantJpeg || ext === ".png";
+  var destinationExisted = new File(outputPath).exists;
+  var stillSiblingsBefore = __stillSiblingNames(outputPath);
   // QE cuts its output name at the first dot ("shot-12.5s" became "shot-12.png"),
   // so hand it a dot-free temporary name in the same folder and rename after.
   var qeBase = outputPath.substring(0, slash + 1) + "mcp-frame-" + new Date().getTime() + "-" + Math.floor(Math.random() * 1000000);
   var qePath = qeBase + (wantJpeg ? ".jpg" : ".png");
+  var amePath = outputPath;
 
-  // Clear any stale file (under either name) so that a file existing afterwards proves we wrote it.
-  var stale = new File(outputPath);
-  if (stale.exists) { try { stale.remove(); } catch (e) {} }
+  // Never delete the caller's destination before a replacement file exists.
+  // QE already writes a unique temp name; a failed export must leave the
+  // original still in place. Only a leftover temp from a prior crash is safe
+  // to clear.
   var staleQe = new File(qePath);
   if (staleQe.exists) { try { staleQe.remove(); } catch (e) {} }
+
+  function __uniqueStillBackupPath(destPath) {
+    var candidate = destPath + ".mcp-prev";
+    var n = 0;
+    while (new File(candidate).exists) {
+      n++;
+      candidate = destPath + ".mcp-prev-" + n;
+      if (n > 20) return "";
+    }
+    return candidate;
+  }
+
+  function __promoteWrittenStill(fromPath) {
+    var produced = new File(fromPath);
+    if (!produced.exists || !(produced.length > 0)) return "";
+    var dest = new File(outputPath);
+    if (produced.fsName === dest.fsName) return produced.fsName;
+    var destName = decodeURI(new File(outputPath).name);
+    var backupPath = "";
+    if (dest.exists) {
+      backupPath = __uniqueStillBackupPath(outputPath);
+      if (!backupPath) {
+        notes.push("could not replace the existing still at " + outputPath);
+        return "";
+      }
+      try { dest.rename(decodeURI(new File(backupPath).name)); } catch (eBk) {
+        notes.push("could not replace the existing still at " + outputPath);
+        return "";
+      }
+      if (new File(outputPath).exists) {
+        notes.push("could not replace the existing still at " + outputPath);
+        return "";
+      }
+    }
+    try { produced.rename(destName); } catch (eRen) {
+      notes.push("could not rename " + fromPath + ": " + eRen.toString());
+    }
+    dest = new File(outputPath);
+    if (dest.exists && dest.length > 0) {
+      if (backupPath) { try { new File(backupPath).remove(); } catch (eDrop) {} }
+      return dest.fsName;
+    }
+    if (backupPath) {
+      try { new File(backupPath).rename(destName); } catch (eRestore) {
+        notes.push("original still remains at " + backupPath);
+      }
+    }
+    return "";
+  }
+
+  function __discardUnusedStillTemp(fromPath) {
+    var leftover = new File(fromPath);
+    if (!leftover.exists) return;
+    if (new File(outputPath).exists) { try { leftover.remove(); } catch (eDrop) {} }
+    else notes.push("replacement still remains at " + leftover.fsName);
+  }
 
   // --- Path 1: QE DOM. Signature is (timecodeString, pathWithoutExtension). ---
   var at = null;
@@ -1491,19 +2129,13 @@ function __exportStillFrame(outputPath, ticks) {
     }
   }
 
-  // Give the caller the name they asked for, and never leave the temporary file behind.
-  var produced = new File(qePath);
-  if (produced.exists && produced.length > 0) {
-    try { produced.rename(decodeURI(new File(outputPath).name)); } catch (e) { notes.push("QE: could not rename " + qePath + ": " + e.toString()); }
-  }
-  var leftover = new File(qePath);
-  if (leftover.exists) { try { leftover.remove(); } catch (e) {} }
-
-  var exactFile = new File(outputPath);
-  var written = exactFile.exists && exactFile.length > 0 ? exactFile.fsName : "";
+  // Promote the unique QE temp onto the requested name only after it exists.
+  // A pre-existing destination is not proof that this capture wrote a file.
+  var written = __promoteWrittenStill(qePath);
   if (written) {
     return { ok: true, method: "qe", path: written, notes: notes, timecode: at ? at.timecode : null, frame: at ? at.frame : null };
   }
+  __discardUnusedStillTemp(qePath);
   notes.push("QE wrote no file; falling back to Media Encoder");
 
   // --- Path 2: one-frame export through Media Encoder. ---
@@ -1513,6 +2145,10 @@ function __exportStillFrame(outputPath, ticks) {
       notes.push("AME: no " + (wantJpeg ? "JPEG" : "PNG") + " still preset found on disk");
     } else {
       var savedIn = null, savedOut = null;
+      // The Time getters can report sequence bounds for a mark that was never
+      // set. Writing those back would leave explicit marks (issue 994), so
+      // record the unset state from the seconds getters (-400000 when unset).
+      var inWasUnset = __sequenceMarkUnset(seq, true), outWasUnset = __sequenceMarkUnset(seq, false);
       try {
         savedIn = seq.getInPointAsTime().ticks;
         savedOut = seq.getOutPointAsTime().ticks;
@@ -1521,6 +2157,18 @@ function __exportStillFrame(outputPath, ticks) {
       // sequence pinned to a one-frame export range after QE-to-AME fallback.
       if (savedIn === null || savedIn === undefined || savedOut === null || savedOut === undefined) {
         notes.push("AME: could not read sequence in/out points, so they were not changed for a one-frame export");
+      } else if (__stillFrameRecoveryRequired) {
+        // A prior still in this command already left marks unrestored. Reading
+        // them now would treat the one-frame export window as the official
+        // baseline and a later "successful" restore would lock that in.
+        notes.push("AME: skipped because a previous still export left sequence in/out unrestored");
+        return {
+          ok: false,
+          error: "A previous Media Encoder still export left the sequence in/out points unrestored. The sequence may still be pinned to a one-frame range; restore the marks in Premiere or Undo before exporting again.",
+          recoveryRequired: true,
+          mutationOutcome: "unknown",
+          notes: notes
+        };
       } else {
         // seq.timebase is ticks-per-frame, but Sequence.setInPoint/setOutPoint take
         // seconds (unlike setPlayerPosition, which takes ticks). Convert before
@@ -1528,17 +2176,22 @@ function __exportStillFrame(outputPath, ticks) {
         // interval and the still export produces no file.
         var frameTicks = parseFloat(seq.timebase);
         var startTicks = parseFloat(atTicks);
-        if (!isFinite(frameTicks) || frameTicks <= 0 || !isFinite(startTicks)) return { ok: false, error: "Still-frame export requires a readable finite sequence frame grid and requested ticks", notes: notes };
+        if (!isFinite(frameTicks) || frameTicks <= 0 || !isFinite(startTicks) || startTicks < 0) return { ok: false, error: "Still-frame export requires a readable finite sequence frame grid and requested ticks", notes: notes };
         var ameMutatedMarks = false;
+        var inUnsetRestored = false, outUnsetRestored = false;
         var temporaryIn = String(savedIn), temporaryOut = String(savedOut);
         var guardedSequenceId = String(seq.sequenceID);
+        if (destinationExisted || new File(outputPath).exists) amePath = qeBase + "-ame" + ext;
         try {
-          seq.setInPoint(__ticksToSeconds(startTicks));
+          seq.setInPoint(__sequenceMarkWriteSeconds(seq, startTicks, false));
           ameMutatedMarks = true;
           temporaryIn = String(seq.getInPointAsTime().ticks);
-          seq.setOutPoint(__ticksToSeconds(startTicks + frameTicks));
+          seq.setOutPoint(__sequenceMarkWriteSeconds(seq, startTicks + frameTicks, false));
           temporaryOut = String(seq.getOutPointAsTime().ticks);
-          seq.exportAsMediaDirect(outputPath, preset, app.encoder.ENCODE_IN_TO_OUT);
+          var sampleTicks = TICKS_PER_SECOND / 48000;
+          try { var captureRate = __sampleRateHz(seq.getSettings().audioSampleRate); if (captureRate) sampleTicks = TICKS_PER_SECOND / captureRate; } catch (captureRateError) {}
+          if (parseFloat(temporaryIn) < startTicks - __TICK_MATCH_TOL || parseFloat(temporaryIn) - startTicks > sampleTicks + __TICK_MATCH_TOL || parseFloat(temporaryOut) < startTicks + frameTicks - __TICK_MATCH_TOL || parseFloat(temporaryOut) - (startTicks + frameTicks) > sampleTicks + __TICK_MATCH_TOL) throw new Error("Premiere did not retain the requested one-frame export range");
+          seq.exportAsMediaDirect(amePath, preset, app.encoder.ENCODE_IN_TO_OUT);
           notes.push("AME preset: " + preset);
         } finally {
           // Restore only marks that still equal this capture's temporary state.
@@ -1549,11 +2202,21 @@ function __exportStillFrame(outputPath, ticks) {
           if (!currentSequence || String(currentSequence.sequenceID) !== guardedSequenceId || currentIn !== temporaryIn || currentOut !== temporaryOut) {
             restorationFailure = "Media Encoder still export observed a concurrent sequence/mark change; automatic restoration was refused. Inspect current sequence marks before continuing.";
           } else {
-            try { seq.setInPoint(__ticksToSeconds(savedIn)); } catch (eIn) { restorationFailure = "Media Encoder still export could not restore sequence In point."; }
-            try { seq.setOutPoint(__ticksToSeconds(savedOut)); } catch (eOut) { restorationFailure = "Media Encoder still export could not restore sequence Out point."; }
+            // Hosts that reject the unset value keep the bounds restore below.
+            if (inWasUnset) { try { seq.setInPoint(-400000); } catch (eUnsetIn) {} }
+            if (outWasUnset) { try { seq.setOutPoint(-400000); } catch (eUnsetOut) {} }
+            inUnsetRestored = inWasUnset && __sequenceMarkUnset(seq, true);
+            outUnsetRestored = outWasUnset && __sequenceMarkUnset(seq, false);
+            if ((inWasUnset && !inUnsetRestored) || (outWasUnset && !outUnsetRestored)) notes.push("AME: an unset sequence in/out point could not be cleared again, so its previous bounds were written");
+            if (!inUnsetRestored) try { seq.setInPoint(__sequenceMarkWriteSeconds(seq, savedIn, true)); } catch (eIn) { restorationFailure = "Media Encoder still export could not restore sequence In point."; }
+            if (!outUnsetRestored) try { seq.setOutPoint(__sequenceMarkWriteSeconds(seq, savedOut, true)); } catch (eOut) { restorationFailure = "Media Encoder still export could not restore sequence Out point."; }
             var finallyIn = null, finallyOut = null;
             try { finallyIn = String(seq.getInPointAsTime().ticks); finallyOut = String(seq.getOutPointAsTime().ticks); } catch (eFinally) {}
-            if (finallyIn === null || finallyOut === null || isNaN(parseFloat(finallyIn)) || isNaN(parseFloat(finallyOut)) || Math.abs(parseFloat(finallyIn) - parseFloat(savedIn)) > frameTicks / 1000 || Math.abs(parseFloat(finallyOut) - parseFloat(savedOut)) > frameTicks / 1000) restorationFailure = "Media Encoder still export left sequence in/out points unrestored; inspect marks or Undo before continuing.";
+            inUnsetRestored = inUnsetRestored && __sequenceMarkUnset(seq, true);
+            outUnsetRestored = outUnsetRestored && __sequenceMarkUnset(seq, false);
+            var inMatches = inUnsetRestored || (finallyIn !== null && Math.abs(parseFloat(finallyIn) - parseFloat(savedIn)) <= __TICK_MATCH_TOL);
+            var outMatches = outUnsetRestored || (finallyOut !== null && Math.abs(parseFloat(finallyOut) - parseFloat(savedOut)) <= __TICK_MATCH_TOL);
+            if (!inMatches || !outMatches) restorationFailure = "Media Encoder still export left sequence in/out points unrestored; inspect marks or Undo before continuing.";
           }
         }
         // Premiere 26.x setters can throw or silently no-op. A still file is
@@ -1563,9 +2226,9 @@ function __exportStillFrame(outputPath, ticks) {
           try { restoredIn = seq.getInPointAsTime().ticks; } catch (eRi) {}
           try { restoredOut = seq.getOutPointAsTime().ticks; } catch (eRo) {}
           var restoreTol = ((frameTicks && !isNaN(frameTicks)) ? frameTicks : (TICKS_PER_SECOND / 24)) / 1000;
-          var inRestored = restoredIn != null && !isNaN(parseFloat(restoredIn))
+          var inRestored = inUnsetRestored || restoredIn != null && !isNaN(parseFloat(restoredIn))
             && Math.abs(parseFloat(restoredIn) - parseFloat(savedIn)) <= restoreTol;
-          var outRestored = restoredOut != null && !isNaN(parseFloat(restoredOut))
+          var outRestored = outUnsetRestored || restoredOut != null && !isNaN(parseFloat(restoredOut))
             && Math.abs(parseFloat(restoredOut) - parseFloat(savedOut)) <= restoreTol;
           if (!inRestored || !outRestored) {
             __stillFrameRecoveryRequired = true;
@@ -1586,8 +2249,16 @@ function __exportStillFrame(outputPath, ticks) {
   }
 
   if (restorationFailure) { __stillFrameRecoveryRequired = true; return { ok: false, error: restorationFailure, recoveryRequired: true, mutationOutcome: "unknown", notes: notes }; }
-  written = __firstWrittenFile(outputPath);
-  if (written) return { ok: true, method: "ame", path: written, notes: notes, timecode: null, frame: null };
+  if (amePath !== outputPath) {
+    written = __promoteWrittenStill(amePath);
+    if (written) return { ok: true, method: "ame", path: written, notes: notes, timecode: null, frame: null };
+    __discardUnusedStillTemp(amePath);
+  } else if (!destinationExisted) {
+    // A pre-existing destination is not a new still. Only trust a file that
+    // appeared at outputPath during this capture.
+    written = __firstWrittenFile(outputPath, stillSiblingsBefore);
+    if (written) return { ok: true, method: "ame", path: written, notes: notes, timecode: null, frame: null };
+  }
 
   return {
     ok: false,
@@ -1639,9 +2310,116 @@ function __clipKeyframeBase(clip) {
   return { ok: true, inTicks: inTicks, durationSeconds: durationSeconds };
 }
 
+// Marker setters accept seconds on some hosts; Time getters may be detached.
+// Canonical decimal tick string. ExtendScript Number.toFixed(0)/toString switch
+// to scientific notation at 1e15 (live 26.5.3, ~1:05:37), so exact-tick compares
+// against Premiere's decimal Time.ticks fail and writes can store "1.1e+15".
+// Absolute Time values are never negative, so __tickDigits returns null for a
+// negative, blank, null or non-finite value and every Time writer refuses it.
+// Only relative move deltas may use __signedTickDigits.
+function __tickDigits(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") {
+    var text = String(value).replace(/^\\s+|\\s+$/g, "");
+    if (text === "") return null;
+    if (/^\\d+$/.test(text)) return text.replace(/^0+/, "") || "0";
+  }
+  var n = Math.round(Number(value));
+  if (!isFinite(n) || n < 0) return null;
+  if (n === 0) return "0";
+  var digits = "";
+  var remaining = n;
+  while (remaining > 0) {
+    var next = Math.floor(remaining / 10);
+    var digit = Math.round(remaining - next * 10);
+    if (digit === 10) { digit = 0; next += 1; }
+    if (digit < 0) digit = 0;
+    digits = String(digit) + digits;
+    remaining = next;
+  }
+  return digits;
+}
+// Signed decimal ticks for relative deltas (TrackItem.move). Never use it for
+// an absolute position, in/out point or start/end write.
+function __signedTickDigits(value) {
+  if (value === null || value === undefined) return null;
+  var magnitude;
+  if (typeof value === "string") {
+    var signedText = String(value).replace(/^\\s+|\\s+$/g, "");
+    if (/^-\\d+$/.test(signedText)) {
+      magnitude = __tickDigits(signedText.substring(1));
+      return magnitude === null ? null : (magnitude === "0" ? "0" : "-" + magnitude);
+    }
+    return __tickDigits(signedText);
+  }
+  var n = Math.round(Number(value));
+  if (!isFinite(n)) return null;
+  if (n >= 0) return __tickDigits(n);
+  magnitude = __tickDigits(-n);
+  return magnitude === null ? null : (magnitude === "0" ? "0" : "-" + magnitude);
+}
+function __secondsToTickDigits(seconds) {
+  return __tickDigits(__secondsToTicks(seconds));
+}
+// For a time the caller supplied: never null, so it cannot be mistaken for an
+// omitted time. Invalid or negative seconds become "invalid", which every
+// absolute-time consumer refuses.
+function __requestedTickDigits(seconds) {
+  var digits = __secondsToTickDigits(seconds);
+  return digits === null ? "invalid" : digits;
+}
+// Absolute Time write: refuses negative or invalid ticks without touching time.
+function __setTimeTicks(time, ticks) {
+  var digits = __tickDigits(ticks);
+  if (!digits) return false;
+  time.ticks = digits;
+  return true;
+}
+// Relative delta Time write for TrackItem.move only.
+function __setSignedTimeTicks(time, ticks) {
+  var digits = __signedTickDigits(ticks);
+  if (!digits) return false;
+  time.ticks = digits;
+  return true;
+}
+function __markerStoredTicks(marker, field) {
+  try {
+    return __tickDigits(String(marker[field].ticks));
+  } catch (readMarkerTimeError) { return null; }
+}
+function __setMarkerTick(marker, field, ticks) {
+  var wanted = __tickDigits(ticks);
+  if (wanted === null) return false;
+  if (__markerStoredTicks(marker, field) === wanted) return true;
+  try { marker[field].ticks = wanted; } catch (markerTickWriteError) {}
+  if (__markerStoredTicks(marker, field) === wanted) return true;
+  // Pick a representable seconds value above the tick boundary. At long
+  // timeline positions, a fixed quarter tick can round back to the boundary.
+  // Readback, not setter acceptance, decides whether this fallback worked.
+  var seconds = Number(wanted) / TICKS_PER_SECOND;
+  var ulp = Math.pow(2, -52) * Math.max(1, Math.abs(seconds));
+  var biased = seconds + 0.25 / TICKS_PER_SECOND;
+  for (var biasTry = 0; biasTry < 5 && Math.floor(biased * TICKS_PER_SECOND) !== Number(wanted); biasTry++) {
+    biased = seconds + ulp * Math.pow(2, biasTry - 2);
+  }
+  try { marker[field] = biased; } catch (markerSecondsWriteError) {}
+  return __markerStoredTicks(marker, field) === wanted;
+}
+function __setMarkerRangeTicks(marker, startTicks, endTicks) {
+  var ok;
+  if (Number(__markerStoredTicks(marker, "end")) < Number(startTicks)) {
+    ok = __setMarkerTick(marker, "end", endTicks) && __setMarkerTick(marker, "start", startTicks);
+  } else {
+    ok = __setMarkerTick(marker, "start", startTicks) && __setMarkerTick(marker, "end", endTicks);
+  }
+  return { ok: ok, startTicks: __markerStoredTicks(marker, "start"), endTicks: __markerStoredTicks(marker, "end") };
+}
+
+// Returns null when the media tick is negative or invalid; callers must refuse
+// before any host write.
 function __clipKeyTime(base, clipSeconds) {
   var time = new Time();
-  time.ticks = String(base.inTicks + __secondsToTicks(clipSeconds));
+  if (!__setTimeTicks(time, base.inTicks + __secondsToTicks(clipSeconds))) return null;
   return time;
 }
 
@@ -1663,6 +2441,7 @@ function __isEmptyKeyList(prop, keys) {
 
 // The stored key within 0.01s of a time, or null.
 function __findKeyNear(prop, time, strict) {
+  if (!time) return null;
   var keys = null;
   try { keys = prop.getKeys(); } catch (eKeys) { if (strict) throw eKeys; }
   if (strict && !__isEmptyKeyList(prop, keys) && (!keys || typeof keys.length !== "number" || !isFinite(keys.length) || keys.length < 0 || Math.floor(keys.length) !== keys.length)) throw new Error("Invalid key-list readback");
@@ -1727,7 +2506,7 @@ function __isDirectory(path) {
 // Open projects (Premiere keeps several open; app.project is the active one).
 // Paths compare case-insensitively with forward slashes.
 function __normProjectPath(path) {
-  return String(path || "").split(String.fromCharCode(92)).join("/").toLowerCase();
+  return __hostPathKey(path);
 }
 function __openProjects() {
   var list = [];
@@ -1985,8 +2764,35 @@ function __undoStepsResult(outcome, doneKey) {
   return __result(summary);
 }
 
-// Linked partners of a clip on other tracks (its synced audio for a video
-// clip, and vice versa). getLinkedItems() returns null for unlinked clips.
+// A readable null (or an empty/self-only collection) means unlinked.
+// Missing or malformed evidence must never be treated as a singleton.
+function __linkedClipIds(clip) {
+  var id = clip.nodeId;
+  if (typeof id !== "string" || !id.length || typeof clip.getLinkedItems !== "function") throw new Error("Linked clip identity or accessor is unavailable");
+  var items = clip.getLinkedItems();
+  if (items === null) return [];
+  var count = items && items.numItems;
+  if (typeof count !== "number" || !isFinite(count) || count < 0 || Math.floor(count) !== count || count > 256) throw new Error("Linked collection is unreadable");
+  var ids = [], seen = {};
+  for (var i = 0; i < count; i++) {
+    var member = items[i], memberId = member && member.nodeId;
+    if (typeof memberId !== "string" || !memberId.length || seen["$" + memberId]) throw new Error("Linked member identity is unreadable or duplicated");
+    seen["$" + memberId] = true;
+    if (memberId !== id) ids.push(memberId);
+  }
+  return ids;
+}
+
+function __unlinkedClipGuard(clip) {
+  try {
+    if (!__linkedClipIds(clip).length) return null;
+  } catch (linkError) {
+    return __refuse("Could not prove the live clip is unlinked; inspect and preview again. " + String(linkError));
+  }
+  return __refuse("Expected an unlinked clip but live linked partners were found; inspect and preview again.");
+}
+
+// Linked partners on other tracks (for example synced audio for video).
 function __linkedPartnerClips(result) {
   var partners = [];
   var linked = null;
@@ -2007,8 +2813,10 @@ function __linkedPartnerClips(result) {
 // __editOk/__editFail and must change nothing when checkOnly is true. Every
 // clip is checked before any is changed, so a partner that cannot follow
 // refuses the whole edit instead of leaving picture and sound out of sync
-// (most DOM writes add no undo entry, so Undo cannot be relied on). The
-// result is verified only when every clip's edit was verified.
+// (most DOM writes add no undo entry, so Undo cannot be relied on). Those
+// preflight refusals use __refuse so a dispatched check-only failure does
+// not latch HOST_RECOVERY_REQUIRED. The result is verified only when every
+// clip's edit was verified.
 // Timeline and source position of a clip, read fresh, to tell whether it moved.
 function __clipPositionKey(nodeId) {
   var found = __findClip(nodeId);
@@ -2043,8 +2851,14 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
           linkedSeen["$" + linkedId] = true;
           partners.push(located);
         }
-      } catch (eLinkedRead) { return __error("Linked membership could not be verified; nothing was changed. " + String(eLinkedRead)); }
+      } catch (eLinkedRead) { return __refuse("Linked membership could not be verified; nothing was changed. " + String(eLinkedRead)); }
     }
+  }
+  if (label === "trim" || label === "duration change") {
+    var transitionScopes = [{ type: target.trackType, index: target.trackIndex, start: Number(target.clip.start.ticks), end: Number(target.clip.end.ticks) }];
+    for (var tpi = 0; tpi < partners.length; tpi++) transitionScopes.push({ type: partners[tpi].trackType, index: partners[tpi].trackIndex, start: Number(partners[tpi].clip.start.ticks), end: Number(partners[tpi].clip.end.ticks) });
+    var transitionFailure = __transitionEditGuard(app.project.activeSequence, transitionScopes);
+    if (transitionFailure) return transitionFailure;
   }
   // Each clip's position when it was checked. A partner is edited only if it is
   // still there when its turn comes: if Premiere moved it while writing the
@@ -2105,7 +2919,7 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
   checkedAt[nodeId] = position(nodeId);
   var check;
   try { check = edit(target, nodeId, true); } catch (eCheck) { check = __editFail(eCheck.toString()); }
-  if (!check.ok) return __error(check.error);
+  if (!check.ok) return __refuse(check.error);
   rememberAffected(check, nodeId);
   var p;
   for (p = 0; p < partners.length; p++) {
@@ -2114,7 +2928,7 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
     checkedAt[String(partners[p].clip.nodeId)] = position(String(partners[p].clip.nodeId));
     rememberAffected(partnerCheck, String(partners[p].clip.nodeId));
     if (!partnerCheck.ok) {
-      return __error("The linked " + partners[p].trackType + " clip on track " + (partners[p].trackIndex + 1) + " cannot follow the " + label + ": " + partnerCheck.error + " Nothing was changed; fix that clip or pass include_linked false (this desyncs picture and sound).");
+      return __refuse("The linked " + partners[p].trackType + " clip on track " + (partners[p].trackIndex + 1) + " cannot follow the " + label + ": " + partnerCheck.error + " Nothing was changed; fix that clip or pass include_linked false (this desyncs picture and sound).");
     }
   }
   var main;
@@ -2140,12 +2954,46 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
     edited.push({ nodeId: String(partner.clip.nodeId), trackType: partner.trackType, trackIndex: partner.trackIndex, verified: partnerVerified });
   }
   main.data.linkedPartnersEdited = edited;
+  if (label === "trim" || label === "duration change") main.data.transitionsAffected = [];
   if (!verified) {
     main.data.verified = false;
     main.data.outcome = "committed_unverified";
     if (!main.data.warning) main.data.warning = "The " + label + " was applied, but not every linked clip's result could be verified; inspect them.";
   }
   return __result(main.data);
+}
+
+// Structural edits refuse rather than guessing how a transition follows an edge.
+function __transitionSnapshot(track) {
+  var list = track && track.transitions;
+  if (!list || typeof list.numItems !== "number" || !isFinite(list.numItems) || list.numItems < 0 || Math.floor(list.numItems) !== list.numItems || list.numItems > 10000) throw new Error("Transition collection is unreadable or exceeds 10000 entries");
+  var result = [];
+  for (var i = 0; i < list.numItems; i++) {
+    var item = list[i], start = item && item.start ? Number(item.start.ticks) : NaN, end = item && item.end ? Number(item.end.ticks) : NaN;
+    if (!item || !item.start || !item.end || !/^\\d+$/.test(String(item.start.ticks)) || !/^\\d+$/.test(String(item.end.ticks)) || !isFinite(start) || !isFinite(end) || start < 0 || end <= start) throw new Error("Transition " + i + " has unreadable start/end ticks");
+    result.push({ index: i, startTicks: String(item.start.ticks), endTicks: String(item.end.ticks), nodeId: item.nodeId ? String(item.nodeId) : null });
+  }
+  return result;
+}
+function __transitionEditGuard(seq, scopes, reportError) {
+  var fail = reportError || __error;
+  var affected = [], seen = {};
+  try {
+    for (var si = 0; si < scopes.length; si++) {
+      var scope = scopes[si], tracks = scope.type === "video" ? seq.videoTracks : seq.audioTracks;
+      if (!tracks || !tracks[scope.index] || !isFinite(scope.start) || !(scope.end >= scope.start)) throw new Error("Edited track or span is unreadable");
+      var entries = __transitionSnapshot(tracks[scope.index]);
+      for (var ti = 0; ti < entries.length; ti++) {
+        var entry = entries[ti], key = scope.type + ":" + scope.index + ":" + ti;
+        if (Number(entry.endTicks) < scope.start || Number(entry.startTicks) > scope.end || seen[key]) continue;
+        seen[key] = true; entry.trackType = scope.type; entry.trackIndex = scope.index; affected.push(entry);
+      }
+    }
+  } catch (transitionReadError) {
+    return fail("Transition safety could not be inspected; no edit was attempted. Inspect the track in Premiere before retrying. " + String(transitionReadError), { mutationOutcome: "not_applied", timelineChanged: false, mutationAttempted: false, transitionsAffected: null });
+  }
+  if (affected.length) return fail("The edit could strand an attached transition. Use remove_transition for the listed indices, or edit the transition in Premiere, then inspect and retry; nothing changed.", { mutationOutcome: "not_applied", timelineChanged: false, mutationAttempted: false, transitionsAffected: affected });
+  return null;
 }
 
 // Start/end keys of a track's transitions, so readback can tell a transition
@@ -2268,7 +3116,10 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
   if (!audioTrack) return { ok: false, error: "Audio track index " + aTrackIndex + " is out of range" };
 
   var insertTicks = parseFloat(timeTicks);
-  if (isNaN(insertTicks)) return { ok: false, error: "Insert time is not a valid tick value" };
+  // Resolve the exact decimal tick string before any razor or insert so an
+  // invalid or negative time is a refusal with no host writes.
+  var insertDigits = isNaN(insertTicks) ? null : __tickDigits(timeTicks);
+  if (!insertDigits) return { ok: false, error: "Insert refused; nothing was changed. Insert time is not a valid non-negative tick value" };
 
   if (!targetOnly) {
     var activeSeq = null;
@@ -2444,7 +3295,7 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     if (lk) lockedList.push(parts[pi].type + " track " + parts[pi].index);
   }
   if (lockedList.length) {
-    return { ok: false, error: "Insert refused; nothing was changed. These tracks must shift but are locked: " + lockedList.join(", ") + ". Unlock them or use scope 'target_tracks' (which will desync other tracks)." };
+    return { ok: false, refusedBeforeChange: true, error: "Insert refused; nothing was changed. These tracks must shift but are locked: " + lockedList.join(", ") + ". Unlock them or use scope 'target_tracks' (which will desync other tracks)." };
   }
 
   var shiftPlan = [];
@@ -2579,7 +3430,7 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     : "";
 
   try {
-    seq.insertClip(item, String(timeTicks), vTrackIndex, aTrackIndex);
+    seq.insertClip(item, insertDigits, vTrackIndex, aTrackIndex);
   } catch (insErr) {
     return { ok: false, changed: true, error: "Premiere rejected Sequence.insertClip" + afterRazorNote + ". The timeline may be partially changed: " + insErr.toString() };
   }
@@ -2760,6 +3611,8 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
     tracksAffected: tracksAffected,
     scope: targetOnly ? "target_tracks" : "sync_locked",
     insertedTrackItems: newOnVideo + newOnAudio,
+    placedOnVideoTrack: newOnVideo > 0,
+    placedOnAudioTrack: newOnAudio > 0,
     splitRemainders: insertedClips.length - newOnVideo - newOnAudio
   };
   if (targetOnly) {
@@ -2823,6 +3676,7 @@ function __jsonStringify(obj) {
 // none. __result reports how many entries the command added so an agent can
 // undo exactly that call.
 var __undoStart = null;
+var __commandMutating = false;
 var __markerWriteAttempted = false;
 var __stillFrameRecoveryRequired = false;
 function __captureRestorationReceipt(data) {
@@ -2837,7 +3691,10 @@ function __captureRestorationReceipt(data) {
 function __readUndoIndex() {
   try {
     app.enableQE();
-    var v = Number(qe.project.undoStackIndex());
+    var index = qe.project.undoStackIndex();
+    if (typeof index !== "number" && typeof index !== "string") return null;
+    if (typeof index === "string" && !index.replace(/^\\s+|\\s+$/g, "")) return null;
+    var v = Number(index);
     return isFinite(v) ? v : null;
   } catch (eUndoIdx) {
     return null;
@@ -2877,6 +3734,10 @@ function __error(msg, extraData) {
     for (var key in extraData) if (extraData.hasOwnProperty(key)) data[key] = extraData[key];
   }
   data = __captureRestorationReceipt(__markerWriteReceipt(data));
+  // A false timeline receipt after a write needs an explicit, local snapshot
+  // proof. Do not let unrelated callers suppress the conservative undo result.
+  var timelineSnapshotVerified = data && data.timelineChanged === false && data.timelineSnapshotVerified === true;
+  if (data && data.timelineSnapshotVerified !== undefined) delete data.timelineSnapshotVerified;
   if (__markerWriteAttempted && data) {
     // A throwing DOM call may have changed the marker; an attempted write
     // alone cannot establish that it committed. Preserve observed changes.
@@ -2893,11 +3754,39 @@ function __error(msg, extraData) {
       if (!data) data = {};
       data.undoSteps = recorded;
       data.undoStackIndex = undoNow;
-      data.timelineChanged = true;
-      message += " Premiere recorded " + recorded + " undo entr" + (recorded === 1 ? "y" : "ies") + " during this command, so the project may have changed.";
+      // An undo entry proves a project write happened, not that the timeline
+      // changed. Preserve false only for a tool's successful sequence snapshot.
+      if (!timelineSnapshotVerified) data.timelineChanged = true;
+      message += " Premiere recorded " + recorded + " undo entr" + (recorded === 1 ? "y" : "ies") + " during this command" + (timelineSnapshotVerified ? ", but the active-sequence snapshot was unchanged." : ", so the project may have changed.");
     }
   }
   return data ? __jsonStringify({ success: false, error: message, data: data }) : __jsonStringify({ success: false, error: message });
+}
+
+// A refusal raised before this command changed anything (lookup failed,
+// input out of range, guard mismatch). It reports not_applied so a stale ID
+// does not leave a recovery lock. If the undo history moved, a marker write
+// was attempted or a still-frame restore failed, it falls back to __error,
+// as it does for inspect-only commands, whose result shape is unchanged.
+// The file bridge preserves the not_applied outcome and does not override it
+// to unknown, even when an earlier command of the same tool call was dispatched.
+function __refuse(msg, extraData) {
+  if (!__commandMutating) return __error(msg, extraData);
+  var data = {};
+  if (extraData && typeof extraData === "object") {
+    for (var key in extraData) if (extraData.hasOwnProperty(key)) data[key] = extraData[key];
+  }
+  var unchanged = !__markerWriteAttempted && !__stillFrameRecoveryRequired;
+  if (unchanged && __undoStart !== null) {
+    var undoNow = __readUndoIndex();
+    if (undoNow === null || undoNow > __undoStart) unchanged = false;
+  }
+  if (unchanged && data.mutationOutcome === undefined && data.timelineChanged === undefined) {
+    data.mutationOutcome = "not_applied";
+    data.timelineChanged = false;
+    data.refusedBeforeChange = true;
+  }
+  return __error(msg, data);
 }
 
 // === End MCP Bridge Helpers ===
@@ -2944,22 +3833,22 @@ export function buildScript(code: string): string {
   const target = expectedHostTarget();
   let targetGuard = target?.sequence_id ? `
     var __guardSequence = app.project && app.project.activeSequence;
-    if (!__guardSequence || String(__guardSequence.sequenceID) !== "${escapeForExtendScript(target.sequence_id)}") return __error("Expected target guard refused: active sequence changed; nothing was changed.");
+    if (!__guardSequence || String(__guardSequence.sequenceID) !== "${escapeForExtendScript(target.sequence_id)}") return __refuse("Expected target guard refused: active sequence changed; nothing was changed.");
   ` : "";
-  if (target?.project_document_id) targetGuard += `if (!app.project || String(app.project.documentID) !== "${escapeForExtendScript(target.project_document_id)}") return __error("Expected target guard refused: project document changed; nothing was changed.");\n`;
+  if (target?.project_document_id) targetGuard += `if (!app.project || String(app.project.documentID) !== "${escapeForExtendScript(target.project_document_id)}") return __refuse("Expected target guard refused: project document changed; nothing was changed.");\n`;
   if (target?.source_item) {
-    targetGuard += `var __guardSourceItem = __findProjectItem("${escapeForExtendScript(target.source_item.node_id)}"); if (!__guardSourceItem || String(__guardSourceItem.nodeId) !== "${escapeForExtendScript(target.source_item.node_id)}") return __error("Expected source guard refused: exact source identity changed; nothing was changed.");\n`;
-    if (target.source_item.media_path !== undefined) targetGuard += `if (typeof __guardSourceItem.getMediaPath !== "function" || String(__guardSourceItem.getMediaPath()) !== "${escapeForExtendScript(target.source_item.media_path)}") return __error("Expected source guard refused: source media path changed; nothing was changed.");\n`;
+    targetGuard += `var __guardSourceItem = __findProjectItem("${escapeForExtendScript(target.source_item.node_id)}"); if (!__guardSourceItem || String(__guardSourceItem.nodeId) !== "${escapeForExtendScript(target.source_item.node_id)}") return __refuse("Expected source guard refused: exact source identity changed; nothing was changed.");\n`;
+    if (target.source_item.media_path !== undefined) targetGuard += `if (typeof __guardSourceItem.getMediaPath !== "function" || String(__guardSourceItem.getMediaPath()) !== "${escapeForExtendScript(target.source_item.media_path)}") return __refuse("Expected source guard refused: source media path changed; nothing was changed.");\n`;
   }
   if (target?.clip) {
     const clip = target.clip;
     targetGuard += `
     var __guardClip = __findClip("${escapeForExtendScript(clip.node_id)}");
-    if (!__guardClip || __guardClip.trackType !== "${clip.track_type}" || __guardClip.trackIndex !== ${clip.track_index}) return __error("Expected target guard refused: clip identity or track changed; nothing was changed.");
+    if (!__guardClip || __guardClip.trackType !== "${clip.track_type}" || __guardClip.trackIndex !== ${clip.track_index}) return __refuse("Expected target guard refused: clip identity or track changed; nothing was changed.");
     `;
-    if (clip.project_item_id !== undefined) targetGuard += `if (!__guardClip.clip.projectItem || String(__guardClip.clip.projectItem.nodeId) !== "${escapeForExtendScript(clip.project_item_id)}") return __error("Expected target guard refused: source identity changed; nothing was changed.");\n`;
+    if (clip.project_item_id !== undefined) targetGuard += `if (!__guardClip.clip.projectItem || String(__guardClip.clip.projectItem.nodeId) !== "${escapeForExtendScript(clip.project_item_id)}") return __refuse("Expected target guard refused: source identity changed; nothing was changed.");\n`;
     for (const [field, host] of [["start_ticks", "start"], ["end_ticks", "end"], ["in_ticks", "inPoint"], ["out_ticks", "outPoint"]] as const) {
-      if (clip[field] !== undefined) targetGuard += `if (String(__guardClip.clip.${host}.ticks) !== "${escapeForExtendScript(clip[field]!)}") return __error("Expected target guard refused: clip range changed; nothing was changed.");\n`;
+      if (clip[field] !== undefined) targetGuard += `if (String(__guardClip.clip.${host}.ticks) !== "${escapeForExtendScript(clip[field]!)}") return __refuse("Expected target guard refused: clip range changed; nothing was changed.");\n`;
     }
     if (clip.effect) {
       const effect = clip.effect;
@@ -2969,35 +3858,39 @@ export function buildScript(code: string): string {
           var __candidateComponent = __guardClip.clip.components[__gc];
           if (String(__candidateComponent.matchName) === "${escapeForExtendScript(effect.match_name)}") { __guardComponent = __candidateComponent; __guardMatches++; }
         }
-        if (__guardMatches !== 1 || !__guardComponent) return __error("Expected effect guard refused: component identity is missing or ambiguous; nothing was changed.");
-        ${effect.display_name === undefined ? "" : `if (String(__guardComponent.displayName) !== "${escapeForExtendScript(effect.display_name)}") return __error("Expected effect guard refused: component display identity changed; nothing was changed.");`}
-        if (!__guardComponent.properties || __guardComponent.properties.numItems <= ${effect.parameter_index} || String(__guardComponent.properties[${effect.parameter_index}].displayName) !== "${escapeForExtendScript(effect.parameter_name)}") return __error("Expected effect guard refused: indexed parameter identity changed; nothing was changed.");
+        if (__guardMatches !== 1 || !__guardComponent) return __refuse("Expected effect guard refused: component identity is missing or ambiguous; nothing was changed.");
+        ${effect.display_name === undefined ? "" : `if (String(__guardComponent.displayName) !== "${escapeForExtendScript(effect.display_name)}") return __refuse("Expected effect guard refused: component display identity changed; nothing was changed.");`}
+        if (!__guardComponent.properties || __guardComponent.properties.numItems <= ${effect.parameter_index} || String(__guardComponent.properties[${effect.parameter_index}].displayName) !== "${escapeForExtendScript(effect.parameter_name)}") return __refuse("Expected effect guard refused: indexed parameter identity changed; nothing was changed.");
       `;
     }
   }
   const projectGuard = expected === undefined ? "" : `
     var __expectedProjectPath = new File("${escapeForExtendScript(expected)}").fsName;
     var __activeProjectPath = app.project && app.project.path;
-    if (!__activeProjectPath) return __error("Expected project guard refused: active project is missing or unsaved; nothing was changed.");
+    if (!__activeProjectPath) return __refuse("Expected project guard refused: active project is missing or unsaved; nothing was changed.");
     __activeProjectPath = new File(__activeProjectPath).fsName;
     if (String($.os).toLowerCase().indexOf("windows") !== -1) {
       __expectedProjectPath = __expectedProjectPath.toLowerCase();
       __activeProjectPath = __activeProjectPath.toLowerCase();
     }
-    if (__activeProjectPath !== __expectedProjectPath) return __error("Expected project guard refused: active project differs; nothing was changed.");
+    if (__activeProjectPath !== __expectedProjectPath) return __refuse("Expected project guard refused: active project differs; nothing was changed.");
   `;
   // Helpers live in a long-lived engine, so __undoStart is always reset: set
   // for tools that change the project, cleared for everything else.
   const undoStart = undoTrackingEnabled()
     ? `__undoStart = typeof __readUndoIndex === "function" ? __readUndoIndex() : null;`
     : `__undoStart = null;`;
+  // Reset per-command state before the guards: the engine is long-lived, so a
+  // guard refusal must not inherit the previous command's undo or write flags.
   return `(function() {
   try {
+    __undoStart = null;
+    __commandMutating = ${undoTrackingEnabled()};
+    __markerWriteAttempted = false;
+    __stillFrameRecoveryRequired = false;
     ${projectGuard}
     ${targetGuard}
     ${undoStart}
-    __markerWriteAttempted = false;
-    __stillFrameRecoveryRequired = false;
     ${code}
   } catch(e) {
     return __error(e.toString());

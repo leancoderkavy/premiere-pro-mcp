@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
-import { createServer } from "./server.js";
-import { cleanupTempDir, getTempDir } from "./bridge/file-bridge.js";
-import { getTelemetry } from "./telemetry.js";
+import { createServer, resolveToolSelection } from "./server.js";
+import { cleanupTempDirAtStartup, getTempDir } from "./bridge/file-bridge.js";
+import { writeStderrLineSync } from "./fatal-stderr.js";
+import { getTelemetry, telemetryErrorType } from "./telemetry.js";
 import { execFileSync, spawnSync } from "child_process";
 import { existsSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
 import { UxpWebSocketBridge } from "./bridge/uxp-websocket-bridge.js";
+import { resolvePremiereBridgeMode } from "./bridge/transport-selection.js";
 import {
   collectLocalDoctor,
   createDoctorRepairPlan,
@@ -141,7 +143,7 @@ const args = process.argv.slice(2);
 try {
   const client = parseClientConfigAction(args);
   if (client) {
-    process.stdout.write(renderClientConfig(client, process.execPath, __filename));
+    process.stdout.write(renderClientConfig(client, process.execPath, __filename, process.platform, args.includes("--fast")));
     process.exit(0);
   }
 } catch (error) {
@@ -151,7 +153,7 @@ try {
 
 if (args.includes("--help") || args.includes("-h")) {
   console.log(`
-premiere-pro-mcp — MCP server for Adobe Premiere Pro (432 default-profile tools)
+premiere-pro-mcp — MCP server for Adobe Premiere Pro (451 default-profile tools)
 
 Usage:
   premiere-pro-mcp              Start the MCP server (stdio transport)
@@ -167,21 +169,24 @@ Usage:
   premiere-pro-mcp --doctor --apply-fixes Apply only safe planned local fixes; requires explicit Premiere-closed confirmation where needed
   premiere-pro-mcp --doctor --apply-fixes --confirm-premiere-closed Confirm Premiere is fully closed before a connector repair
   premiere-pro-mcp --support-bundle  Print a privacy-safe, machine-readable support bundle
-  premiere-pro-mcp --print-client-config <claude|cursor|vscode|codex> Print configuration for this installed copy; writes no files
+  premiere-pro-mcp --print-client-config <claude|cursor|vscode|codex> [--fast] Print configuration for this installed copy; --fast selects essential tools; writes no files
   premiere-pro-mcp --check-update    Check npm for a newer released local server
   premiere-pro-mcp --update          Update an npm global install and refresh the CEP connector
   premiere-pro-mcp --help          Show this help message
   premiere-pro-mcp --version       Show version
 
 Environment variables:
-  PREMIERE_TEMP_DIR     Shared temp directory (default: OS temp + /premiere-mcp-bridge)
+  PREMIERE_TEMP_DIR     Shared temp directory (default: OS temp + /premiere-mcp-bridge; Windows packaged/MSIX clients: %USERPROFILE%\\premiere-mcp-bridge)
   PREMIERE_TIMEOUT_MS   Command timeout in ms (default: 30000)
   PREMIERE_MCP_CAPABILITIES  Comma-separated authority profile
   PREMIERE_MCP_TOOL_PACKS    Comma-separated discovery packs: full, essential, inspection, delivery, captions
+  PREMIERE_MCP_SCHEMA_PROFILE  full (default) or compact; compact drops the per-tool host guards from tools/list and adds set_session_guard
+  PREMIERE_MCP_TOOL_LIST     Comma-separated tool names to list (unions with the packs; ping and get_capabilities stay listed; an unknown name is a startup error)
   PREMIERE_MCP_DEBUG    Set to 1/true to enable verbose stderr diagnostics
   PREMIERE_MCP_PROTOCOL_MODE  auto (default) or legacy; use legacy only when a client cannot complete modern MCP negotiation
   PREMIERE_UXP_TOKEN    Enable the authenticated local UXP bridge (minimum 16 characters)
   PREMIERE_UXP_PORT     UXP loopback WebSocket port (default: 7777)
+  PREMIERE_BRIDGE_MODE  auto (default: connected UXP, otherwise CEP) or cep (force CEP)
   AFTER_EFFECTS_MCP_TEMP_DIR  Shared AE bridge directory (default: OS temp + /after-effects-mcp-bridge)
 
 More info: https://github.com/leancoderkavy/premiere-pro-mcp
@@ -332,6 +337,7 @@ if (cepActions.length === 1) {
 async function main() {
   process.env.PREMIERE_MCP_TRANSPORT = "stdio";
   const protocolMode = readMcpProtocolMode();
+  const bridgeMode = resolvePremiereBridgeMode();
   const telemetry = getTelemetry();
   const bridgeOptions = {
     tempDir: process.env.PREMIERE_TEMP_DIR,
@@ -344,13 +350,22 @@ async function main() {
   debugLog("Starting MCP server...");
   debugLog(`Temp directory: ${tempDir}`);
 
-  // Clean up any stale files from previous sessions
-  cleanupTempDir(bridgeOptions);
+  // Clean up any stale files from previous sessions. A rejected bridge directory
+  // is a local configuration problem, not a reason to drop the client: skip the
+  // cleanup, name the rejection once on stderr, and keep serving so
+  // verify_premiere_connection can report it. Every CEP command still refuses the
+  // directory before writing to it (#1034).
+  const bridgeDirectoryRefusal = cleanupTempDirAtStartup(bridgeOptions);
+  if (bridgeDirectoryRefusal) {
+    console.error(
+      `[premiere-pro-mcp] Bridge directory check failed; CEP commands are refused until it is fixed (run verify_premiere_connection for details): ${bridgeDirectoryRefusal}`,
+    );
+  }
 
   let uxpBridge: UxpWebSocketBridge | undefined;
   let lazyUxp: LazyUxpStart | undefined;
   const uxpToken = readEnvValue(process.env.PREMIERE_UXP_TOKEN);
-  if (uxpToken) {
+  if (uxpToken && bridgeMode !== "cep") {
     const bridge = new UxpWebSocketBridge({
       token: uxpToken,
       port: process.env.PREMIERE_UXP_PORT
@@ -368,15 +383,26 @@ async function main() {
         debugLog(`UXP bridge listening on ws://${address.host}:${address.port}${address.path}`);
       },
       onBusy: () => console.error(
-        "[premiere-pro-mcp] UXP loopback port is busy; UXP tools stay unavailable and the bind is retried until it frees up.",
+        "[premiere-pro-mcp] UXP loopback port is busy; the first UXP tool call in this process asks the other server to hand the panel over. The bind is also retried until the port frees up.",
       ),
-      onError: (error) => console.error("[premiere-pro-mcp] UXP bridge failed to start:", error),
+      onError: (error) => console.error("[premiere-pro-mcp] UXP bridge failed to start:", telemetryErrorType(error)),
     });
+  }
+
+  // An unknown PREMIERE_MCP_TOOL_LIST name is a configuration mistake. Report it
+  // once on stderr and exit instead of surfacing it as a JSON-RPC error on the
+  // first request, where clients tend to hide the message.
+  try {
+    resolveToolSelection(bridgeOptions, { uxpBridge });
+  } catch (error) {
+    writeStderrLineSync(`[premiere-pro-mcp] ${error instanceof Error ? error.message : String(error)}`);
+    if (uxpBridge) await uxpBridge.stop();
+    process.exit(1);
   }
 
   const serverHandle = protocolMode === "legacy"
     ? await (async () => {
-      const server = createServer(bridgeOptions, { uxpBridge, telemetry });
+      const server = createServer(bridgeOptions, { uxpBridge, telemetry, bridgeMode });
       const transport = new StdioServerTransport();
       await server.connect(transport);
       debugLog("Server connected in legacy MCP mode");
@@ -388,9 +414,9 @@ async function main() {
       };
     })()
     : serveStdio(
-      () => createServer(bridgeOptions, { uxpBridge, telemetry }),
+      () => createServer(bridgeOptions, { uxpBridge, telemetry, bridgeMode }),
       {
-        onerror: (error) => console.error("[premiere-pro-mcp] MCP stdio error:", error),
+        onerror: (error) => console.error("[premiere-pro-mcp] MCP stdio error:", telemetryErrorType(error)),
       },
     );
   if (protocolMode === "auto") debugLog("Server connected and ready");
@@ -410,6 +436,11 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("[premiere-pro-mcp] Fatal error:", err);
+  const summary = err instanceof Error && [
+    "PREMIERE_MCP_PROTOCOL_MODE must be either auto or legacy.",
+    "PREMIERE_BRIDGE_MODE must be either auto or cep.",
+  ].includes(err.message) ? err.message : telemetryErrorType(err);
+  writeStderrLineSync(`[premiere-pro-mcp] Fatal error: ${summary}`);
   process.exit(1);
 });
+

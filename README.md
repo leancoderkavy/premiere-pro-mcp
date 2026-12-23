@@ -4,6 +4,8 @@
 
 <!-- mcp-name: io.github.leancoderkavy/premiere-pro -->
 
+**Languages:** English · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [العربية](README.ar.md) · [हिन्दी](README.hi.md) · [Italiano](README.it.md) · [Türkçe](README.tr.md) · [Bahasa Indonesia](README.id.md)
+
 [![MCP Toplist](https://mcptoplist.com/badge/glama%2Fleancoderkavy%2Fpremiere-pro-mcp.svg)](https://mcptoplist.com/server/glama%2Fleancoderkavy%2Fpremiere-pro-mcp)
 
 **Adobe Premiere Pro MCP server for reviewable, local-first workflows with compatible AI assistants.**
@@ -14,7 +16,7 @@ Free, MIT licensed, local-first, and published to npm as [`premiere-pro-mcp`](ht
 
 [Website](https://premiere-pro-mcp.com/) · [Recorded demo](https://premiere-pro-mcp.com/demo/) · [Compare servers](https://premiere-pro-mcp.com/compare/) · [Setup guides](https://premiere-pro-mcp.com/blog/how-to-set-up-premiere-pro-mcp/) · [Search tools](https://premiere-pro-mcp.com/tools/) · [Troubleshooting](https://premiere-pro-mcp.com/docs/troubleshooting/) · [Release facts](https://premiere-pro-mcp.com/facts/)
 
-Development source: 434 core tools across 67 modules, 4 resources, and 29 guided workflows. A connected UXP host adds 96 capability-gated tools.
+Development source: 453 core tools across 72 modules, 4 resources, and 29 guided workflows. A connected UXP host adds 98 capability-gated tools.
 
 The [completed AE render handoff](docs/after-effects-render-handoff.md) previews and confirms importing one finished render into an existing Premiere bin, with host and file rechecks and an import receipt.
 
@@ -125,17 +127,17 @@ and repository before configuring a client. The new
 VS Code, or Codex settings that point directly to this installation. It is a
 feature included in v1.15.1 and later.
 
-The current source exposes 434 core tools for supported workflow steps spanning the supported ExtendScript, QE DOM, local media and interchange analysis, revisioned project-context retrieval, safe edit-planning, project-intake preview, review handoff, connection verification, and guarded After Effects MOGRT authoring, batch, library, render-queue, inspection, and Premiere-handoff workflows. A compatible, authenticated UXP panel adds 96 documented, capability-gated tools without replacing the production CEP bridge.
+The current source exposes 453 core tools for supported workflow steps spanning the supported ExtendScript, QE DOM, local media and interchange analysis, revisioned project-context retrieval, safe edit-planning, project-intake preview, review handoff, connection verification, and guarded After Effects MOGRT authoring, batch, library, render-queue, inspection, and Premiere-handoff workflows. A compatible, authenticated UXP panel adds 98 documented, capability-gated tools without replacing the production CEP bridge.
 
 <a id="latest-release"></a>
 
-### Latest release: 1.24.0
+### Latest release: 1.32.0
 
-The published v1.24.0 npm artifact contains **434 core tools**, 432 in its default profile,
-and 528 with a compatible UXP connection. The development catalog above can include
+The published v1.32.0 npm artifact contains **453 core tools**, 451 in its default profile,
+and 549 with a compatible UXP connection. The development catalog above can include
 unreleased work. See the [versioned facts and package provenance](https://premiere-pro-mcp.com/facts/).
 
-GitHub releases use `v<SemVer>` for both title and tag, such as `v1.24.0`.
+GitHub releases use `v<SemVer>` for both title and tag, such as `v1.32.0`.
 See [release naming and version conventions](docs/release-conventions.md).
 
 ### Try a bounded workflow
@@ -154,6 +156,12 @@ if the connection is unavailable.
 
 ### Release highlights
 
+v1.32.0 fixed Claude Code request rejections, linked clip moves and exact marker ticks, and added an experimental, off-by-default agent chat in the CEP panel. v1.31.0 added caption planning, guarded native caption-plan import, editable caption graphics from reviewed MOGRT templates, and consent-gated transcription.
+
+
+- **1.28.0 guarded workflows:** preview and confirm an After Effects clip round trip, clone a range between sequences with capability-gated UXP actions, and optionally inspect a direct export's first decoded audio stream. Copying omits transitions and picture/sound links; audio signal does not establish audibility or synchronization.
+- **1.28.0 safety and correctness:** precise file/host authority, explicit overwrite consent, owned temporary-file cleanup, pre-write refusal recovery, subclip time-of-day metadata, caption mark preservation and audio parameter-scale annotations.
+- **1.28.0 connection selection:** automatic diagnostics prefer connected UXP; `PREMIERE_BRIDGE_MODE=cep` withholds UXP tools. CEP-only tools keep their CEP route. Failed UXP mutations are never retried through CEP. Exact-head live Undo, reopen/persistence and cross-host linked-audio validation remain unverified.
 - **1.24.0 mark-write fixes:** temporary overwrite marks and restored project-item marks are written a quarter media frame past the tick boundary, so Premiere 26.5.2 no longer floors them one frame early in `unnest_sequence`, `replace_clip` and `duplicate_clip`.
 - **1.24.0 caption style guidance:** `get_caption_style_guidance` accepts a bounded `custom_style` and returns Properties panel and Track Style steps; it is guidance only and applies nothing.
 - **1.23.0 bounded workflows:** 41 added core tools and five guided routes cover exact timeline planning, editorial review, interchange/turnover and guarded delivery. The [52-item implementation ledger](docs/filmcraft-improvements.md) records each supported subset and host limit.
@@ -201,7 +209,7 @@ if the connection is unavailable.
   local Premiere processes. See the generated [supported action catalog](docs/supported-actions.md)
   for individual capability and verification contracts.
 
-See the [v1.24.0 release notes](https://github.com/leancoderkavy/premiere-pro-mcp/releases/tag/v1.24.0)
+See the [v1.32.0 release notes](https://github.com/leancoderkavy/premiere-pro-mcp/releases/tag/v1.32.0)
 for complete details. Live installation in Premiere Pro still requires host verification.
 
 ### Current MCP protocol support
@@ -259,7 +267,7 @@ their bins, media rules, and organization rules before a facility uses one.
 > ### Install the published package (verify the name)
 >
 > ```bash
-> npm i -g premiere-pro-mcp@1.24.0
+> npm i -g premiere-pro-mcp@1.32.0
 > ```
 >
 > This repository publishes only **`premiere-pro-mcp`**. A differently named package (`adobe-premiere-pro-mcp`) may also declare a `premiere-pro-mcp` executable. Before configuring a client, confirm:
@@ -267,7 +275,7 @@ their bins, media rules, and organization rules before a facility uses one.
 > | Check | Expected |
 > | --- | --- |
 > | Package name | `premiere-pro-mcp` (not `adobe-premiere-pro-mcp`) |
-> | Version | `1.24.0` |
+> | Version | `1.32.0` |
 > | Homepage / repo | https://premiere-pro-mcp.com/ · https://github.com/leancoderkavy/premiere-pro-mcp |
 >
 > ```bash
@@ -276,14 +284,14 @@ their bins, media rules, and organization rules before a facility uses one.
 > npm view premiere-pro-mcp homepage repository.url
 > ```
 >
-> Then continue with `--install-cep`, `--doctor`, and the read-only `verify_premiere_connection` prompt.
+> On Premiere 25.6+, install the UXP `.ccx` connector first, configure its token, then run the read-only `verify_premiere_connection` prompt. Keep `--install-cep` as the compatibility path for older hosts and operations not yet available through UXP.
 
 ### Easiest supported path: Claude Desktop
 
-1. Download the current [Claude Desktop bundle (`.mcpb`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.24.0/premiere-pro-mcp-1.24.0.mcpb).
+1. Download the current [Claude Desktop bundle (`.mcpb`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.32.0/premiere-pro-mcp-1.32.0.mcpb).
 2. In Claude Desktop, open **Settings > Extensions > Advanced settings > Install Extension**, select the downloaded bundle, and restart Claude Desktop.
-3. Download the separate [signed Premiere connector (`.zxp`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.24.0/MCPBridgeCEP.zxp). Open it with your trusted ZXP installer. If your computer has no ZXP installer, use the npm connector installer in **Advanced setup** below.
-4. Restart Premiere, open a project, then open **Window > Extensions > MCP for Adobe Premiere Pro**.
+3. On Premiere 25.6+, install the release's UXP `.ccx` connector and configure the same `PREMIERE_UXP_TOKEN` in the server and panel. See [UXP installation](uxp-plugin/DISTRIBUTION.md). Install the [signed CEP connector (`.zxp`)](https://github.com/leancoderkavy/premiere-pro-mcp/releases/download/v1.32.0/MCPBridgeCEP.zxp) too when you need compatibility-only tools or an older Premiere host.
+4. Restart Premiere, open a project, then open **Window > UXP Plugins > MCP for Adobe Premiere Pro**. For CEP compatibility, use **Window > Extensions > MCP for Adobe Premiere Pro**.
 5. In Claude, enter: `Safely check my Premiere connection with verify_premiere_connection. Make no changes.`
 
 The Claude bundle contains the local MCP server, so this route does not require Node.js. The Premiere connector is a separate required install. The first prompt is read-only and reports whether the server is installed, configured, connected, and live-verified.
@@ -316,7 +324,7 @@ connector still need to be installed separately.
 #### Before you begin
 
 - Node.js **20.19 or newer** on Windows or macOS.
-- Adobe Premiere Pro **2020–2026**. Keep Premiere, the CEP bridge, and your MCP client on the same computer for the recommended local setup.
+- Adobe Premiere Pro **2020–2026**. Prefer the UXP bridge on Premiere 25.6+; use CEP for older hosts and compatibility-only operations. Keep Premiere, installed bridges, and your MCP client on the same computer.
 - For `trim_clip` and `slip_edit`, install [FFmpeg](https://ffmpeg.org/download.html)
   with `ffprobe` on `PATH` (`brew install ffmpeg` on macOS or
   `winget install Gyan.FFmpeg` on Windows). These source-range edits are unavailable
@@ -342,7 +350,11 @@ npm install
 npm run build
 ```
 
-#### 2. Install the CEP plugin
+#### 2. Install the Premiere bridge
+
+For Premiere 25.6+, install the UXP `.ccx` connector using [the UXP distribution instructions](uxp-plugin/DISTRIBUTION.md), then set the same secret (at least 16 characters) as `PREMIERE_UXP_TOKEN` in the MCP server and UXP panel. Automatic connection diagnostics select UXP when connected; CEP-only tools still require CEP.
+
+Install CEP as the compatibility bridge for older Premiere versions and tools without a documented UXP route:
 
 **If installed via npm:**
 
@@ -356,7 +368,7 @@ premiere-pro-mcp --install-cep
 npm run install-cep
 ```
 
-This installs the plugin into Premiere Pro's per-user extensions folder and enables debug mode.
+This installs the CEP compatibility plugin into Premiere Pro's per-user extensions folder and enables debug mode. Set `PREMIERE_BRIDGE_MODE=cep` only when you need to force CEP even while UXP is connected.
 
 #### 3. Check the setup
 
@@ -571,10 +583,10 @@ Add to your VS Code MCP server configuration:
 1. Open (or restart) Premiere Pro
 2. The bridge starts automatically using the default temp directory (or its previously saved setting)
 3. Optionally go to **Window > Extensions > MCP for Adobe Premiere Pro** to confirm the green "Running" status or change the **Temp Directory** to match your MCP client config
-4. Ask your AI assistant to run `get_capabilities`, then `ping`, with Premiere open.
+4. Ask your AI assistant to run `get_capabilities`, then `verify_premiere_connection`, with Premiere open. Both report the active bridge; `ping` remains the CEP-specific probe.
 5. For a safe first request, ask: *"What is my current Premiere Pro project and active sequence? Do not make changes."*
 
-The default bridge directory is derived from the operating system on both sides, so most local setups should not set `PREMIERE_TEMP_DIR`. On macOS, the server resolves the per-user system temporary directory even when a GUI-launched client strips `TMPDIR`, keeping it aligned with Premiere's CEP panel. If you override it, use the same absolute path in the MCP server and CEP panel; Windows and macOS paths are not interchangeable.
+The default bridge directory is derived from the operating system on both sides, so most local setups should not set `PREMIERE_TEMP_DIR`. On macOS, the server resolves the per-user system temporary directory even when a GUI-launched client strips `TMPDIR`, keeping it aligned with Premiere's CEP panel. Packaged Windows AI clients (Microsoft Store / MSIX) virtualize AppData: the server then defaults to `%USERPROFILE%\premiere-mcp-bridge` and refuses an AppData path, because the CEP panel would otherwise see a different folder at the same path. Set both the MCP env and the panel **Bridge directory** to that profile folder. If you override `PREMIERE_TEMP_DIR`, use the same absolute path in the MCP server and CEP panel; Windows and macOS paths are not interchangeable.
 
 ### Codex plugin
 
@@ -586,11 +598,11 @@ From a clone of this repository:
 ```bash
 codex plugin marketplace add .
 codex plugin add premiere-pro@premiere-pro-mcp
-npx -y premiere-pro-mcp@1.24.0 --install-cep
+npx -y premiere-pro-mcp@1.32.0 --install-cep
 ```
 
 Restart Premiere Pro and start a new Codex session after installation. The plugin
-launches `premiere-pro-mcp@1.24.0` through `npx`; the separate CEP installation is
+launches `premiere-pro-mcp@1.32.0` through `npx`; the separate CEP installation is
 required because the MCP server communicates with the running Premiere host through
 the local bridge.
 
@@ -628,7 +640,7 @@ For Claude Code, add this repository as a marketplace and install the plugin:
 Then install the Premiere bridge and start a new Claude Code session:
 
 ```bash
-npx -y premiere-pro-mcp@1.24.0 --install-cep
+npx -y premiere-pro-mcp@1.32.0 --install-cep
 ```
 
 The Claude Code package lives in
@@ -678,8 +690,8 @@ Premiere mutations serialized and preview before apply. See
 
 | Surface | Windows | macOS | Verification boundary |
 | :------ | :------ | :---- | :-------------------- |
-| CEP production bridge | Premiere Pro 2020–2026 | Premiere Pro 2020–2026 | Run `get_capabilities`, then `ping` with Premiere open |
-| UXP preview bridge | Premiere Pro 25.6+ | Premiere Pro 25.6+ | Live loopback WebSocket and host API verification required |
+| UXP preferred diagnostic / preview workflows | Premiere Pro 25.6+ | Premiere Pro 25.6+ | Live loopback WebSocket and host API verification required |
+| CEP production / compatibility bridge | Premiere Pro 2020–2026 | Premiere Pro 2020–2026 | Run `get_capabilities`, then `ping` with Premiere open |
 | npm CEP installer | Copies plugin and verifies `REG_SZ` debug keys | Copies plugin and verifies the installed manifest/debug settings | Restart Premiere after installation |
 | AE MOGRT authoring CEP bridge | After Effects 2018+ | After Effects 2018+ | Opens only a saved, workspace-contained AE project; a local ZIP check is not import, playback, or visual verification |
 | CI build and unit tests | Node 20, 22, and 24 | Node 20, 22, and 24 | GitHub-hosted OS runners; no Adobe host is available in CI |
@@ -712,6 +724,48 @@ tool discovery and registered session surface for a focused client. `full` is th
 full-catalog mode and cannot be combined with another pack. `ping` and
 `get_capabilities` remain listed for diagnosis, and every registered call still
 passes through the same capability guard; a pack never grants authority.
+
+#### Opt-in fast client setup
+
+Print a configuration snippet for a smaller discovery surface:
+
+```sh
+premiere-pro-mcp --print-client-config claude --fast
+```
+
+Replace `claude` with `cursor`, `vscode`, or `codex` for that client's format.
+Merge the printed entry into your client configuration, then restart its MCP
+connection. This command prints only; it does not edit client files or contact
+Premiere. It targets this installed copy using absolute local paths.
+
+The fast profile selects the existing `essential` pack, clears inherited explicit
+tool lists, and keeps full per-call guard schemas. Authority checks and mutation
+readback remain unchanged. It reduces discovery payload; it does not make
+Premiere execute edits faster. Tools outside the pack are unavailable in that
+session. For a broader workflow, change `PREMIERE_MCP_TOOL_PACKS` in the entry to
+another pack or `full`, then reconnect. Without `--fast`, configuration output
+and the default full catalog remain unchanged. No plugin install defaults change.
+
+### Compact schema profile
+
+Every tool accepts two optional host guards per call, `expected_project_path`
+and `expected_cep_target`, and by default every listed `inputSchema` carries
+both (about 3,100 characters per tool). Set `PREMIERE_MCP_SCHEMA_PROFILE=compact`
+to omit them from `tools/list` and register one extra tool, `set_session_guard`,
+that stores them once for the MCP stdio session (one process, memory only).
+Stateless HTTP rejects the compact profile; use full schemas and per-call guards there. Every later call applies the stored guards exactly as if
+the client had passed them; a per-call value still wins and is still validated
+against the full guard schema. `full` is the default and changes nothing. The
+profile is a listing decision only: enforcement is unchanged under both.
+For a session that needs a handful of specific tools rather than a whole pack,
+set `PREMIERE_MCP_TOOL_LIST` to a comma-separated list of tool names, for
+example `PREMIERE_MCP_TOOL_LIST=get_project_info,get_bin_contents,save_project`.
+The list unions with `PREMIERE_MCP_TOOL_PACKS` when both are set, `ping` and
+`get_capabilities` stay listed, and a name that matches no registered tool is a
+startup error so a typo never silently drops a tool. UXP tool names are
+accepted without `PREMIERE_UXP_TOKEN`; they register once the UXP bridge is
+configured. `fork/packs/*.txt` hold reviewable one-name-per-line lists
+(`PREMIERE_MCP_TOOL_LIST="$(grep -v '^#' fork/packs/cleanup.txt | paste -sd, -)"`).
 
 Every listed tool now declares the same machine-readable result envelope through
 MCP `outputSchema`: `ok`, `tool`, plus `data` on success or `error` on failure.
@@ -837,7 +891,7 @@ complete review-and-route workflow.
 
 ### Authenticated UXP connection
 
-The MCP server can accept a local UXP panel connection and invoke the UXP commands that are currently implemented:
+Automatic connection diagnostics prefer a connected local UXP panel. Supported UXP tools remain capability-gated, and CEP-only tools retain their CEP route. If UXP is not connected, the automatic diagnostic selects CEP:
 
 ```bash
 PREMIERE_UXP_TOKEN="replace-with-a-long-random-secret" premiere-pro-mcp
@@ -845,7 +899,10 @@ PREMIERE_UXP_TOKEN="replace-with-a-long-random-secret" premiere-pro-mcp
 
 Generate that secret yourself and enter the same value in the UXP panel (**Window → UXP Plugins**, not the CEP Connector). CEP-only setups do not use a token. The listener binds only to `127.0.0.1:7777`, authenticates the WebSocket upgrade, requires a versioned capability handshake, correlates concurrent requests, and fails pending work on timeout or disconnect. Set `PREMIERE_UXP_PORT` to use another loopback port.
 
-When enabled, MCP discovery includes 96 capability-gated UXP additions. The first expansion covers effects, deterministic timeline selection, selection batches, scene detection, proxy/ingest, relink, metadata, color conformance, read-only Premiere/After Effects environment inspection, Source Monitor audition, storage, and least-privilege workspace access. The second adds Project-panel selection, marker CRUD, single-transaction undoable beat-grid marker application, bin organization, sequence settings, imports, typed effect parameters/keyframes, track-item transforms, atomic J/L split edits, SequenceEditor timeline edits, sequence lifecycle, and AME encoding. The third wave begins with a redacted event journal, conservative AME terminal receipts, explicit host-readiness gates, safe multi-project sessions, lease-based growing-media control, namespaced workflow checkpoints, bounded media-health maintenance, caption-aware track mute state, transactional source trim/framing, guarded sequence-range updates, guarded source-media start timing, and guarded source-media frame-rate/pixel-aspect overrides documented in [the third-wave workflow matrix](docs/third-wave-uxp-workflows.md). The bounded migration surface also includes a non-ripple selected-item lift, native video-transition listing and guarded transactions, native active and explicit-GUID sequence timing inspection, opt-in installed-MOGRT directory inspection without filesystem enumeration, bounded native timeline structure inspection with opt-in source IDs, classification, and broad content category, guarded sequence display-format updates, a capped native Project-panel tree, a double-read Project-panel insertion-bin snapshot, guarded empty/default sequence creation, bounded native Project-panel schema/item-column metadata inspection, guarded direct Project-panel metadata replacements with exact state/readback guards, guarded typed Project metadata schema-field creation with non-field-level readback, guarded direct updates to three named application preferences, guarded transcript JSON replacement for one exact source clip, direct active-track-item identity readback, guarded source-only slips, guarded contiguous three-item slides, guarded append-only timeline duplicates, guarded contiguous same-track ripple deletes, guarded source-project-item color labels resolved from one timeline coordinate, guarded explicit-sequence preview-frame rectangle updates, explicit opt-in source-media provenance paths with bounded double resolution, bounded source-proxy readiness with an explicit attached-path disclosure, guarded static effect-parameter PointF x/y updates, bounded effect-parameter descriptor catalogs, bounded project/sequence Object Mask audits, native FrameRate/TickTime frame-alignment inspection with caller-owned inputs and tick readback, and native TickTime arithmetic over caller-owned canonical tick strings; it does not claim direct empty-track create/delete, global redo support, playback proof, Object Mask counts or visual validity, an atomic Project-panel metadata compare-and-set, app-preference Undo, installed-template availability or compatibility, imported transcript persistence, override-presence/clear semantics, path existence, source lineage or rights, proxy compatibility, general or keyframed effect-parameter value readback, rendered-frame correctness, linked-item sync, or licensed-host validation. A separate [hybrid benchmark gate](docs/uxp-hybrid-benchmark.md) keeps native acceleration disabled until reproducible cross-platform evidence exists. See also [the first stable workflow matrix](docs/uxp-stable-workflows.md), [the next-ten workflow matrix](docs/uxp-next-ten-workflows.md), [the guarded-slip workflow notes](docs/uxp-slip-workflows.md), [the guarded-slide workflow notes](docs/uxp-slide-workflows.md), [the guarded-duplicate workflow notes](docs/uxp-clone-workflows.md), and [the guarded-ripple-delete workflow notes](docs/uxp-ripple-delete-workflows.md). Commands are advertised only while the authenticated local UXP bridge is connected; the host capability handshake remains the authority for support in the running Premiere build. A failed UXP command is never silently retried through CEP because the first operation may have partially succeeded. UXP edits require a matching command-schema/receipt version, durable panel ledger storage and native cryptographic entropy; older unversioned panels remain read-only until the matching panel is installed.
+`PREMIERE_BRIDGE_MODE=auto` is the default. Automatic connection diagnostics prefer connected UXP; `PREMIERE_BRIDGE_MODE=cep` disables UXP tool registration and forces CEP selection. Core CEP-only tools keep their CEP route. `get_capabilities` and `verify_premiere_connection` report the mode and connection selection; runtime capability checks still decide each UXP operation. A failed UXP mutation is never retried through CEP.
+
+When enabled, MCP discovery includes 98 capability-gated UXP additions. The first expansion covers effects, deterministic timeline selection, selection batches, scene detection, proxy/ingest, relink, metadata, color conformance, read-only Premiere/After Effects environment inspection, Source Monitor audition, storage, and least-privilege workspace access. The second adds Project-panel selection, marker CRUD, single-transaction undoable beat-grid marker application, bin organization, sequence settings, imports, typed effect parameters/keyframes, track-item transforms, atomic J/L split edits, SequenceEditor timeline edits, sequence lifecycle, and AME encoding. The third wave begins with a redacted event journal, conservative AME terminal receipts, explicit host-readiness gates, safe multi-project sessions, lease-based growing-media control, namespaced workflow checkpoints, bounded media-health maintenance, caption-aware track mute state, transactional source trim/framing, guarded sequence-range updates, guarded source-media start timing, and guarded source-media frame-rate/pixel-aspect overrides documented in [the third-wave workflow matrix](docs/third-wave-uxp-workflows.md). The bounded migration surface also includes a non-ripple selected-item lift, native video-transition listing and guarded transactions, native active and explicit-GUID sequence timing inspection, opt-in installed-MOGRT directory inspection without filesystem enumeration, bounded native timeline structure inspection with opt-in source IDs, classification, and broad content category, guarded sequence display-format updates, a capped native Project-panel tree, a double-read Project-panel insertion-bin snapshot, guarded empty/default sequence creation, bounded native Project-panel schema/item-column metadata inspection, guarded direct Project-panel metadata replacements with exact state/readback guards, guarded typed Project metadata schema-field creation with non-field-level readback, guarded direct updates to three named application preferences, guarded transcript JSON replacement for one exact source clip, direct active-track-item identity readback, guarded source-only slips, guarded contiguous three-item slides, guarded append-only timeline duplicates, a guarded clone-based unnest that keeps every nested clip's effects in one undoable transaction, guarded contiguous same-track ripple deletes, guarded source-project-item color labels resolved from one timeline coordinate, guarded explicit-sequence preview-frame rectangle updates, explicit opt-in source-media provenance paths with bounded double resolution, bounded source-proxy readiness with an explicit attached-path disclosure, guarded static effect-parameter PointF x/y updates, bounded effect-parameter descriptor catalogs, bounded project/sequence Object Mask audits, native FrameRate/TickTime frame-alignment inspection with caller-owned inputs and tick readback, and native TickTime arithmetic over caller-owned canonical tick strings; it does not claim direct empty-track create/delete, global redo support, playback proof, Object Mask counts or visual validity, an atomic Project-panel metadata compare-and-set, app-preference Undo, installed-template availability or compatibility, imported transcript persistence, override-presence/clear semantics, path existence, source lineage or rights, proxy compatibility, general or keyframed effect-parameter value readback, rendered-frame correctness, linked-item sync, or licensed-host validation. A separate [hybrid benchmark gate](docs/uxp-hybrid-benchmark.md) keeps native acceleration disabled until reproducible cross-platform evidence exists. See also [the first stable workflow matrix](docs/uxp-stable-workflows.md), [the next-ten workflow matrix](docs/uxp-next-ten-workflows.md), [the guarded-slip workflow notes](docs/uxp-slip-workflows.md), [the guarded-slide workflow notes](docs/uxp-slide-workflows.md), [the guarded-duplicate workflow notes](docs/uxp-clone-workflows.md), [the clone-based unnest notes](docs/uxp-unnest-workflows.md), and [the guarded-ripple-delete workflow notes](docs/uxp-ripple-delete-workflows.md). Commands are advertised only while the authenticated local UXP bridge is connected; the host capability handshake remains the authority for support in the running Premiere build. A failed UXP command is never silently retried through CEP because the first operation may have partially succeeded. UXP edits require a matching command-schema/receipt version, durable panel ledger storage and native cryptographic entropy; older unversioned panels remain read-only until the matching panel is installed.
+
 
 The bounded UXP migration surface also exposes a read-only animated-PointF endpoint-displacement inspection through `automate_effect_parameters_uxp`. It requires one exact component and parameter target plus a strictly increasing time interval, double-reads native endpoint values and their distance, and refuses static, malformed, or changed parameter state. It does not modify Premiere or prove rendered appearance, playback, persistence, Undo, or licensed-host behavior.
 
@@ -957,11 +1014,11 @@ Reviewed assistant-editing tools now provide dialogue candidate decisions, quote
 See [Filmcraft improvement ledger](docs/filmcraft-improvements.md) for exact-time
 planning, recovery, job observation, temporal evidence and facility workflows.
 
-## Tools (434 core total; 432 under the default profile; 528 with a connected UXP bridge)
+## Tools (453 core total; 451 under the default profile; 549 with a connected UXP bridge)
 
 The [complete supported-actions catalog](docs/supported-actions.md) lists every
 registered core tool, the two tools restricted behind explicit `unsafe-script`
-authority, and all 96 authenticated UXP additions with their current action or mode
+authority, and all 97 authenticated UXP additions with their current action or mode
 values. It is generated from the same MCP registration surface returned to clients;
 the tables below are a shorter workflow-oriented overview.
 
@@ -984,7 +1041,7 @@ the tables below are a shorter workflow-oriented overview.
 | `preview_editorial_plan` | Revalidate a local editorial plan and return a review receipt without changing Premiere |
 | `apply_editorial_organization_plan` | Apply a confirmed organization plan through guarded UXP bin transactions only |
 
-### Project Management (26)
+### Project Management (27)
 
 | Tool | Description |
 | :--- | :---------- |
@@ -992,6 +1049,7 @@ the tables below are a shorter workflow-oriented overview.
 | `create_project` / `close_project` | Project lifecycle |
 | `import_media` / `import_folder` / `import_ae_comps` | Import media and AE comps |
 | `create_bin` / `delete_bin` / `rename_bin` / `create_smart_bin` | Bin management |
+| `audit_project_structure` | Audit Project-panel layout rules (allowed root names, extension-to-bin, sequences bin, depth, empty bins); optional `apply` with the audit's `plan_token` creates target bins and moves planned items with per-item parent readback. Never deletes or renames |
 | `import_sequences` / `import_fcp_xml` | Import from other projects |
 | `create_bars_and_tone` | Generate bars & tone media |
 | `set_scratch_disk_path` | Configure scratch disks |
@@ -1049,7 +1107,12 @@ call. It refuses retimed clips because CEP cannot prove their source-to-timeline
 reads both source points and visible timeline start/end/duration before reporting success. The
 default `keyframe_policy: "reject"` stops before a trim that would leave effect keyframes beyond
 the visible clip; `keyframe_policy: "preserve"` is an explicit opt-in and reports the remaining
-count. `split_clip` verifies a spanning clip, the expected count increase, and the left/right
+count. `keyframe_policy: "hold_last_value"` also keeps them, and makes each animated numeric
+parameter hold its edge value: a trim into an animation keys the new edge with the value sampled
+there, and an extension past hidden keys anchors the old and new edge at the old edge value. It
+refuses before mutation when keys would be revealed or a value cannot be sampled or written
+losslessly, and reads every value back at the new edge (`committed_unverified` if one differs). Only edge values are verified; a Bezier segment next to an added key can
+reshape between keys. `split_clip` verifies a spanning clip, the expected count increase, and the left/right
 cut boundaries. Its QE path cannot prove effect-keyframe redistribution, so a successful result
 labels those semantics `unverified`. These are CEP contract checks, not validation in a licensed
 Premiere Pro 26.x host.
@@ -1096,11 +1159,12 @@ adjusted. This is a CEP contract check, not validation in a licensed Premiere Pr
 | `get_value_at_time` | Query interpolated value at any time |
 | `set_color_value` | Set color properties on effects |
 
-### Export & Encoding (17)
+### Export & Encoding (19)
 
 | Tool | Description |
 | :--- | :---------- |
 | `export_sequence` | Export via Adobe Media Encoder |
+| `export_sequence_job_start` / `get_export_job_status` | Asynchronous AME export job for long renders: returns a job id at once, then reports queued, encoding, completed, or failed with event and output-file evidence |
 | `validate_export_preset` | Validate an `.epr` file and resolve its output extension in Premiere |
 | `verify_delivery_file` | Verify output size and calculate SHA-256/SHA-512 checksums |
 | `capture_frame` | Export frame as PNG, return as base64 image |
@@ -1163,7 +1227,28 @@ presenting UI-only operations as available tools.
 | Tool | Description |
 | :--- | :---------- |
 | `get_workspaces` / `set_workspace` | Switch workspace layouts |
-| `create_caption_track` | Create caption/subtitle tracks |
+| `create_caption_track` | Create caption/subtitle tracks; action `import_plan` writes an SRT from a caption plan, imports it and creates the track |
+
+### Experimental: third-party extension actions
+
+Off by default, and not counted in the tool totals above. When the operator of a
+local stdio server sets `PREMIERE_MCP_EXTENSION_ACTIONS=1`, two more tools are
+registered: `list_extension_actions` and `call_extension_action`. They let an
+agent run actions that other installed CEP extensions declare for agents in an
+`mcp/actions.ppro.json` file in their bundle (the Chroma product-automation
+contract v1), through those extensions' own panels over CEP events.
+
+These tools run third-party extension code. An action may change the project,
+read or write files, or send media to a service the extension uses; enable them
+only for extensions you trust. `call_extension_action` also needs the `edit`,
+`export` and `filesystem` authorities. Text from extension manifests and replies
+is returned under an `untrusted` key, and install paths are not returned.
+A writing action is sent once and never resent: a missing acknowledgement, a
+timeout or a lost reply reports outcome `unknown`, and a product-reported change
+is `committed_unverified` because the connector cannot read it back. An action's
+timeout is capped at 5 minutes, and other Premiere tools wait while it runs.
+This path is covered by unit tests with a simulated CEP runtime only; it has not
+been verified against a live Premiere host.
 
 ### Timeline QA (2)
 
@@ -1223,12 +1308,17 @@ evidence behind these tools and their verification boundaries.
 | `rank_short_form_candidates` | Rank sentence-aligned windows as short-form candidates with explainable hook, completeness, density, evidence, and duration-fit scores |
 | `plan_chapter_markers` | Lexical-cohesion chapter segmentation with titles, YouTube timestamps, and ready Chapter marker payloads |
 
-### Caption Authoring (2)
+### Caption Authoring (7)
 
 | Tool | Description |
 | :--- | :---------- |
 | `build_caption_artifact` | Word-grouped SRT/VTT captions with karaoke timestamps, emphasis markup, speaker prefixes, and style presets, written inside an approved workspace |
 | `check_caption_safe_zone` | Overlap check for caption and graphic rectangles against approximate platform UI zones, with a suggested clear position |
+| `retime_caption_file` | Local SRT/VTT retimer for after ripple edits: shift, ripple-remove ranges, ripple-insert a gap, or edit one cue; re-import with `create_caption_track` |
+| `plan_captions` | Caption plan to a published standard (Netflix adult/kids, BBC, DCMP, social 9:16): timing fixes, grammar-aware line breaks, shot-change snapping, clean-up, social chunking, speakers and SDH; exports SRT, WebVTT or TTML (IMSC 1.1) |
+| `check_captions` | Lint an SRT/VTT file, a caption plan or read-back cues against a standard: reading speed, line length, lines, durations, gaps, overlaps, line-break grammar, shot changes and an estimated safe-area check |
+| `add_caption_graphics` | Burned-in captions: one MOGRT clip per caption (or per word) on a video track, with text fields, speaker colour, an estimated safe-area fit, stale-clip replacement and readback |
+| `transcribe_audio` | Word-timed transcript from ElevenLabs Scribe (third-party upload, needs `confirm_upload`) of a file, a sequence's single source clip, or an exported sequence mix |
 
 ### Reaction Shorts (3)
 
@@ -1392,7 +1482,7 @@ user/device authorization are implemented.
 
 | Variable | Description | Default |
 | :------- | :---------- | :------ |
-| `PREMIERE_TEMP_DIR` | Shared temp directory for MCP ↔ CEP communication | OS user temp dir + `/premiere-mcp-bridge` (macOS fallback is independent of `TMPDIR`) |
+| `PREMIERE_TEMP_DIR` | Shared temp directory for MCP ↔ CEP communication | OS user temp dir + `/premiere-mcp-bridge` (macOS fallback is independent of `TMPDIR`; packaged Windows/MSIX clients default to `%USERPROFILE%\premiere-mcp-bridge` and refuse AppData) |
 | `PREMIERE_TIMEOUT_MS` | Command timeout in milliseconds | `30000` |
 | `PREMIERE_DEFAULT_SEQUENCE_PRESET` | Override the auto-discovered `.sqpreset` used by `create_sequence` | auto-discovered |
 | `PREMIERE_MCP_CAPABILITIES` | Comma-separated authority profile; add `unsafe-script` only when raw scripting is required | `inspect,edit,export,filesystem` |
@@ -1415,6 +1505,7 @@ user/device authorization are implemented.
 | `MCP_MAX_REQUESTS_PER_SOCKET` | Requests permitted on one keep-alive socket | `100` |
 | `MCP_MAX_CONCURRENT_REQUESTS` | In-flight authenticated MCP request ceiling | `8` |
 | `MCP_MAX_CONCURRENT_STREAMS` | Open authenticated SSE stream ceiling; isolated from operation capacity | `32` |
+| `PREMIERE_MCP_EXTENSION_ACTIONS` | Set to `1` to enable the experimental `list_extension_actions` and `call_extension_action` tools on a local stdio server (see [Experimental: third-party extension actions](#experimental-third-party-extension-actions)). They run third-party extension code. Ignored by the HTTP transport | unset (off) |
 | `PREMIERE_MCP_PROJECT_BACKUP_MAX_BYTES` | Positive integer byte budget for one project backup | `2147483648` (2 GiB) |
 | `MCP_RATE_LIMIT_PER_MINUTE` | Per-credential token-bucket refill rate | `120` |
 | `MCP_RATE_LIMIT_BURST` | Per-credential short burst allowance | `30` |
@@ -1448,7 +1539,7 @@ premiere-pro-mcp/
 ├── src/
 │   ├── index.ts                 # Entry point — stdio transport setup
 │   ├── http-server.ts           # Entry point — HTTP/SSE transport (Fly.io / remote)
-│   ├── server.ts                # MCP server — registers 434 tools, filtered by authority profile
+│   ├── server.ts                # MCP server — registers 453 tools, filtered by authority profile
 │   ├── bridge/
 │   │   ├── file-bridge.ts       # File-based IPC (write .jsx, poll .json)
 │   │   └── script-builder.ts    # ExtendScript generator with ES3 helpers
@@ -1510,7 +1601,7 @@ premiere-pro-mcp/
 
 ### CEP and UXP backends
 
-CEP remains the production backend because it provides broad ExtendScript access and the undocumented **QE DOM** used for effects, ripple deletes, and advanced trims across Premiere Pro 2020–2026. The packaged `uxp-plugin` is a Premiere 25.6+ preview backend for supported frame export, capability discovery, and state events. It does not silently retry failed UXP mutations through CEP.
+Automatic connection diagnostics prefer UXP when a compatible Premiere 25.6+ panel is connected. Supported UXP workflows remain a capability-aware preview surface. CEP-only tools retain their CEP route; CEP remains the broad production backend because it provides broader ExtendScript access and the undocumented **QE DOM** used for effects, ripple deletes, and advanced trims across Premiere Pro 2020–2026. Automatic selection uses CEP when UXP is unavailable; it never retries a failed UXP mutation through CEP.
 
 ### ExtendScript Compatibility
 
@@ -1762,3 +1853,4 @@ reviewable changes with explicit dependencies and live-host acceptance gates.
 ## License
 
 [MIT](LICENSE) — free for personal and commercial use.
+

@@ -52,6 +52,51 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
     return null;
   };
   return {
+    remove_transition: {
+      description: "Remove one CEP track transition by exact index or a cut contained in its stored span. Uses TrackTransition.remove(false, false), verifies the complete remaining span list, and refuses ambiguous cuts. No QE fallback. Stored geometry only; rendered appearance remains a separate check.",
+      parameters: { type: "object" as const, properties: {
+        track_type: { type: "string", enum: ["video", "audio"], description: "Track kind (default video)." },
+        track_index: { type: "integer", minimum: 0, description: "Zero-based track index." },
+        transition_index: { type: "integer", minimum: 0, description: "Exact index from transitionsAffected; specify this or cut_point_seconds." },
+        cut_point_seconds: { type: "number", minimum: 0, description: "Cut inside exactly one transition's stored span; specify this or transition_index." }
+      }, required: ["track_index"] },
+      handler: async (args: { track_type?: "video" | "audio"; track_index: number; transition_index?: number; cut_point_seconds?: number }) => {
+        if (!Number.isInteger(args.track_index) || args.track_index < 0) return { success: false, error: "track_index must be a non-negative integer." };
+        if (args.track_type !== undefined && args.track_type !== "video" && args.track_type !== "audio") return { success: false, error: "track_type must be video or audio." };
+        if ((args.transition_index === undefined) === (args.cut_point_seconds === undefined)) return { success: false, error: "Specify exactly one of transition_index or cut_point_seconds." };
+        if (args.transition_index !== undefined && (!Number.isInteger(args.transition_index) || args.transition_index < 0)) return { success: false, error: "transition_index must be a non-negative integer." };
+        if (args.cut_point_seconds !== undefined && (!Number.isFinite(args.cut_point_seconds) || args.cut_point_seconds < 0)) return { success: false, error: "cut_point_seconds must be finite and non-negative." };
+        const type = args.track_type === "audio" ? "audio" : "video";
+        return sendCommand(buildToolScript(`
+          var seq = app.project && app.project.activeSequence;
+          if (!seq) return __error("No active sequence", { mutationOutcome:"not_applied", timelineChanged:false });
+          var tracks = seq.${type}Tracks;
+          if (!tracks || ${args.track_index} >= tracks.numTracks) return __error("Track index is out of range", { mutationOutcome:"not_applied", timelineChanged:false });
+          var track = tracks[${args.track_index}], before;
+          try { before = __transitionSnapshot(track); } catch (readError) { return __error("Transition readback unavailable; no removal attempted. " + String(readError), { mutationOutcome:"not_applied", timelineChanged:false }); }
+          var targetIndex = ${args.transition_index ?? -1};
+          ${args.cut_point_seconds !== undefined ? `
+          var cut = __secondsToTicks(${args.cut_point_seconds}), candidates = [];
+          for (var i = 0; i < before.length; i++) if (Number(before[i].startTicks) <= cut && Number(before[i].endTicks) >= cut) candidates.push(i);
+          if (candidates.length !== 1) return __error("Cut must identify exactly one transition; use transition_index from the candidate list.", { mutationOutcome:"not_applied", timelineChanged:false, candidateIndices:candidates });
+          targetIndex = candidates[0];` : ""}
+          if (targetIndex < 0 || targetIndex >= before.length) return __error("Transition index is out of range", { mutationOutcome:"not_applied", timelineChanged:false });
+          var selected = before[targetIndex], target = track.transitions[targetIndex];
+          if (typeof target.remove !== "function") return __error("TrackTransition.remove is unavailable; remove this transition in Premiere.", { mutationOutcome:"not_applied", timelineChanged:false });
+          var writeError = null;
+          try { target.remove(false, false); } catch (removeError) { writeError = String(removeError); }
+          var after;
+          try { after = __transitionSnapshot(track); } catch (afterError) { return __error("Removal attempted but transition readback is unavailable; inspect before retrying.", { mutationOutcome:"unknown", timelineChanged:null, outcome:"committed_unverified", verified:false, mutationAttempted:true, transitionsAffected:[selected] }); }
+          function same(a,b) { return a.startTicks===b.startTicks && a.endTicks===b.endTicks && a.nodeId===b.nodeId; }
+          var unchanged = before.length === after.length;
+          if (unchanged) for (var j=0;j<before.length;j++) if (!same(before[j],after[j])) unchanged=false;
+          var verified = after.length === before.length-1;
+          for (var k=0;k<after.length && verified;k++) if (!same(before[k < targetIndex ? k : k+1],after[k])) verified=false;
+          if (!verified || writeError) return __error("Transition removal was not fully verified. Inspect the track before retrying." + (writeError ? " " + writeError : ""), { mutationOutcome:unchanged ? "not_applied" : "changed", timelineChanged:!unchanged, outcome:unchanged ? "not_applied" : "committed_unverified", verified:false, mutationAttempted:true, transitionsAffected:[selected], transitionsBefore:before.length, transitionsAfter:after.length });
+          return __result({ outcome:"verified", verified:true, timelineChanged:true, transitionsRemoved:1, transitionsAffected:[selected], trackType:"${type}", trackIndex:${args.track_index} });
+        `), bridgeOptions);
+      },
+    },
     add_transition: {
       description: "EXPERIMENTAL (undocumented QE DOM): Add a video transition between two clips at a cut point. Reads the transition back from the sequence track.",
       parameters: {
@@ -90,12 +135,52 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
         if (invalid) return invalid;
         const script = buildToolScript(`
           ${TRANSITION_FAILURE_RECEIPT}
+          var seq = app.project.activeSequence;
+          if (!seq) return __refuse("No active sequence");
+          var domTrack = seq.videoTracks[${args.track_index}];
+          if (!domTrack) return __refuse("Track not found in the Premiere DOM");
+          var frameTicks = parseFloat(seq.timebase);
+          if (!frameTicks || isNaN(frameTicks)) return __refuse("The active sequence did not expose a valid timebase for transition duration.");
+          // Snap the requested time to the frame grid and take the nearest clip
+          // edge within half a frame: a cut point given to a few decimals (22.5892
+          // for frame 677 at 29.97) is never within one tick of the edge.
+          var requestedCutTicks = __secondsToTicks(${args.cut_point_seconds});
+          var cutTicks = __snapSequenceTicks(seq, requestedCutTicks);
+          var outgoingClip = null;
+          var incomingClip = null;
+          var edgeTicks = null;
+          var bestDistance = frameTicks / 2;
+          for (var c = 0; c < domTrack.clips.numItems; c++) {
+            var candidate = domTrack.clips[c];
+            var endDistance = Math.abs(parseFloat(candidate.end.ticks) - cutTicks);
+            if (endDistance < bestDistance) { bestDistance = endDistance; edgeTicks = parseFloat(candidate.end.ticks); }
+            var startDistance = Math.abs(parseFloat(candidate.start.ticks) - cutTicks);
+            if (startDistance < bestDistance) { bestDistance = startDistance; edgeTicks = parseFloat(candidate.start.ticks); }
+          }
+          if (edgeTicks === null) return __refuse("No video clip edge exists within half a frame of the requested cut point, so no transition was attempted.");
+          cutTicks = edgeTicks;
+          for (var c1 = 0; c1 < domTrack.clips.numItems; c1++) {
+            var candidate1 = domTrack.clips[c1];
+            if (Math.abs(parseFloat(candidate1.end.ticks) - cutTicks) < 1) { outgoingClip = candidate1; break; }
+          }
+          for (var c2 = 0; c2 < domTrack.clips.numItems; c2++) {
+            var candidate2 = domTrack.clips[c2];
+            if (Math.abs(parseFloat(candidate2.start.ticks) - cutTicks) < 1) { incomingClip = candidate2; break; }
+          }
+          // Premiere 26.3.2 confirms arg 2 is the clip edge: true=head,
+          // false=tail. Prefer the incoming head and fall back to the outgoing tail.
+          var targetClip = incomingClip || outgoingClip;
+          var targetHead = !!incomingClip;
+          if (__newTransitionCovers(domTrack, {}, cutTicks, frameTicks)) {
+            return __refuse("A transition already covers the cut at ${args.cut_point_seconds}s on this track; no transition was attempted.");
+          }
+
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
 
           var qeTrack = qeSeq.getVideoTrackAt(${args.track_index});
-          if (!qeTrack) return __error("Track not found");
+          if (!qeTrack) return __refuse("Track not found");
 
           var transitionName = "${escapeForExtendScript(args.transition_name)}";
           var transitionQE = null;
@@ -121,52 +206,14 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
             } catch(e2) {}
           }
 
-          if (!transitionQE) return __error("Transition not found: " + transitionName);
+          if (!transitionQE) return __refuse("Transition not found: " + transitionName);
 
-          var domTrack = app.project.activeSequence.videoTracks[${args.track_index}];
-          if (!domTrack) return __error("Track not found in the Premiere DOM");
-          var seq = app.project.activeSequence;
-          var frameTicks = parseFloat(seq.timebase);
-          if (!frameTicks || isNaN(frameTicks)) return __error("The active sequence did not expose a valid timebase for transition duration.");
-          // Snap the requested time to the frame grid and take the nearest clip
-          // edge within half a frame: a cut point given to a few decimals (22.5892
-          // for frame 677 at 29.97) is never within one tick of the edge.
-          var requestedCutTicks = __secondsToTicks(${args.cut_point_seconds});
-          var cutTicks = __snapSequenceTicks(seq, requestedCutTicks);
-          var outgoingClip = null;
-          var incomingClip = null;
-          var edgeTicks = null;
-          var bestDistance = frameTicks / 2;
-          for (var c = 0; c < domTrack.clips.numItems; c++) {
-            var candidate = domTrack.clips[c];
-            var endDistance = Math.abs(parseFloat(candidate.end.ticks) - cutTicks);
-            if (endDistance < bestDistance) { bestDistance = endDistance; edgeTicks = parseFloat(candidate.end.ticks); }
-            var startDistance = Math.abs(parseFloat(candidate.start.ticks) - cutTicks);
-            if (startDistance < bestDistance) { bestDistance = startDistance; edgeTicks = parseFloat(candidate.start.ticks); }
-          }
-          if (edgeTicks === null) return __error("No video clip edge exists within half a frame of the requested cut point, so no transition was attempted.");
-          cutTicks = edgeTicks;
-          for (var c1 = 0; c1 < domTrack.clips.numItems; c1++) {
-            var candidate1 = domTrack.clips[c1];
-            if (Math.abs(parseFloat(candidate1.end.ticks) - cutTicks) < 1) { outgoingClip = candidate1; break; }
-          }
-          for (var c2 = 0; c2 < domTrack.clips.numItems; c2++) {
-            var candidate2 = domTrack.clips[c2];
-            if (Math.abs(parseFloat(candidate2.start.ticks) - cutTicks) < 1) { incomingClip = candidate2; break; }
-          }
-          // Premiere 26.3.2 confirms arg 2 is the clip edge: true=head,
-          // false=tail. Prefer the incoming head and fall back to the outgoing tail.
-          var targetClip = incomingClip || outgoingClip;
-          var targetHead = !!incomingClip;
           var qeClip = __findQeClipByDomClip(qeTrack, targetClip);
           if (!qeClip || typeof qeClip.addTransition !== "function") {
-            return __error("The target QE clip does not expose addTransition; no transition was attempted. The QE track itself is not the transition write surface.");
+            return __refuse("The target QE clip does not expose addTransition; no transition was attempted. The QE track itself is not the transition write surface.");
           }
 
           var durationFrames = Math.max(1, Math.round(__secondsToTicks(${duration}) / frameTicks));
-          if (__newTransitionCovers(domTrack, {}, cutTicks, frameTicks)) {
-            return __error("A transition already covers the cut at ${args.cut_point_seconds}s on this track; no transition was attempted.");
-          }
           var transitionKeysBefore = __transitionKeys(domTrack);
           var transitionCountBefore = domTrack.transitions.numItems;
           try {
@@ -257,13 +304,12 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
 
         const script = buildToolScript(`
           ${TRANSITION_FAILURE_RECEIPT}
+          var result = __findClip("${escapeForExtendScript(args.node_id)}");
+          if (!result) return __refuse("Clip not found");
+          if (result.trackType !== "video") return __refuse("Video transitions can only be added to a video clip; no transition was attempted.");
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
-          
-          var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
-          if (result.trackType !== "video") return __error("Video transitions can only be added to a video clip; no transition was attempted.");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
           
           var transitionName = "${escapeForExtendScript(args.transition_name)}";
           var transitionQE = null;
@@ -276,19 +322,19 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
               }
             } catch(e2) {}
           }
-          if (!transitionQE) return __error("Transition not found: " + transitionName);
+          if (!transitionQE) return __refuse("Transition not found: " + transitionName);
 
           var qeTrack = qeSeq.getVideoTrackAt(result.trackIndex);
-          if (!qeTrack) return __error("QE video track not found");
+          if (!qeTrack) return __refuse("QE video track not found");
           var domTrack = app.project.activeSequence.videoTracks[result.trackIndex];
-          if (!domTrack) return __error("Video track not found in the Premiere DOM");
+          if (!domTrack) return __refuse("Video track not found in the Premiere DOM");
           var qeClip = __findQeClipByDomClip(qeTrack, result.clip);
           if (!qeClip || typeof qeClip.addTransition !== "function") {
-            return __error("The target QE clip does not expose addTransition; no transition was attempted. The QE track itself is not the transition write surface.");
+            return __refuse("The target QE clip does not expose addTransition; no transition was attempted. The QE track itself is not the transition write surface.");
           }
           var seq = app.project.activeSequence;
           var frameTicks = parseFloat(seq.timebase);
-          if (!frameTicks || isNaN(frameTicks)) return __error("The active sequence did not expose a valid timebase for transition duration.");
+          if (!frameTicks || isNaN(frameTicks)) return __refuse("The active sequence did not expose a valid timebase for transition duration.");
           var transitionCountBefore = domTrack.transitions.numItems;
           var transitionKeysBefore = __transitionKeys(domTrack);
           var durationFrames = Math.max(1, Math.round(__secondsToTicks(${duration}) / frameTicks));
@@ -299,10 +345,10 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
           var clipStartTicks = parseFloat(clip.start.ticks);
           var clipEndTicks = parseFloat(clip.end.ticks);
           if ((position === "start" || position === "both") && __newTransitionCovers(domTrack, {}, clipStartTicks, frameTicks)) {
-            return __error("A transition already covers the clip start; no transition was attempted.");
+            return __refuse("A transition already covers the clip start; no transition was attempted.");
           }
           if ((position === "end" || position === "both") && __newTransitionCovers(domTrack, {}, clipEndTicks, frameTicks)) {
-            return __error("A transition already covers the clip end; no transition was attempted.");
+            return __refuse("A transition already covers the clip end; no transition was attempted.");
           }
           if (position === "start" || position === "both") requestedEdges.push({ edge: "start", ticks: clipStartTicks, seconds: __ticksToSeconds(clipStartTicks) });
           if (position === "end" || position === "both") requestedEdges.push({ edge: "end", ticks: clipEndTicks, seconds: __ticksToSeconds(clipEndTicks) });
@@ -397,13 +443,19 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
 
         const script = buildToolScript(`
           ${TRANSITION_FAILURE_RECEIPT}
+          var seq = app.project.activeSequence;
+          if (!seq) return __refuse("No active sequence");
+          var track = seq.videoTracks[${trackIndex}];
+          if (!track) return __refuse("Video track not found");
+          var frameTicks = parseFloat(seq.timebase);
+          if (!frameTicks || isNaN(frameTicks)) return __refuse("The active sequence did not expose a valid timebase for transition duration.");
+
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
-          
-          var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
-          
+          if (!qeSeq) return __refuse("No active sequence (QE)");
+          var qeTrack = qeSeq.getVideoTrackAt(${trackIndex});
+          if (!qeTrack) return __refuse("Video track not found");
+
           var transitionName = "${escapeForExtendScript(args.transition_name)}";
           var transitionQE = null;
           try { if (qe.project.getVideoTransitionByName) transitionQE = qe.project.getVideoTransitionByName(transitionName); } catch(e1) {}
@@ -415,13 +467,7 @@ export function getTransitionsTools(bridgeOptions: BridgeOptions) {
               }
             } catch(e2) {}
           }
-          if (!transitionQE) return __error("Transition not found: " + transitionName);
-
-          var track = seq.videoTracks[${trackIndex}];
-          var qeTrack = qeSeq.getVideoTrackAt(${trackIndex});
-          if (!track || !qeTrack) return __error("Video track not found");
-          var frameTicks = parseFloat(seq.timebase);
-          if (!frameTicks || isNaN(frameTicks)) return __error("The active sequence did not expose a valid timebase for transition duration.");
+          if (!transitionQE) return __refuse("Transition not found: " + transitionName);
           var durationFrames = Math.max(1, Math.round(__secondsToTicks(${duration}) / frameTicks));
           var transitionCountBefore = track.transitions.numItems;
           var transitionKeysBefore = __transitionKeys(track);

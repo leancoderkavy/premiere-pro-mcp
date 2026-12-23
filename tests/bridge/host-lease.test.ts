@@ -5,10 +5,53 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withHostLease, ownsHostLease, inspectHostRecovery, markHostRecovery, acknowledgeHostRecovery } from "../../src/bridge/host-lease.js";
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 const directories: string[] = [];
 function directory() { const value = mkdtempSync(join(tmpdir(), "premiere-host-lease-")); directories.push(value); return value; }
-afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
+afterEach(() => { vi.mocked(readFileSync).mockClear(); for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
 describe("cooperating-process Premiere execution lease", () => {
+  it("retries acquisition when a cooperating owner releases during owner read", async () => {
+    const path = directory(), lock = join(path, ".host-owner-lease"), owner = join(lock, "owner.json");
+    mkdirSync(lock, { mode: 0o700 });
+    writeFileSync(owner, JSON.stringify({ version: 1, pid: process.pid, token: "finishing" }), { mode: 0o600 });
+    vi.mocked(readFileSync).mockImplementationOnce(() => {
+      rmSync(lock, { recursive: true });
+      throw Object.assign(new Error("owner released"), { code: "ENOENT" });
+    });
+    const work = vi.fn(async () => "acquired");
+    await expect(withHostLease(path, 1000, work)).resolves.toBe("acquired");
+    expect(work).toHaveBeenCalledOnce();
+    expect(inspectHostRecovery(path).recoveryRequired).toBe(false);
+  });
+  it.each(["EACCES", "EPERM", "INVALID_JSON"])("retries a %s owner read only after confirming the record disappeared", async code => {
+    const path = directory(), lock = join(path, ".host-owner-lease"), owner = join(lock, "owner.json");
+    mkdirSync(lock, { mode: 0o700 });
+    writeFileSync(owner, JSON.stringify({ version: 1, pid: process.pid, token: "finishing" }), { mode: 0o600 });
+    vi.mocked(readFileSync).mockImplementationOnce(() => {
+      rmSync(lock, { recursive: true });
+      if (code === "INVALID_JSON") throw new SyntaxError("owner contents unavailable during release");
+      throw Object.assign(new Error("owner deletion in progress"), { code });
+    });
+    const work = vi.fn(async () => "acquired");
+    await expect(withHostLease(path, 1000, work)).resolves.toBe("acquired");
+    expect(work).toHaveBeenCalledOnce();
+    expect(inspectHostRecovery(path).recoveryRequired).toBe(false);
+  });
+  it.each(["EACCES", "EPERM"])("refuses an unreadable %s owner record that still exists", async code => {
+    const path = directory(), lock = join(path, ".host-owner-lease"), owner = join(lock, "owner.json");
+    mkdirSync(lock, { mode: 0o700 });
+    writeFileSync(owner, JSON.stringify({ version: 1, pid: process.pid, token: "other" }), { mode: 0o600 });
+    vi.mocked(readFileSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error("owner remains unreadable"), { code });
+    });
+    const work = vi.fn();
+    await expect(withHostLease(path, 1000, work)).rejects.toMatchObject({ code: "HOST_LEASE_UNSAFE" });
+    expect(work).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(owner, "utf8")).token).toBe("other");
+  });
   it("holds inspect/apply/readback ownership across nested work", async () => {
     const path = directory(), events: string[] = [];
     await withHostLease(path, 200, async () => {
@@ -54,7 +97,9 @@ describe("cooperating-process Premiere execution lease", () => {
     const path = directory(), lock = join(path, ".host-owner-lease");
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" }); await once(child, "exit");
     mkdirSync(lock, { mode: 0o700 }); writeFileSync(join(lock, "owner.json"), JSON.stringify({ version: 1, pid: child.pid, token: "dead" }), { mode: 0o600 });
-    await withHostLease(path, 100, async () => expect(inspectHostRecovery(path)).toMatchObject({ recoveryRequired: true, reason: "abandoned_process_lease" }));
+    // Reaping the dead owner takes several fs calls; under Windows coverage runs
+    // they can exceed a 100 ms budget before the retry acquires the lease.
+    await withHostLease(path, 2000, async () => expect(inspectHostRecovery(path)).toMatchObject({ recoveryRequired: true, reason: "abandoned_process_lease" }));
     const state = inspectHostRecovery(path);
     expect(() => acknowledgeHostRecovery(path, "stale", true)).toThrow(/latest inspected/);
     expect(() => acknowledgeHostRecovery(path, state.recoveryRevision!, false)).toThrow(/latest inspected/);

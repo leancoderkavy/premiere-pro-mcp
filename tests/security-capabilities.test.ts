@@ -16,7 +16,7 @@ describe("capability profiles", () => {
 
   it("permits unsafe scripting only when explicitly enabled", async () => {
     const handler = vi.fn(async () => "ok");
-    const guarded = guardToolHandler("send_raw_script", handler, resolveCapabilities("inspect,unsafe-script"));
+    const guarded = guardToolHandler("send_raw_script", handler, resolveCapabilities("inspect,edit,export,filesystem,unsafe-script"));
     await expect(guarded({})).resolves.toBe("ok");
   });
 
@@ -63,6 +63,17 @@ describe("capability profiles", () => {
     expect(capabilityForTool("trim_clip")).toBe("edit");
   });
 
+  it("requires inspect, export and filesystem for every transcribe_audio source, media_path included", async () => {
+    const full = ["inspect", "export", "filesystem"];
+    expect(capabilitiesForToolInvocation("transcribe_audio", {})).toEqual(full);
+    expect(capabilitiesForToolInvocation("transcribe_audio", { media_path: "/approved/a.wav" })).toEqual(full);
+    expect(capabilitiesForToolInvocation("transcribe_audio", { use_active_sequence: true })).toEqual(full);
+    const handler = vi.fn(async () => "ok");
+    const guarded = guardToolHandler("transcribe_audio", handler, resolveCapabilities("inspect,filesystem"), () => "upload-op");
+    await expect(guarded({ media_path: "/approved/a.wav" })).rejects.toMatchObject({ code: "CAPABILITY_DENIED", capability: "export" });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("requires filesystem authority before an export-extension lookup can inspect a local preset", async () => {
     expect(capabilitiesForToolInvocation("get_export_file_extension", { preset_path: "/tmp/preset.epr" }))
       .toEqual(["inspect", "filesystem"]);
@@ -101,7 +112,7 @@ describe("capability profiles", () => {
     expect(capabilitiesForToolInvocation("manage_project_context", { action: "capture" }))
       .toEqual(["inspect", "filesystem"]);
     expect(capabilitiesForToolInvocation("manage_project_context", { action: "status" }))
-      .toEqual(["inspect"]);
+      .toEqual(["inspect", "filesystem"]);
     expect(capabilitiesForToolInvocation("manage_project_context", { action: "clear" }))
       .toEqual(["filesystem"]);
 
@@ -226,7 +237,7 @@ describe("capability profiles", () => {
   it("withholds and rejects non-undoable preset sequence creation without edit authority", async () => {
     const handler = vi.fn(async () => "ok");
     const inspectOnly = resolveCapabilities("inspect");
-    expect(capabilitiesForToolInvocation("create_sequence_with_preset_uxp", {})).toEqual(["edit"]);
+    expect(capabilitiesForToolInvocation("create_sequence_with_preset_uxp", {})).toEqual(["edit", "filesystem"]);
     expect(isToolPermitted("create_sequence_with_preset_uxp", inspectOnly)).toBe(false);
     await expect(
       guardToolHandler("create_sequence_with_preset_uxp", handler, inspectOnly, () => "preset-sequence-create")({}),
@@ -301,7 +312,7 @@ describe("capability profiles", () => {
     ["manage_project_panel_metadata_uxp", "update", ["edit"]],
     ["create_project_metadata_field_uxp", "create", ["edit"]],
     ["manage_color_conformance_uxp", "update", ["edit"]],
-    ["preflight_production_storage_uxp", "configure_project", ["edit"]],
+    ["preflight_production_storage_uxp", "configure_project", ["edit", "filesystem"]],
     ["manage_markers_uxp", "remove", ["edit"]],
     ["manage_markers_uxp", "remove_many", ["edit"]],
     ["organize_project_items_uxp", "move", ["edit"]],
@@ -319,7 +330,7 @@ describe("capability profiles", () => {
     ["automate_effect_parameters_uxp", "set_time_varying", ["edit"]],
     ["transform_track_item_uxp", "update", ["edit"]],
     ["manage_sequences_uxp", "delete", ["edit"]],
-    ["encode_media_uxp", "sequence", ["export", "filesystem"]],
+    ["encode_media_uxp", "sequence", ["edit", "export", "filesystem"]],
   ] as const)("requires exact mutation authority for %s:%s", (toolName, action, required) => {
     expect(capabilitiesForToolInvocation(toolName, { action })).toEqual(required);
   });
@@ -368,9 +379,11 @@ describe("capability profiles", () => {
   it("declares the CEP areas Premiere exposes no automation API for", () => {
     const report = buildPlatformCapabilityReport(resolveCapabilities("inspect"), "darwin");
     const unsupported = report.backends.cep.delivery.unsupported;
-    expect(Object.keys(unsupported).sort()).toEqual(["captionTrackStyle", "cloudPublish", "contentCredentials", "edl", "otio", "renderAndReplace"]);
+    expect(Object.keys(unsupported).sort()).toEqual(["captionGraphicUpgrade", "captionTrackStyle", "cloudPublish", "contentCredentials", "edl", "otio", "renderAndReplace"]);
     expect(unsupported.captionTrackStyle).toMatch(/No documented Premiere ExtendScript, QE DOM, or UXP API/);
     expect(unsupported.captionTrackStyle).toContain("get_caption_style_guidance");
+    expect(unsupported.captionGraphicUpgrade).toMatch(/Upgrade Caption to Graphic/);
+    expect(unsupported.captionGraphicUpgrade).toContain("get_caption_style_guidance");
   });
 
   it("does not claim Premiere host support on Linux", () => {
@@ -644,5 +657,20 @@ describe("isToolPermitted", () => {
   expect(deriveToolOperationalCapability("preview_edit_plan", { description: "Inspect edit targets" }, resolveCapabilities("inspect"))).toMatchObject({
     backend: "CEP/ExtendScript", backends: ["cep", "extendscript"], verificationBoundary: "host_response", hostVerificationRequired: true,
     authority: { required: "inspect", enabled: true },
+  });
+});
+
+
+describe("track snapshot authority", () => {
+  it("lists snapshots for inspect authority but denies writes before dispatch", async () => {
+    const config = resolveCapabilities("inspect");
+    expect(isToolPermitted("set_track_states", config)).toBe(true);
+    expect(isToolPermitted("set_track_states", resolveCapabilities("export"))).toBe(false);
+    const handler = vi.fn(async () => "snapshot");
+    const guarded = guardToolHandler("set_track_states", handler, config);
+    await expect(guarded({ snapshot: true, tracks: [{ type: "audio", index: 0 }] })).resolves.toBe("snapshot");
+    handler.mockClear();
+    await expect(guarded({ snapshot: true, tracks: [{ type: "audio", index: 0, muted: true }] })).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    expect(handler).not.toHaveBeenCalled();
   });
 });

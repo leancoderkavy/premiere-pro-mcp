@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+
+// Full catalog setup can contend with other processes on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../../src/server.js";
 import { getUxpTools } from "../../src/tools/uxp.js";
@@ -59,7 +62,7 @@ describe("Adobe Premiere 26.3 UXP public MCP catalog", () => {
       expect(listed.tools.map((tool) => tool.name)).toEqual(
         expect.arrayContaining(ADOBE_26_3_TOOLS),
       );
-      expect(listed.tools).toHaveLength(528);
+      expect(listed.tools).toHaveLength(549);
     } finally {
       await client.close();
       await server.close();
@@ -184,8 +187,9 @@ describe("Adobe Premiere 26.3 UXP public MCP catalog", () => {
         expected_project_guid: { type: "string", minLength: 1, maxLength: 512 },
         expected_unique_id: { type: "string", minLength: 1, maxLength: 512 },
       },
-      oneOf: [{ required: ["project_item_id"] }, { required: ["sequence_guid"] }],
     });
+    // The handler enforces exactly one target; a top-level union is rejected by Anthropic (#1030).
+    expect(tools.inspect_unique_object_identity_uxp.parameters).not.toHaveProperty("oneOf");
     expect(tools.inspect_track_item_identity_uxp.parameters).toMatchObject({
       type: "object",
       additionalProperties: false,

@@ -1,13 +1,17 @@
+import { readBoundedRegularFile } from "../security/file-safety.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
-import { closeSync, createReadStream, openSync, readFileSync, readSync, unlinkSync, existsSync, statSync, lstatSync, readdirSync } from "node:fs";
+import { closeSync, createReadStream, openSync, readSync, unlinkSync, existsSync, statSync, lstatSync, readdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
+import { probeMediaDurationSeconds } from "./media-evidence.js";
+import { inspectAudioSignal, type AudioSignalEvidence } from "./audio-signal-evidence.js";
 import { parseEbur128Summary } from "./audio.js";
+import { exportJobCapacityError, lookupExportJob, MAX_EXPORT_JOBS, registerExportJob, type ExportJobObservation, type ExportJobRecord, type ExportJobStatus } from "./export-job-store.js";
 
 /**
  * Whether a PNG header declares an alpha channel (colour type 4 or 6), or null when
@@ -576,8 +580,9 @@ const MAX_EXPORT_PRESET_BYTES = 8 * 1024 * 1024;
 export function decodeExportPresetContents(contents: Buffer): string {
   if (contents.length >= 2 && contents[0] === 0x1f && contents[1] === 0x8b) {
     try {
-      return gunzipSync(contents).toString("utf8");
-    } catch {
+      return gunzipSync(contents, { maxOutputLength: MAX_EXPORT_PRESET_BYTES }).toString("utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") throw new Error("Export preset expands beyond the byte limit");
       // Fall through to a raw scan when the gzip payload is truncated.
     }
   }
@@ -596,7 +601,7 @@ export function inspectExportPresetFile(presetPath: string) {
   if (!stats.isFile()) throw new Error(`Export preset path is not a regular file: ${path}`);
   if (stats.size === 0) throw new Error(`Export preset is empty: ${path}`);
   if (stats.size > MAX_EXPORT_PRESET_BYTES) throw new Error(`Export preset exceeds ${MAX_EXPORT_PRESET_BYTES} bytes`);
-  const contents = readFileSync(path);
+  const contents = readBoundedRegularFile(path, MAX_EXPORT_PRESET_BYTES);
   if (exportPresetUsesSameAsProject(contents)) {
     throw new Error(
       "This Adobe Media Encoder preset uses a Same as Project output destination. Premiere copies the project to a scratch folder for AME, so the encoded file will not land at the requested output_path. Use a preset with an explicit output location.",
@@ -614,6 +619,232 @@ async function audioLayout(path: string): Promise<{ channels: number; sampleRate
   } catch {
     return null;
   }
+}
+
+/**
+ * ES3 guard: derive the extension the preset writes and reconcile output_path
+ * with it. Expects `seq`, `outputPath`, and `presetPath`; defines
+ * `presetExtension` and `givenExtension`.
+ */
+function presetExtensionGuardScript(): string {
+  return `
+          var presetExtension = "";
+          try { presetExtension = String(seq.getExportFileExtension(presetPath) || "").replace(/^\\./, "").toLowerCase(); } catch (eExt) {}
+          var slash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf(String.fromCharCode(92)));
+          var dot = outputPath.lastIndexOf(".");
+          var givenExtension = dot > slash ? outputPath.substring(dot + 1).toLowerCase() : "";
+          if (presetExtension) {
+            if (!givenExtension) {
+              outputPath = outputPath + "." + presetExtension;
+            } else if (givenExtension !== presetExtension && !(givenExtension === "m4v" && presetExtension === "mp4")) {
+              return __error("The preset writes ." + presetExtension + " files but output_path ends in ." + givenExtension + "; nothing was exported. Use ." + presetExtension + " or pick a preset for ." + givenExtension + " (get_encoder_presets lists each preset's extension).", { mutationOutcome: "not_applied", timelineChanged: false });
+            }
+          }`;
+}
+
+/**
+ * ES3 guard: resolve the requested sequence range and fail closed when in/out
+ * points or the work area would silently encode the whole timeline. Expects
+ * `seq`; defines `rangeStart` and `rangeEnd` (seconds).
+ */
+function sequenceRangeGuardScript(range: "entire" | "in_to_out" | "work_area"): string {
+  return `
+          var rangeStart = 0;
+          var rangeEnd = parseFloat(seq.end) / TICKS_PER_SECOND;
+          ${range === "in_to_out" ? `
+          var markIn = __sequencePointSeconds(seq.getInPoint());
+          var markOut = __sequencePointSeconds(seq.getOutPoint());
+          if (markIn === null || markOut === null || markOut <= markIn || (markIn <= 0 && Math.abs(markOut - rangeEnd) < 0.001)) {
+            return __error("range 'in_to_out' needs sequence in/out points around part of the sequence (set_sequence_in_out_points); nothing was exported.", { mutationOutcome: "not_applied", timelineChanged: false });
+          }
+          rangeStart = markIn; rangeEnd = markOut;` : ""}
+          ${range === "work_area" ? `
+          rangeEnd = Number(seq.end) / TICKS_PER_SECOND;
+          var workAreaEnabled = null;
+          try { if (typeof seq.isWorkAreaEnabled === "function") workAreaEnabled = seq.isWorkAreaEnabled(); } catch (eWorkAreaEnabled) {}
+          if (workAreaEnabled !== true) {
+            return __error("range 'work_area' needs the work area enabled (is_work_area_enabled); nothing was exported.", { mutationOutcome: "not_applied", timelineChanged: false });
+          }
+          function readWorkAreaSeconds(value) {
+            if (typeof value !== "number" && typeof value !== "string") return null;
+            if (typeof value === "string" && !/\\S/.test(value)) return null;
+            var number = Number(value);
+            if (!isFinite(number)) return null;
+            return number > 1000000 ? number / TICKS_PER_SECOND : number;
+          }
+          var workIn = null;
+          var workOut = null;
+          try {
+            if (typeof seq.getWorkAreaInPoint === "function") workIn = readWorkAreaSeconds(seq.getWorkAreaInPoint());
+            if (typeof seq.getWorkAreaOutPoint === "function") workOut = readWorkAreaSeconds(seq.getWorkAreaOutPoint());
+          } catch (eWorkAreaBounds) {}
+          if (workIn === null || workOut === null || !isFinite(rangeEnd) || rangeEnd <= 0 || workIn < 0 || workOut <= workIn || workOut > rangeEnd || (workIn === 0 && Math.abs(workOut - rangeEnd) < 0.001)) {
+            return __error("range 'work_area' needs a work area around part of the sequence; nothing was exported. Set and read back a valid work area where supported, or use range 'in_to_out' after set_sequence_in_out_points.", { mutationOutcome: "not_applied", timelineChanged: false });
+          }
+          rangeStart = workIn; rangeEnd = workOut;` : ""}`;
+}
+
+const AME_JOB_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function observeExportOutput(path: string): ExportJobObservation {
+  const observedAt = Date.now();
+  try {
+    const stats = statSync(path);
+    if (!stats.isFile()) return { exists: false, sizeBytes: null, modifiedMs: null, observedAt };
+    return { exists: true, sizeBytes: stats.size, modifiedMs: stats.mtimeMs, observedAt };
+  } catch {
+    return { exists: false, sizeBytes: null, modifiedMs: null, observedAt };
+  }
+}
+
+function sameObservation(left: ExportJobObservation | undefined, right: ExportJobObservation): boolean {
+  return Boolean(left && left.exists && right.exists && left.sizeBytes === right.sizeBytes && left.modifiedMs === right.modifiedMs);
+}
+
+function comparablePath(path: string): string {
+  const normalizedPath = resolve(path).replace(/\\/g, "/");
+  return process.platform === "linux" ? normalizedPath : normalizedPath.toLowerCase();
+}
+
+/**
+ * AME reports progress as a fraction on some hosts and a percentage on others.
+ * A value of 0-1 is ambiguous (1 can be 100 % or 1 %) until the job has reported
+ * a value above 1, so it is read as a fraction only while the scale is unknown.
+ */
+function ameProgressPercent(value: unknown, reportedAsPercent: boolean): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  const percent = reportedAsPercent || value > 1 ? value : value * 100;
+  return percent > 100 ? null : Math.round(percent * 10) / 10;
+}
+
+async function describeExportJob(
+  job: ExportJobRecord,
+  host: { success: boolean; data?: unknown; error?: string },
+  before: ExportJobObservation,
+  after: ExportJobObservation,
+  previous: ExportJobObservation | undefined,
+  windowMs: number,
+  elapsedSeconds: number,
+) {
+  const hostData = host.success && host.data && typeof host.data === "object" ? host.data as Record<string, unknown> : null;
+  const tracked = hostData?.tracked === true;
+  const hostState = tracked && typeof hostData?.state === "string" ? hostData.state : null;
+  // A tracked entry that no event ever touched proves only that the job was queued.
+  const eventsObserved = tracked && typeof hostData?.updatedAt === "number";
+  const rawProgress = eventsObserved ? hostData?.progress : undefined;
+  if (typeof rawProgress === "number" && Number.isFinite(rawProgress) && rawProgress > 1 && rawProgress <= 100) job.progressReportedAsPercent = true;
+  const progressPercent = eventsObserved ? ameProgressPercent(rawProgress, job.progressReportedAsPercent === true) : null;
+  // Progress alone counts toward completion only on a host proven to report percent:
+  // on a fraction host a reported 1 could be 1 %, and the completion event decides.
+  const progressComplete = job.progressReportedAsPercent === true && progressPercent === 100;
+  const nonEmpty = after.exists && (after.sizeBytes ?? 0) > 0;
+  const stableAcrossWindow = nonEmpty && sameObservation(before, after);
+  const stableSincePreviousPoll = nonEmpty && sameObservation(previous, after);
+  const eventOutputPath = typeof hostData?.eventOutputPath === "string" && hostData.eventOutputPath ? hostData.eventOutputPath : null;
+  const verificationIssues: string[] = [];
+  if (eventOutputPath && comparablePath(eventOutputPath) !== comparablePath(job.outputPath)) verificationIssues.push("ame_reported_a_different_output_path");
+
+  let status: ExportJobStatus;
+  let terminal = false;
+  let reason: string | undefined;
+  let duration: Record<string, unknown> | null = null;
+  let verified = false;
+
+  if (hostState === "error") {
+    status = "failed"; terminal = true;
+    reason = `Adobe Media Encoder reported a job error${typeof hostData?.error === "string" && hostData.error ? `: ${hostData.error.slice(0, 512)}` : ""}. Inspect or delete any partial file before retrying.`;
+  } else if (hostState === "cancelled") {
+    status = "cancelled"; terminal = true;
+    reason = "Adobe Media Encoder reported the job as cancelled. Any file at output_path may be partial.";
+  } else if (hostState === "complete" || (stableAcrossWindow && stableSincePreviousPoll && (!eventsObserved || (hostState === "encoding" && progressComplete)))) {
+    const completionEvent = hostState === "complete";
+    if (!nonEmpty) {
+      status = "failed";
+      reason = "Adobe Media Encoder reported completion, but no non-empty file exists at output_path (the preset may have redirected the output). This is re-checked on the next poll.";
+    } else if (!stableAcrossWindow) {
+      status = "finalizing";
+      reason = "Adobe Media Encoder reported completion and the output file is still changing; poll again.";
+    } else {
+      status = "completed";
+      const actual = await probeMediaDurationSeconds(job.outputPath);
+      const expected = job.expectedDurationSeconds;
+      const tolerance = job.frameDurationSeconds !== null && job.frameDurationSeconds <= 1 ? job.frameDurationSeconds + 0.001 : null;
+      const durationVerified = actual !== null && expected !== null && tolerance !== null && Math.abs(actual - expected) <= tolerance;
+      if (actual !== null && expected !== null && !durationVerified) verificationIssues.push("duration_mismatch");
+      if (actual === null) verificationIssues.push("duration_probe_unavailable");
+      if (!completionEvent) verificationIssues.push("no_ame_completion_event_observed");
+      duration = { expectedSeconds: expected, actualSeconds: actual, toleranceSeconds: tolerance, verified: durationVerified };
+      verified = completionEvent && durationVerified && verificationIssues.length === 0;
+      // Without a completion event a paused encode can look stable, so keep polling allowed.
+      terminal = completionEvent;
+      reason = completionEvent
+        ? undefined
+        : "No Adobe Media Encoder completion event was observed (events may not reach this ExtendScript engine); the file is non-empty and unchanged across two polls. A paused encode can look the same, so confirm in AME or with verify_delivery_file before delivery.";
+    }
+  } else if (nonEmpty) {
+    status = "encoding";
+  } else if (!host.success) {
+    status = "unknown";
+    reason = `Premiere could not be asked for AME job events (${(host.error ?? "no response").slice(0, 300)}) and no output file exists yet. Unknown is not success; poll again.`;
+  } else if (hostData?.eventStore === "absent" || (hostData?.eventStore === "present" && !tracked)) {
+    status = "unknown";
+    reason = "Premiere no longer holds this job's AME event record (Premiere or its scripting engine restarted, or the record was evicted) and no output file exists. The render may still be queued in Adobe Media Encoder; check AME directly.";
+  } else {
+    status = eventsObserved && hostState === "encoding" ? "encoding" : "queued";
+    if (status === "queued" && hostData?.encoderRunning === false && job.queueBatchStart !== "requested") {
+      reason = "Adobe Media Encoder is not running its queue; start it (start_batch_encode or in AME) for this job to render.";
+    }
+  }
+
+  const evidenceSources = [
+    ...(eventsObserved ? ["ame_job_events"] : []),
+    ...(nonEmpty ? ["output_file_observation"] : []),
+    ...(duration?.actualSeconds !== undefined && duration.actualSeconds !== null ? ["ffprobe_duration"] : []),
+  ];
+  const data: Record<string, unknown> = {
+    jobId: job.id,
+    ameJobId: job.ameJobId,
+    status,
+    terminal,
+    verified,
+    ...(status === "completed" ? { outcome: verified ? "verified" : "committed_unverified" } : {}),
+    ...(reason ? { reason } : {}),
+    progressPercent,
+    progressSource: progressPercent === null ? null : "ame_job_progress_event",
+    elapsedSeconds,
+    range: job.range,
+    queueBatchStart: job.queueBatchStart,
+    evidenceSources,
+    evidence: {
+      hostEvents: host.success
+        ? {
+          available: true,
+          eventStore: hostData?.eventStore ?? null,
+          eventsBound: hostData?.eventsBound === true,
+          tracked,
+          eventsObserved,
+          state: hostState,
+          queuedEvent: hostData?.queuedEvent === true,
+          encoderRunning: typeof hostData?.encoderRunning === "boolean" ? hostData.encoderRunning : null,
+          ...(eventOutputPath ? { eventOutputPath } : {}),
+        }
+        : { available: false, error: (host.error ?? "no response").slice(0, 300) },
+      outputFile: {
+        path: job.outputPath,
+        exists: after.exists,
+        sizeBytes: after.sizeBytes,
+        modifiedAt: after.modifiedMs === null ? null : new Date(after.modifiedMs).toISOString(),
+        stableAcrossWindow,
+        stableSincePreviousPoll,
+        stabilityWindowMs: windowMs,
+      },
+      ...(duration ? { duration } : {}),
+    },
+    verificationIssues,
+    verificationScope: "Completion evidence is Adobe Media Encoder job events recorded in Premiere's ExtendScript engine plus local output-file size/mtime stability and an ffprobe duration check. It does not prove visual quality, audio correctness, or editorial approval.",
+  };
+  if (terminal) job.terminal = { status, data };
+  return { success: true, data };
 }
 
 export function getExportTools(bridgeOptions: BridgeOptions) {
@@ -640,10 +871,10 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var presetPath = "${escapeForExtendScript(file.path)}";
           var extension = seq.getExportFileExtension(presetPath);
-          if (!extension) return __error("Premiere could not resolve an output extension for this preset");
+          if (!extension) return __refuse("Premiere could not resolve an output extension for this preset");
           return __result({ presetPath: presetPath, outputExtension: extension });
         `);
         const result = await sendCommand(script, bridgeOptions);
@@ -953,7 +1184,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
     export_sequence: {
       description:
-        "Export the active sequence directly (Premiere renders it; blocks until done) with an Adobe Media Encoder preset. The output extension must match what the preset writes (an H.264 preset in AME's QuickTime folder writes .mov); a missing extension is added. Refuses an output_path that already exists unless overwrite is true. Fails if Premiere rejects the render, and verifies a non-empty file was written (for an overwrite, that the file changed). range 'work_area' fails closed unless the work area is enabled and covers only part of the sequence — otherwise Premiere would encode the entire timeline.",
+        "Export the active sequence directly (Premiere renders it; blocks until done) with an Adobe Media Encoder preset. The output extension must match what the preset writes (an H.264 preset in AME's QuickTime folder writes .mov); a missing extension is added. Refuses an output_path that already exists unless overwrite is true. Fails if Premiere rejects the render, verifies a non-empty file was written (for an overwrite, that the file changed), and checks its duration with ffprobe within one sequence frame. An unavailable or mismatched duration leaves a written artifact unverified. Optional audio_check reports decoded signal, silence, absent audio or an unavailable check; expect_signal makes a silent or absent stream fail verification. Signal does not establish audibility, sync or sound quality. range 'work_area' fails closed unless the work area is enabled and covers only part of the sequence — otherwise Premiere would encode the entire timeline.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -985,10 +1216,16 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             maximum: 240,
             description: "How long to wait for the render (default: 15; long sequences such as full podcast episodes may need more)",
           },
+          audio_check: {
+            type: "string",
+            enum: ["report", "expect_signal"],
+            description: "Optional full-file first-audio-stream decode via ffprobe/FFmpeg, with a separate 5-minute decode timeout. report only classifies signal/silence/absence; expect_signal marks a silent or absent stream as a failed check, or unavailable evidence as unverified. Omit for the existing duration-only behavior. Even noise or inaudibly quiet samples count as signal; does not check speech, synchronization or audible quality.",
+          },
         },
         required: ["output_path"],
       },
-      handler: async (args: { output_path: string; preset_path?: string; range?: "entire" | "in_to_out" | "work_area"; work_area_only?: boolean; overwrite?: boolean; timeout_minutes?: number }) => {
+      handler: async (args: { output_path: string; preset_path?: string; range?: "entire" | "in_to_out" | "work_area"; work_area_only?: boolean; overwrite?: boolean; timeout_minutes?: number; audio_check?: "report" | "expect_signal" }) => {
+        if (args.audio_check !== undefined && args.audio_check !== "report" && args.audio_check !== "expect_signal") return { success: false, error: "audio_check must be report or expect_signal; no command was sent" };
         if (args.range !== undefined && args.work_area_only !== undefined && (args.work_area_only !== (args.range === "work_area"))) return { success: false, error: "CONTRADICTORY_RANGE: range and work_area_only disagree; no command was sent" };
         const range = args.range ?? (args.work_area_only ? "work_area" : "entire");
         if (args.preset_path) {
@@ -1004,71 +1241,31 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           
           var outputPath = "${escapeForExtendScript(args.output_path)}";
           
           ${args.preset_path
             ? `var presetPath = "${escapeForExtendScript(args.preset_path)}";`
             : `var presetPath = __findH264Preset();
-               if (!presetPath) return __error("Could not locate a default H.264 preset. Pass preset_path explicitly.");`
+               if (!presetPath) return __error("Could not locate a default H.264 preset. Pass preset_path explicitly.", { mutationOutcome: "not_applied", timelineChanged: false });`
           }
 
           // Premiere's native exporters on Windows reject URI-style paths that File accepts.
           outputPath = new File(outputPath).fsName;
           presetPath = new File(presetPath).fsName;
+          // Premiere reports a missing folder only from inside the render (live 26.5.2:
+          // "OutputFilePath is in a folder that doesn't exist!"), so check it first.
+          var outputFolder = new File(outputPath).parent;
+          if (outputFolder && !outputFolder.exists) return __error("Output folder does not exist: " + outputFolder.fsName + "; nothing was exported. Create the folder or choose an existing one.", { mutationOutcome: "not_applied", timelineChanged: false });
 
-          var presetExtension = "";
-          try { presetExtension = String(seq.getExportFileExtension(presetPath) || "").replace(/^\\./, "").toLowerCase(); } catch (eExt) {}
-          var slash = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf(String.fromCharCode(92)));
-          var dot = outputPath.lastIndexOf(".");
-          var givenExtension = dot > slash ? outputPath.substring(dot + 1).toLowerCase() : "";
-          if (presetExtension) {
-            if (!givenExtension) {
-              outputPath = outputPath + "." + presetExtension;
-            } else if (givenExtension !== presetExtension && !(givenExtension === "m4v" && presetExtension === "mp4")) {
-              return __error("The preset writes ." + presetExtension + " files but output_path ends in ." + givenExtension + "; nothing was exported. Use ." + presetExtension + " or pick a preset for ." + givenExtension + " (get_encoder_presets lists each preset's extension).");
-            }
-          }
-
-          var rangeStart = 0;
-          var rangeEnd = parseFloat(seq.end) / TICKS_PER_SECOND;
-          ${range === "in_to_out" ? `
-          var markIn = __sequencePointSeconds(seq.getInPoint());
-          var markOut = __sequencePointSeconds(seq.getOutPoint());
-          if (markIn === null || markOut === null || markOut <= markIn || (markIn <= 0 && Math.abs(markOut - rangeEnd) < 0.001)) {
-            return __error("range 'in_to_out' needs sequence in/out points around part of the sequence (set_sequence_in_out_points); nothing was exported.");
-          }
-          rangeStart = markIn; rangeEnd = markOut;` : ""}
-          ${range === "work_area" ? `
-          rangeEnd = Number(seq.end) / TICKS_PER_SECOND;
-          var workAreaEnabled = null;
-          try { if (typeof seq.isWorkAreaEnabled === "function") workAreaEnabled = seq.isWorkAreaEnabled(); } catch (eWorkAreaEnabled) {}
-          if (workAreaEnabled !== true) {
-            return __error("range 'work_area' needs the work area enabled (is_work_area_enabled); nothing was exported.");
-          }
-          function readWorkAreaSeconds(value) {
-            if (typeof value !== "number" && typeof value !== "string") return null;
-            if (typeof value === "string" && !/\\S/.test(value)) return null;
-            var number = Number(value);
-            if (!isFinite(number)) return null;
-            return number > 1000000 ? number / TICKS_PER_SECOND : number;
-          }
-          var workIn = null;
-          var workOut = null;
-          try {
-            if (typeof seq.getWorkAreaInPoint === "function") workIn = readWorkAreaSeconds(seq.getWorkAreaInPoint());
-            if (typeof seq.getWorkAreaOutPoint === "function") workOut = readWorkAreaSeconds(seq.getWorkAreaOutPoint());
-          } catch (eWorkAreaBounds) {}
-          if (workIn === null || workOut === null || !isFinite(rangeEnd) || rangeEnd <= 0 || workIn < 0 || workOut <= workIn || workOut > rangeEnd || (workIn === 0 && Math.abs(workOut - rangeEnd) < 0.001)) {
-            return __error("range 'work_area' needs a work area around part of the sequence; nothing was exported. Set and read back a valid work area where supported, or use range 'in_to_out' after set_sequence_in_out_points.");
-          }
-          rangeStart = workIn; rangeEnd = workOut;` : ""}
+${presetExtensionGuardScript()}
+${sequenceRangeGuardScript(range)}
 
           // A file already at output_path must not pass the written-file check below.
           var existing = new File(outputPath);
           var existedBefore = existing.exists;
-          ${args.overwrite ? "" : `if (existedBefore) return __error("A file already exists at " + outputPath + "; nothing was exported. Choose a new output_path or pass overwrite: true.");`}
+          ${args.overwrite ? "" : `if (existedBefore) return __error("A file already exists at " + outputPath + "; nothing was exported. Choose a new output_path or pass overwrite: true.", { mutationOutcome: "not_applied", timelineChanged: false });`}
           var sizeBefore = existedBefore ? existing.length : -1;
           var modifiedBefore = existedBefore && existing.modified ? existing.modified.getTime() : null;
 
@@ -1097,15 +1294,37 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             extension: presetExtension || givenExtension, presetUsed: presetPath,
             range: "${range}",
             rangeStartSeconds: Math.round(rangeStart * 1000) / 1000,
-            expectedDurationSeconds: Math.round((rangeEnd - rangeStart) * 1000) / 1000
+            expectedDurationSeconds: Math.round((rangeEnd - rangeStart) * 1000) / 1000,
+            frameDurationSeconds: Number(seq.timebase) / TICKS_PER_SECOND
           });
         `);
-        return sendCommand(script, { ...bridgeOptions, timeoutMs: timeoutMinutes * 60000 });
+        const result = await sendCommand(script, { ...bridgeOptions, timeoutMs: timeoutMinutes * 60000 });
+        if (!result.success) return result;
+        const data = result.data as Record<string, unknown> | undefined;
+        const expected = data?.expectedDurationSeconds;
+        const frame = data?.frameDurationSeconds;
+        const tolerance = typeof frame === "number" && Number.isFinite(frame) && frame > 0 && frame <= 1 ? frame : null;
+        const actual = typeof data?.outputPath === "string" ? await probeMediaDurationSeconds(data.outputPath) : null;
+        const expectedValid = typeof expected === "number" && Number.isFinite(expected) && expected > 0;
+        const probeAvailable = actual !== null;
+        const durationVerified = expectedValid && probeAvailable && tolerance !== null && Math.abs(actual - expected) <= tolerance + 0.001;
+        const durationMismatch = probeAvailable && !durationVerified;
+        const audioSignal: AudioSignalEvidence | undefined = args.audio_check
+          ? typeof data?.outputPath === "string" ? await inspectAudioSignal(data.outputPath) : { status: "unavailable", peakDbfs: null, reason: "Premiere did not return an output path" }
+          : undefined;
+        const audioFailure = args.audio_check === "expect_signal" && (audioSignal?.status === "silent" || audioSignal?.status === "no_audio_stream");
+        const audioVerified = args.audio_check !== "expect_signal" || audioSignal?.status === "signal_detected";
+        const verified = durationVerified && audioVerified;
+        return {
+          ...result, success: expectedValid && !durationMismatch && !audioFailure,
+          ...(!expectedValid ? { error: "Premiere returned an invalid expected export duration; inspect the written artifact before using it." } : durationMismatch ? { error: "Export file duration does not match the requested sequence range; inspect the written artifact before using it." } : audioFailure ? { error: "Export was written, but the expected audio signal was silent or absent; inspect the written artifact and sequence routing." } : {}),
+          data: { ...data, verified, durationVerified, actualDurationSeconds: actual, durationToleranceSeconds: tolerance === null ? null : tolerance + 0.001, ...(audioSignal ? { audioSignal, audioCheck: args.audio_check, audioVerificationScope: "First decoded audio stream signal only; does not establish audibility, speech, synchronization or editorial quality." } : {}), outcome: verified ? "verified" : "committed_unverified" },
+        };
       },
     },
 
     export_frame: {
-      description: "Export a file-verified still image. PNG stills keep the sequence's transparency (straight alpha, reported as hasAlpha); composite them over black before measuring brightness or comparing with a video render. A single still does not verify motion over time, playback or audio.",
+      description: "Export a file-verified still image. PNG stills keep the sequence's transparency (straight alpha, reported as hasAlpha); composite them over black before measuring brightness or comparing with a video render. A single still does not verify motion over time, playback or audio. After a linked After Effects composition changes, Premiere can return its cached frame for a time it already rendered; to check the change, export a time not exported since the change.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1115,19 +1334,25 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
           },
           time_seconds: {
             type: "number",
-            description: "Time position in seconds to export. Uses current playhead if omitted.",
+            minimum: 0,
+            description: "Time position in seconds to export (finite, at least 0). Uses current playhead if omitted.",
           },
         },
         required: ["output_path"],
       },
       handler: async (args: { output_path: string; time_seconds?: number }) => {
+        // A given time that is invalid must never fall back to the playhead frame.
+        if (args.time_seconds !== undefined && (typeof args.time_seconds !== "number" || !Number.isFinite(args.time_seconds) || args.time_seconds < 0)) {
+          return { success: false, error: "time_seconds must be a finite non-negative number; omit it to use the playhead. Nothing was exported.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
         const script = buildToolScript(`
           var outputPath = "${escapeForExtendScript(args.output_path)}";
           var ticks = ${args.time_seconds !== undefined
-            ? `__secondsToTicks(${args.time_seconds}).toString()`
+            ? `__requestedTickDigits(${args.time_seconds})`
             : "null"};
 
           var res = __exportStillFrame(outputPath, ticks);
+          if (!res.ok && res.notApplied) return __error(res.error, { mutationOutcome: "not_applied", timelineChanged: false });
           if (!res.ok) return __error(res.error + " [" + res.notes.join("; ") + "]");
 
           return __result({ exported: true, outputPath: res.path, method: res.method, renderVerified: false, verificationScope: "Output file exists only; a single still does not establish motion over time, playback or audio." });
@@ -1143,7 +1368,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
     export_sequence_review_frames: {
       description:
-        "Export 2-24 evenly spaced, file-verified frames from an active-sequence range in one bridge round trip for visual review. Still capture does not verify temporal animation, playback, audio, or editorial quality; PNG frames keep the sequence's transparency (straight alpha), so composite them over black before comparing with a video export.",
+        "Export 2-24 evenly spaced, file-verified frames from an active-sequence range in one bridge round trip for visual review. If Media Encoder still capture cannot restore sequence In/Out, remaining frames are not attempted and the call fails. Still capture does not verify temporal animation, playback, audio, or editorial quality; PNG frames keep the sequence's transparency (straight alpha), so composite them over black before comparing with a video export.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1190,17 +1415,17 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var outputFolder = new Folder("${escapeForExtendScript(resolve(args.output_dir))}");
-          if (!outputFolder.exists) return __error("Output directory does not exist: " + outputFolder.fsName);
+          if (!outputFolder.exists) return __refuse("Output directory does not exist: " + outputFolder.fsName);
 
           var sequenceEndSeconds = __ticksToSeconds(seq.end);
           var rangeStart = ${args.start_seconds ?? 0};
           var rangeEnd = ${args.end_seconds !== undefined ? args.end_seconds : "sequenceEndSeconds"};
           if (rangeEnd > sequenceEndSeconds) rangeEnd = sequenceEndSeconds;
           if (rangeStart < 0 || rangeEnd <= rangeStart) {
-            return __error("The requested review range is empty or outside the active sequence");
+            return __error("The requested review range is empty or outside the active sequence", { mutationOutcome: "not_applied", timelineChanged: false });
           }
 
           var requested = ${frameCount};
@@ -1213,7 +1438,11 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/review_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTicks(atSeconds).toString());
+            var result = __exportStillFrame(requestedPath, __requestedTickDigits(atSeconds));
+            if (result.recoveryRequired) {
+              failures.push({ index: i, timeSeconds: atSeconds, requestedPath: requestedPath, error: result.error, notes: result.notes });
+              return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: requested, complete: false });
+            }
             if (result.ok) {
               frames.push({ index: i, timeSeconds: atSeconds, outputPath: result.path, method: result.method });
             } else {
@@ -1221,7 +1450,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             }
           }
 
-          if (!frames.length) return __error("Premiere did not write any review frames");
+          if (!frames.length) return __error("Premiere did not write any review frames", { frames: frames, failures: failures, exported: 0, requested: requested, complete: false });
           return __result({
             sequence: { name: seq.name, durationSeconds: sequenceEndSeconds },
             range: { startSeconds: rangeStart, endSeconds: rangeEnd },
@@ -1240,7 +1469,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
     export_sequence_marker_review_frames: {
       description:
-        "Export up to 24 file-verified still frames at active-sequence marker positions in one bridge request for marker-driven review. It reads markers and writes image files only; it does not add, update, or remove Premiere markers.",
+        "Export up to 24 file-verified still frames at active-sequence marker positions in one bridge request for marker-driven review. If Media Encoder still capture cannot restore sequence In/Out, remaining frames are not attempted and the call fails. It reads markers and writes image files only; it does not add, update, or remove Premiere markers.",
       parameters: {
         type: "object" as const,
         additionalProperties: false,
@@ -1300,16 +1529,16 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var outputFolder = new Folder("${escapeForExtendScript(resolve(args.output_dir))}");
-          if (!outputFolder.exists) return __error("Output directory does not exist: " + outputFolder.fsName);
+          if (!outputFolder.exists) return __refuse("Output directory does not exist: " + outputFolder.fsName);
 
           var sequenceEndSeconds = __ticksToSeconds(seq.end);
           var rangeStart = ${args.start_seconds ?? 0};
           var rangeEnd = ${args.end_seconds !== undefined ? args.end_seconds : "sequenceEndSeconds"};
           if (rangeEnd > sequenceEndSeconds) rangeEnd = sequenceEndSeconds;
           if (rangeStart < 0 || rangeEnd <= rangeStart) {
-            return __error("The requested marker range is empty or outside the active sequence");
+            return __error("The requested marker range is empty or outside the active sequence", { mutationOutcome: "not_applied", timelineChanged: false });
           }
 
           var requiredType = ${markerType ? `"${escapeForExtendScript(markerType)}"` : "null"};
@@ -1328,7 +1557,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             marker = seq.markers.getNextMarker(marker);
           }
           matched.sort(function(a, b) { return a.timeSeconds - b.timeSeconds; });
-          if (!matched.length) return __error("No matching sequence markers were found in the requested range");
+          if (!matched.length) return __error("No matching sequence markers were found in the requested range", { mutationOutcome: "not_applied", timelineChanged: false });
 
           var requested = Math.min(matched.length, ${limit});
           var frames = [];
@@ -1338,7 +1567,11 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/marker_review_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTicks(entry.timeSeconds).toString());
+            var result = __exportStillFrame(requestedPath, __requestedTickDigits(entry.timeSeconds));
+            if (result.recoveryRequired) {
+              failures.push({ index: i, marker: entry, requestedPath: requestedPath, error: result.error, notes: result.notes });
+              return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: requested, complete: false });
+            }
             if (result.ok) {
               frames.push({ index: i, marker: entry, outputPath: result.path, method: result.method });
             } else {
@@ -1346,7 +1579,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             }
           }
 
-          if (!frames.length) return __error("Premiere did not write any marker review frames");
+          if (!frames.length) return __error("Premiere did not write any marker review frames", { frames: frames, failures: failures, exported: 0, requested: requested, complete: false });
           return __result({
             sequence: { name: seq.name, durationSeconds: sequenceEndSeconds },
             range: { startSeconds: rangeStart, endSeconds: rangeEnd },
@@ -1368,7 +1601,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
     export_sequence_clip_review_frames: {
       description:
-        "Export one file-verified still frame at the midpoint of each clip on a chosen video track in one bridge request. Read-only in Premiere; it does not mute tracks or claim visual quality.",
+        "Export one file-verified still frame at the midpoint of each clip on a chosen video track in one bridge request. If Media Encoder still capture cannot restore sequence In/Out, remaining frames are not attempted and the call fails. Read-only in Premiere; it does not mute tracks or claim visual quality.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1392,26 +1625,30 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
-          if (${trackIndex} >= seq.videoTracks.numTracks) return __error("Video track index is out of range");
+          if (!seq) return __refuse("No active sequence");
+          if (${trackIndex} >= seq.videoTracks.numTracks) return __refuse("Video track index is out of range");
           var outputFolder = new Folder("${escapeForExtendScript(resolve(args.output_dir))}");
-          if (!outputFolder.exists) return __error("Output directory does not exist: " + outputFolder.fsName);
+          if (!outputFolder.exists) return __refuse("Output directory does not exist: " + outputFolder.fsName);
           var track = seq.videoTracks[${trackIndex}];
           var frames = [];
           var failures = [];
           var count = Math.min(track.clips.numItems, ${limit});
+          if (!count) return __error("The selected video track contains no clips", { mutationOutcome: "not_applied", timelineChanged: false });
           for (var i = 0; i < count; i++) {
             var clip = track.clips[i];
             var atSeconds = clip.start.seconds + ((clip.end.seconds - clip.start.seconds) / 2);
             var number = String(i + 1);
             while (number.length < 3) number = "0" + number;
             var requestedPath = outputFolder.fsName + "/clip_" + number + ".png";
-            var result = __exportStillFrame(requestedPath, __secondsToTicks(atSeconds).toString());
+            var result = __exportStillFrame(requestedPath, __requestedTickDigits(atSeconds));
+            if (result.recoveryRequired) {
+              failures.push({ index: i, clipName: clip.name, timeSeconds: atSeconds, error: result.error, notes: result.notes });
+              return __error(result.error || "Still export left sequence in/out unrestored; inspect marks or Undo before exporting again.", { frames: frames, failures: failures, exported: frames.length, requested: count, complete: false });
+            }
             if (result.ok) frames.push({ index: i, clipName: clip.name, nodeId: clip.nodeId, timeSeconds: atSeconds, outputPath: result.path, method: result.method });
             else failures.push({ index: i, clipName: clip.name, timeSeconds: atSeconds, error: result.error, notes: result.notes });
           }
-          if (!count) return __error("The selected video track contains no clips");
-          if (!frames.length) return __error("Premiere did not write any clip review frames");
+          if (!frames.length) return __error("Premiere did not write any clip review frames", { frames: frames, failures: failures, exported: 0, requested: count, complete: false });
           return __result({
             trackIndex: ${trackIndex}, requested: count, exported: frames.length,
             complete: frames.length === count, frames: frames, failures: failures,
@@ -1445,10 +1682,10 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         const startedAt = Date.now();
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var outputFile = new File("${escapeForExtendScript(args.output_path)}");
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The FCP XML export directory does not exist: " + outputFile.parent);
+            return __refuse("The FCP XML export directory does not exist: " + outputFile.parent);
           }
           var existedBefore = !!outputFile.exists;
           var lengthBefore = existedBefore ? Number(outputFile.length) : -1;
@@ -1581,24 +1818,24 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           
           var encoder = app.encoder;
-          if (!encoder) return __error("Adobe Media Encoder not available");
-          if (typeof encoder.ENCODE_IN_TO_OUT !== "number") return __error("Premiere does not expose the IN_TO_OUT encode mode; the sequence was not queued.");
+          if (!encoder) return __refuse("Adobe Media Encoder not available");
+          if (typeof encoder.ENCODE_IN_TO_OUT !== "number") return __refuse("Premiere does not expose the IN_TO_OUT encode mode; the sequence was not queued.");
           var savedProjectPath = "";
           try { savedProjectPath = String(app.project.path || ""); } catch (projectPathError) { savedProjectPath = ""; }
           if (!savedProjectPath || savedProjectPath === "undefined") {
-            return __error("Save the Premiere project to a real .prproj path before AME handoff. Unsaved or scratch projects make Adobe Media Encoder resolve a Same as Project output token against a disposable folder.");
+            return __refuse("Save the Premiere project to a real .prproj path before AME handoff. Unsaved or scratch projects make Adobe Media Encoder resolve a Same as Project output token against a disposable folder.");
           }
           
           var outputFile = new File("${escapeForExtendScript(outputPath)}");
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The requested AME output directory does not exist: " + (outputFile.parent ? outputFile.parent.fsName : outputFile.fsName));
+            return __refuse("The requested AME output directory does not exist: " + (outputFile.parent ? outputFile.parent.fsName : outputFile.fsName));
           }
           var outputPath = outputFile.fsName;
           var presetFile = new File("${escapeForExtendScript(presetPath)}");
-          if (!presetFile.exists) return __error("AME preset file does not exist: " + presetFile.fsName);
+          if (!presetFile.exists) return __refuse("AME preset file does not exist: " + presetFile.fsName);
           var presetPath = presetFile.fsName;
           encoder.launchEncoder();
           
@@ -1638,6 +1875,252 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
       },
     },
 
+    export_sequence_job_start: {
+      description:
+        "Start an asynchronous Adobe Media Encoder export of the active sequence and return a job id at once, so long renders (such as full episodes) do not hold the MCP call open. Poll get_export_job_status until it reports completed or failed. Requires a saved project, an .epr preset_path (Same as Project presets are refused), an existing output folder, and an output_path with no file yet (existing files are always refused; AME may otherwise rename or overwrite). The output extension must match the preset; a missing extension is added. range follows export_sequence: in_to_out and work_area fail closed instead of encoding the whole timeline. start_batch (default true) asks AME to start every ready queue job, including unrelated ones. Success means AME accepted the job (committed_unverified); render completion and the file are verified later by get_export_job_status. Jobs are tracked only by this server process.",
+      parameters: {
+        type: "object" as const,
+        properties: {
+          output_path: {
+            type: "string",
+            description: "Full output file path that does not exist yet, in an existing folder (e.g., '/Users/me/exports/episode-12.mp4')",
+          },
+          preset_path: {
+            type: "string",
+            description: "Required path to an Adobe Media Encoder preset file (.epr) with an explicit output location (not Same as Project)",
+          },
+          range: {
+            type: "string",
+            enum: ["entire", "in_to_out", "work_area"],
+            description: "What to render: the entire sequence (default), the sequence in/out range, or an enabled work area around part of the sequence. Ranged modes are refused when they would encode the whole timeline.",
+          },
+          start_batch: {
+            type: "boolean",
+            description: "Ask Adobe Media Encoder to start its queue after queuing this job (default true). This starts every ready AME job, including unrelated ones. Pass false to only queue it; the job then stays queued until the AME queue is started (start_batch_encode).",
+          },
+        },
+        required: ["output_path", "preset_path"],
+      },
+      handler: async (args: { output_path: string; preset_path?: string; range?: "entire" | "in_to_out" | "work_area"; start_batch?: boolean }) => {
+        if (typeof args.output_path !== "string" || !args.output_path.trim()) return { success: false, error: "output_path is required; nothing was queued." };
+        if (typeof args.preset_path !== "string" || !args.preset_path.trim()) {
+          return { success: false, error: "preset_path is required. Pass a .epr file with an explicit output location; nothing was queued." };
+        }
+        const range = args.range ?? "entire";
+        if (!["entire", "in_to_out", "work_area"].includes(range)) return { success: false, error: "range must be entire, in_to_out, or work_area; nothing was queued." };
+        const outputPath = resolve(args.output_path);
+        const presetPath = resolve(args.preset_path);
+        try {
+          inspectExportPresetFile(presetPath);
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+        if (existsSync(outputPath)) {
+          return { success: false, error: `A file already exists at ${outputPath}; nothing was queued. Choose a new output_path (async jobs never overwrite, so completion evidence cannot come from an older file).` };
+        }
+        const capacityError = exportJobCapacityError();
+        if (capacityError) return { success: false, error: capacityError };
+        const startBatch = args.start_batch !== false;
+        const script = buildToolScript(`
+          var seq = app.project.activeSequence;
+          if (!seq) return __error("No active sequence", { mutationOutcome: "not_applied", timelineChanged: false });
+          var encoder = app.encoder;
+          if (!encoder || typeof encoder.encodeSequence !== "function") return __error("Adobe Media Encoder is not available; nothing was queued.", { mutationOutcome: "not_applied", timelineChanged: false });
+          var savedProjectPath = "";
+          try { savedProjectPath = String(app.project.path || ""); } catch (projectPathError) { savedProjectPath = ""; }
+          if (!savedProjectPath || savedProjectPath === "undefined") {
+            return __error("Save the Premiere project to a real .prproj path before an AME export job; nothing was queued.", { mutationOutcome: "not_applied", timelineChanged: false });
+          }
+          var outputFile = new File("${escapeForExtendScript(outputPath)}");
+          if (!outputFile.parent || !outputFile.parent.exists) {
+            return __error("The requested output folder does not exist: " + (outputFile.parent ? outputFile.parent.fsName : outputFile.fsName) + "; nothing was queued.", { mutationOutcome: "not_applied", timelineChanged: false });
+          }
+          var outputPath = outputFile.fsName;
+          var presetFile = new File("${escapeForExtendScript(presetPath)}");
+          if (!presetFile.exists) return __refuse("AME preset file does not exist: " + presetFile.fsName);
+          var presetPath = presetFile.fsName;
+${presetExtensionGuardScript()}
+${sequenceRangeGuardScript(range)}
+          if (new File(outputPath).exists) return __error("A file already exists at " + outputPath + "; nothing was queued. Choose a new output_path.", { mutationOutcome: "not_applied", timelineChanged: false });
+          var encodeMode = ${range === "in_to_out" ? "encoder.ENCODE_IN_TO_OUT" : range === "work_area" ? "encoder.ENCODE_WORKAREA" : "encoder.ENCODE_ENTIRE"};
+          if (typeof encodeMode !== "number") return __error("Premiere does not expose the requested encode range mode; nothing was queued.", { mutationOutcome: "not_applied", timelineChanged: false });
+
+          // AME job events are recorded in an engine-global store so a later
+          // get_export_job_status call can read them. Handlers ignore jobs this
+          // server did not start, and the store is capped.
+          var jobStore = (typeof $ !== "undefined" && $.global) ? $.global.__premiereMcpAmeExportJobsV1 : null;
+          if (!jobStore || typeof jobStore !== "object" || !jobStore.jobs) {
+            jobStore = { version: 1, jobs: {}, order: [], bound: false, bindError: "" };
+            if (typeof $ !== "undefined" && $.global) $.global.__premiereMcpAmeExportJobsV1 = jobStore;
+          }
+          if (jobStore.bound !== true && typeof encoder.bind === "function") {
+            var makeJobEventHandler = function (kind) {
+              return function (jobID, detail) {
+                try {
+                  var store = $.global.__premiereMcpAmeExportJobsV1;
+                  if (!store || !store.jobs) return;
+                  var entry = store.jobs[String(jobID)];
+                  if (!entry) return;
+                  entry.updatedAt = new Date().getTime();
+                  var finished = entry.state === "complete" || entry.state === "error" || entry.state === "cancelled";
+                  if (kind === "queued") {
+                    entry.queuedEvent = true;
+                  } else if (kind === "progress") {
+                    var value = Number(detail);
+                    if (isFinite(value)) entry.progress = value;
+                    if (!finished) entry.state = "encoding";
+                  } else {
+                    entry.state = kind;
+                    if (kind === "complete") entry.eventOutputPath = String(detail || "");
+                    if (kind === "error") entry.error = String(detail || "").substring(0, 512);
+                  }
+                } catch (eventError) {}
+              };
+            };
+            try {
+              encoder.bind("onEncoderJobComplete", makeJobEventHandler("complete"));
+              encoder.bind("onEncoderJobError", makeJobEventHandler("error"));
+              encoder.bind("onEncoderJobProgress", makeJobEventHandler("progress"));
+              encoder.bind("onEncoderJobQueued", makeJobEventHandler("queued"));
+              encoder.bind("onEncoderJobCanceled", makeJobEventHandler("cancelled"));
+              jobStore.bound = true;
+            } catch (bindError) {
+              jobStore.bindError = String(bindError && bindError.message ? bindError.message : bindError).substring(0, 200);
+            }
+          }
+
+          if (typeof encoder.launchEncoder === "function") encoder.launchEncoder();
+          var jobId = encoder.encodeSequence(seq, outputPath, presetPath, encodeMode, true);
+          if (!jobId || String(jobId) === "0") return __error("Adobe Media Encoder did not queue the sequence export; nothing was queued.");
+          var jobKey = String(jobId);
+          jobStore.jobs[jobKey] = { state: "queued", progress: null, error: "", eventOutputPath: "", queuedEvent: false, updatedAt: null };
+          jobStore.order.push(jobKey);
+          while (jobStore.order.length > ${MAX_EXPORT_JOBS}) {
+            var evicted = jobStore.order.shift();
+            delete jobStore.jobs[evicted];
+          }
+${ameQueueBatchStartScript(startBatch)}
+
+          return __result({
+            accepted: true,
+            verified: false,
+            outcome: "committed_unverified",
+            ameJobId: jobKey,
+            outputPath: outputPath,
+            presetUsed: presetPath,
+            extension: presetExtension || givenExtension,
+            range: "${range}",
+            rangeStartSeconds: Math.round(rangeStart * 1000) / 1000,
+            expectedDurationSeconds: Math.round((rangeEnd - rangeStart) * 1000) / 1000,
+            frameDurationSeconds: Number(seq.timebase) / TICKS_PER_SECOND,
+            eventsBound: jobStore.bound === true,
+            eventBindError: jobStore.bindError || null,
+            ${ameQueueBatchStartFields()}
+          });
+        `);
+        const result = await sendCommand(script, bridgeOptions);
+        if (!result.success) return result;
+        const data = (result.data ?? {}) as Record<string, unknown>;
+        const ameJobId = typeof data.ameJobId === "string" && AME_JOB_ID_PATTERN.test(data.ameJobId) ? data.ameJobId : null;
+        const hostOutputPath = typeof data.outputPath === "string" && data.outputPath ? data.outputPath : null;
+        if (!ameJobId || !hostOutputPath) {
+          return { success: false, error: "Premiere returned an AME job receipt without a usable job id or output path; the job may be queued in Adobe Media Encoder but cannot be tracked. Inspect the AME queue before retrying.", data: { ...data, outcome: "unknown" } };
+        }
+        const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+        let job;
+        try {
+          job = registerExportJob({
+            ameJobId,
+            outputPath: hostOutputPath,
+            presetPath: typeof data.presetUsed === "string" ? data.presetUsed : presetPath,
+            range,
+            expectedDurationSeconds: finite(data.expectedDurationSeconds),
+            frameDurationSeconds: finite(data.frameDurationSeconds),
+            queueBatchStart: typeof data.queueBatchStart === "string" ? data.queueBatchStart : "unknown",
+            eventsBound: data.eventsBound === true,
+          });
+        } catch (error) {
+          return { success: false, error: `${error instanceof Error ? error.message : String(error)} AME job ${ameJobId} was queued but is not tracked here; watch it in Adobe Media Encoder.`, data: { ...data, outcome: "committed_unverified" } };
+        }
+        return {
+          success: true,
+          data: {
+            ...data,
+            jobId: job.id,
+            status: "queued",
+            nextStep: data.queueBatchStart === "requested"
+              ? "Poll get_export_job_status with this jobId (for example every 15-30 s) until status is completed, failed, or cancelled."
+              : "The AME queue was not started by this call; start it (start_batch_encode or in Adobe Media Encoder), then poll get_export_job_status with this jobId.",
+          },
+        };
+      },
+    },
+
+    get_export_job_status: {
+      description:
+        "Read the status of an export job started by export_sequence_job_start: queued, encoding (with AME-reported progress when events arrive), finalizing, completed, failed, cancelled, or unknown. Evidence is reported separately: Adobe Media Encoder job events recorded inside Premiere's ExtendScript engine, and Node-side observation of the output file (exists, non-empty, size and modification time unchanged across stability_window_ms and since the previous poll). completed is verified only when AME reported completion, the file is stable and non-empty, and ffprobe confirms its duration within one frame; without an AME completion event a stable file is reported as completed but unverified. Jobs started by an earlier server process report unknown (server_restarted). Read-only: it never starts, cancels, or retries a render.",
+      parameters: {
+        type: "object" as const,
+        properties: {
+          job_id: {
+            type: "string",
+            description: "jobId returned by export_sequence_job_start",
+          },
+          stability_window_ms: {
+            type: "number",
+            minimum: 250,
+            maximum: 10000,
+            description: "How long to wait between the two output-file size checks in this call (default 2000 ms)",
+          },
+        },
+        required: ["job_id"],
+      },
+      handler: async (args: { job_id: string; stability_window_ms?: number }) => {
+        const windowMs = args.stability_window_ms ?? 2000;
+        if (!Number.isFinite(windowMs) || windowMs < 250 || windowMs > 10000) return { success: false, error: "stability_window_ms must be between 250 and 10000" };
+        const lookup = lookupExportJob(args.job_id);
+        if (!lookup.found) {
+          return { success: false, error: lookup.message, data: { jobId: typeof args.job_id === "string" ? args.job_id.slice(0, 128) : null, status: "unknown", reason: lookup.reason, verified: false } };
+        }
+        const job = lookup.job;
+        const elapsedSeconds = Math.round((Date.now() - job.startedAt) / 1000);
+        if (job.terminal) return { success: true, data: { ...job.terminal.data, cached: true, elapsedSeconds } };
+
+        const hostScript = buildToolScript(`
+          var store = (typeof $ !== "undefined" && $.global) ? $.global.__premiereMcpAmeExportJobsV1 : null;
+          var encoderRunning = null;
+          try {
+            if (app.encoder && typeof app.encoder.isRunning === "function") {
+              var running = app.encoder.isRunning();
+              if (typeof running === "boolean") encoderRunning = running;
+            }
+          } catch (runningError) {}
+          if (!store || typeof store !== "object" || !store.jobs) return __result({ eventStore: "absent", tracked: false, encoderRunning: encoderRunning });
+          var entry = store.jobs["${escapeForExtendScript(job.ameJobId)}"];
+          if (!entry) return __result({ eventStore: "present", eventsBound: store.bound === true, tracked: false, encoderRunning: encoderRunning });
+          return __result({
+            eventStore: "present",
+            eventsBound: store.bound === true,
+            tracked: true,
+            state: String(entry.state),
+            progress: (typeof entry.progress === "number" && isFinite(entry.progress)) ? entry.progress : null,
+            error: String(entry.error || ""),
+            eventOutputPath: String(entry.eventOutputPath || ""),
+            queuedEvent: entry.queuedEvent === true,
+            updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : null,
+            encoderRunning: encoderRunning
+          });
+        `);
+        const before = observeExportOutput(job.outputPath);
+        const host = await sendCommand(hostScript, { ...bridgeOptions, timeoutMs: Math.min(bridgeOptions.timeoutMs ?? 15000, 15000), mutating: false });
+        await new Promise(done => setTimeout(done, windowMs));
+        const after = observeExportOutput(job.outputPath);
+        const previous = job.lastObservation;
+        job.lastObservation = after;
+        return describeExportJob(job, host, before, after, previous, windowMs, elapsedSeconds);
+      },
+    },
+
     get_render_queue_status: {
       description:
         "Report the Adobe Media Encoder queue running state, or fail closed with a named capability error when this Premiere build exposes no queue-status method on app.encoder.",
@@ -1645,20 +2128,20 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var encoder = app.encoder;
-          if (!encoder) return __error("Adobe Media Encoder not available");
+          if (!encoder) return __refuse("Adobe Media Encoder not available");
 
           if (typeof encoder.isRunning !== "function") {
-            return __error("This Premiere build does not expose app.encoder.isRunning, and app.encoder exposes no other documented queue-status method, so the Adobe Media Encoder queue state cannot be read. Check the Adobe Media Encoder application directly. Exporting through export_sequence or encode_project_item is a separate code path and is unaffected.");
+            return __refuse("This Premiere build does not expose app.encoder.isRunning, and app.encoder exposes no other documented queue-status method, so the Adobe Media Encoder queue state cannot be read. Check the Adobe Media Encoder application directly. Exporting through export_sequence or encode_project_item is a separate code path and is unaffected.");
           }
 
           var isRunning;
           try {
             isRunning = encoder.isRunning();
           } catch (encoderStatusError) {
-            return __error("app.encoder.isRunning exists but Premiere could not read the queue state: " + encoderStatusError.toString());
+            return __refuse("app.encoder.isRunning exists but Premiere could not read the queue state: " + encoderStatusError.toString());
           }
           if (typeof isRunning !== "boolean") {
-            return __error("app.encoder.isRunning did not return a boolean queue state, so the Adobe Media Encoder queue status cannot be trusted.");
+            return __refuse("app.encoder.isRunning did not return a boolean queue state, so the Adobe Media Encoder queue status cannot be trusted.");
           }
 
           return __result({
@@ -1672,13 +2155,13 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
     },
 
     create_subclip: {
-      description: "Create a subclip from a project item with in/out points. Returns the new item's nodeId and reads its stored range back from Premiere project metadata: outcome verified when the observed in/out seconds are within one media frame of the request, otherwise committed_unverified.",
+      description: "Create a subclip from a project item with in/out points (seconds from the start of the file, even when the media carries a start timecode). Returns the new item's nodeId and reads its stored range back from Premiere project metadata: outcome verified when each observed in/out point is within half a media frame (or audio sample) of the request, so a whole-frame miss is committed_unverified. Points are snapped to the nearest media frame and sent a quarter frame past it so Premiere stores that frame. A media start timecode is reported as mediaStartSeconds.",
       parameters: {
         type: "object" as const,
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the source project item",
+            description: "Node ID or name of the source project item, or the sequence ID of a sequence",
           },
           name: {
             type: "string",
@@ -1701,12 +2184,20 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           var requestedInSeconds = ${args.in_seconds};
           var requestedOutSeconds = ${args.out_seconds};
-          var inTicks = __secondsToTicks(requestedInSeconds).toString();
-          var outTicks = __secondsToTicks(requestedOutSeconds).toString();
+          // Bias each point onto the intended media frame (see __subclipWriteTicks).
+          var sourceGridTicks = __subclipSourceGridTicks(item);
+          var inTicksValue = __subclipWriteTicks(requestedInSeconds, sourceGridTicks);
+          var outTicksValue = __subclipWriteTicks(requestedOutSeconds, sourceGridTicks);
+          // A range shorter than one frame can snap both points to one frame;
+          // keep at least one frame so Premiere gets a nonempty range.
+          if (sourceGridTicks > 0 && outTicksValue <= inTicksValue) outTicksValue = inTicksValue + Math.round(sourceGridTicks);
+          var inTicks = __tickDigits(inTicksValue);
+          var outTicks = __tickDigits(outTicksValue);
+          if (!inTicks || !outTicks) return __refuse("Subclip in/out ticks are not valid");
 
           var subclip = item.createSubClip(
             "${escapeForExtendScript(args.name)}",
@@ -1718,42 +2209,6 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
           );
 
           if (!subclip) return __error("Failed to create subclip");
-
-          // A soft-boundary subclip's getInPoint/getOutPoint read the whole media
-          // on Premiere 26.5, so read the stored range from project metadata.
-          // Each point holds an rdf:value timecode and a frame_rate child in
-          // ticks per frame; the Out timecode names the last frame (inclusive).
-          function __subclipTimecodeFrames(timecode, frameTicks) {
-            var parts = String(timecode).match(/^\\s*(\\d+)[:;.](\\d+)[:;.](\\d+)([:;.])(\\d+)\\s*$/);
-            if (!parts) return NaN;
-            var nominal = Math.round(TICKS_PER_SECOND / frameTicks);
-            var hours = parseInt(parts[1], 10);
-            var minutes = parseInt(parts[2], 10);
-            var frames = ((hours * 60 + minutes) * 60 + parseInt(parts[3], 10)) * nominal + parseInt(parts[5], 10);
-            if (parts[4] === ";" && (nominal === 30 || nominal === 60)) {
-              var totalMinutes = hours * 60 + minutes;
-              frames -= (nominal / 15) * (totalMinutes - Math.floor(totalMinutes / 10));
-            }
-            return frames;
-          }
-          function __subclipPoint(xml, column) {
-            var tagName = "Column.Intrinsic." + column;
-            var openStart = xml.indexOf(tagName);
-            if (openStart < 0) return null;
-            var openEnd = xml.indexOf(">", openStart);
-            if (openEnd < 0 || xml.charAt(openEnd - 1) === "/") return null;
-            var closeStart = xml.indexOf(tagName, openEnd);
-            if (closeStart < 0) return null;
-            var body = xml.substring(openEnd + 1, closeStart);
-            var value = body.match(/<rdf:value>\\s*([^<]*?)\\s*<\\/rdf:value>/);
-            var rate = body.match(/frame_rate>\\s*(\\d+)\\s*</);
-            if (!value || !rate) return null;
-            var frameTicks = parseFloat(rate[1]);
-            if (!isFinite(frameTicks) || frameTicks <= 0) return null;
-            var frames = __subclipTimecodeFrames(value[1], frameTicks);
-            if (!isFinite(frames)) return null;
-            return { frames: frames, frameTicks: frameTicks, timecode: value[1] };
-          }
 
           var nodeId = null;
           try { nodeId = subclip.nodeId ? String(subclip.nodeId) : null; } catch (nodeIdError) {}
@@ -1772,22 +2227,26 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
           try { if (subclip.name) receipt.name = String(subclip.name); } catch (nameError) {}
           var metadata = null;
           try { metadata = subclip.getProjectMetadata ? String(subclip.getProjectMetadata()) : null; } catch (metadataError) {}
-          var inPoint = metadata ? __subclipPoint(metadata, "VideoInPoint") : null;
-          var outPoint = metadata ? __subclipPoint(metadata, "VideoOutPoint") : null;
-          if (!inPoint || !outPoint) {
+          var stored = __subclipStoredRange(metadata);
+          if (!stored) {
             receipt.note = "Premiere created the subclip, but its stored in/out range could not be read from project metadata.";
             return __result(receipt);
           }
-          receipt.observedInSeconds = __ticksToSeconds(inPoint.frames * inPoint.frameTicks);
-          receipt.observedOutSeconds = __ticksToSeconds((outPoint.frames + 1) * outPoint.frameTicks);
-          receipt.observedInTimecode = inPoint.timecode;
-          receipt.observedOutTimecode = outPoint.timecode;
-          var tolerance = __ticksToSeconds(Math.max(inPoint.frameTicks, outPoint.frameTicks)) + 0.000001;
-          if (Math.abs(receipt.observedInSeconds - requestedInSeconds) <= tolerance && Math.abs(receipt.observedOutSeconds - requestedOutSeconds) <= tolerance) {
+          receipt.observedInSeconds = stored.inSeconds;
+          receipt.observedOutSeconds = stored.outSeconds;
+          receipt.observedInTimecode = stored.inTimecode;
+          receipt.observedOutTimecode = stored.outTimecode;
+          if (stored.mediaStartSeconds !== 0) receipt.mediaStartSeconds = stored.mediaStartSeconds;
+          // Half a media frame (or sample) per point: the nearest frame to the
+          // request passes, and a whole-frame miss (a black flash at a cut, or
+          // picture a frame out of sync with sound) does not.
+          var inTolerance = stored.inFrameSeconds / 2 + 0.000000001;
+          var outTolerance = stored.outFrameSeconds / 2 + 0.000000001;
+          if (Math.abs(receipt.observedInSeconds - requestedInSeconds) <= inTolerance && Math.abs(receipt.observedOutSeconds - requestedOutSeconds) <= outTolerance) {
             receipt.outcome = "verified";
             receipt.verified = true;
           } else {
-            receipt.note = "Premiere stored a subclip range more than one media frame from the request.";
+            receipt.note = "Premiere stored a subclip range more than half a media frame from the request.";
           }
           return __result(receipt);
         `);
@@ -1802,11 +2261,16 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         properties: {
           time_seconds: {
             type: "number",
-            description: "Time position in seconds to capture. Uses current playhead if omitted.",
+            minimum: 0,
+            description: "Time position in seconds to capture (finite, at least 0). Uses current playhead if omitted.",
           },
         },
       },
       handler: async (args: { time_seconds?: number }) => {
+        // A given time that is invalid must never fall back to the playhead frame.
+        if (args.time_seconds !== undefined && (typeof args.time_seconds !== "number" || !Number.isFinite(args.time_seconds) || args.time_seconds < 0)) {
+          return { success: false, error: "time_seconds must be a finite non-negative number; omit it to use the playhead. Nothing was captured.", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
         const captureId = randomUUID();
         const captureStartedAt = Date.now();
         const tempPath = join(tmpdir(), `mcp_frame_capture_${captureId}.png`);
@@ -1815,10 +2279,11 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           var outputPath = "${escapedPath}";
           var ticks = ${args.time_seconds !== undefined
-            ? `__secondsToTicks(${args.time_seconds}).toString()`
+            ? `__requestedTickDigits(${args.time_seconds})`
             : "null"};
 
           var res = __exportStillFrame(outputPath, ticks);
+          if (!res.ok && res.notApplied) return __error(res.error, { mutationOutcome: "not_applied", timelineChanged: false });
           if (!res.ok) return __error(res.error + " [" + res.notes.join("; ") + "]");
 
           var seq = app.project.activeSequence;
@@ -1852,7 +2317,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
               error: `Captured frame exceeds the ${MAX_CAPTURE_FRAME_BYTES}-byte inline response limit`,
             };
           }
-          const bytes = readFileSync(framePath);
+          const bytes = readBoundedRegularFile(framePath, MAX_CAPTURE_FRAME_BYTES);
           const afterRead = lstatSync(framePath);
           if (frameStat.ino !== afterRead.ino || frameStat.dev !== afterRead.dev || frameStat.size !== afterRead.size || frameStat.mtimeMs !== afterRead.mtimeMs) return { success: false, error: "CAPTURE_FILE_CHANGED: output changed while reading" };
           const hasAlpha = pngHasAlpha(bytes);
@@ -1945,13 +2410,13 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         const outputBefore = fileSnapshot(args.output_path);
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var outputFile = new File("${escapeForExtendScript(args.output_path)}");
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The OMF output directory does not exist: " + outputFile.parent);
+            return __refuse("The OMF output directory does not exist: " + outputFile.parent);
           }
           if (outputFile.exists) {
-            return __error("Refusing to treat a pre-existing OMF as a new export. Choose a new output_path or remove the existing file first.");
+            return __refuse("Refusing to treat a pre-existing OMF as a new export. Choose a new output_path or remove the existing file first.");
           }
           
           app.project.exportOMF(
@@ -1966,7 +2431,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             ${args.handle_frames ?? 1000},
             ${args.include_pan === true ? 1 : 0}
           );
-          if (!outputFile.exists) return __error("Premiere did not write the requested OMF file.");
+          if (!outputFile.exists || !(outputFile.length > 0)) return __error("Premiere did not write the requested OMF file (non-empty output required).");
           
           return __result({ exported: true, outputPath: outputFile.fsName, format: "OMF", verified: true });
         `);
@@ -1990,7 +2455,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item to encode",
+            description: "Node ID or name of the project item to encode, or the sequence ID of a sequence",
           },
           output_path: {
             type: "string",
@@ -2020,15 +2485,15 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
       }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Project item not found: ${escapeForExtendScript(args.item_id)}");
+          if (!item) return __refuse("Project item not found: ${escapeForExtendScript(args.item_id)}");
           var savedProjectPath = "";
           try { savedProjectPath = String(app.project.path || ""); } catch (projectPathError) { savedProjectPath = ""; }
           if (!savedProjectPath || savedProjectPath === "undefined") {
-            return __error("Save the Premiere project to a real .prproj path before AME handoff. Unsaved or scratch projects make Adobe Media Encoder resolve a Same as Project output token against a disposable folder.");
+            return __refuse("Save the Premiere project to a real .prproj path before AME handoff. Unsaved or scratch projects make Adobe Media Encoder resolve a Same as Project output token against a disposable folder.");
           }
           var outputFile = new File("${escapeForExtendScript(args.output_path)}");
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The requested AME output directory does not exist: " + outputFile.parent);
+            return __refuse("The requested AME output directory does not exist: " + outputFile.parent);
           }
           
           app.encoder.launchEncoder();
@@ -2115,15 +2580,15 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
 
         const script = buildToolScript(`
           var inputFile = new File("${escapeForExtendScript(args.input_path)}");
-          if (!inputFile.exists) return __error("Input file does not exist: " + inputFile.fsName);
+          if (!inputFile.exists) return __refuse("Input file does not exist: " + inputFile.fsName);
           var savedProjectPath = "";
           try { savedProjectPath = String(app.project.path || ""); } catch (projectPathError) { savedProjectPath = ""; }
           if (!savedProjectPath || savedProjectPath === "undefined") {
-            return __error("Save the Premiere project to a real .prproj path before AME handoff. Unsaved or scratch projects make Adobe Media Encoder resolve a Same as Project output token against a disposable folder.");
+            return __refuse("Save the Premiere project to a real .prproj path before AME handoff. Unsaved or scratch projects make Adobe Media Encoder resolve a Same as Project output token against a disposable folder.");
           }
           var outputFile = new File("${escapeForExtendScript(args.output_path)}");
           if (!outputFile.parent || !outputFile.parent.exists) {
-            return __error("The requested AME output directory does not exist: " + outputFile.parent);
+            return __refuse("The requested AME output directory does not exist: " + outputFile.parent);
           }
           app.encoder.launchEncoder();
           
@@ -2133,7 +2598,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
           srcOut.seconds = ${outSeconds};
           var removeUponCompletion = ${args.remove_on_completion !== false ? "true" : "false"};
           var presetFile = new File("${escapeForExtendScript(args.preset_path)}");
-          if (!presetFile.exists) return __error("AME preset file does not exist: " + presetFile.fsName);
+          if (!presetFile.exists) return __refuse("AME preset file does not exist: " + presetFile.fsName);
 
           // Documented signature (live 25.2): encodeFile(input, output, preset,
           // removeUponCompletion, [startTime, stopTime]) with Time objects. The
@@ -2174,7 +2639,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           action: {
             type: "string",
@@ -2259,13 +2724,13 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
         const autoDiscovered = presetPath !== args.preset_path;
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           var action = "${args.action}";
 
           if (action === "create") {
             ${!args.output_path
-              ? `return __error("output_path is required for the 'create' action");`
+              ? `return __error("output_path is required for the 'create' action", { mutationOutcome: "not_applied", timelineChanged: false });`
               : `var outputPath = "${escapeForExtendScript(args.output_path)}";
                  var presetPath = "${escapeForExtendScript(presetPath ?? "")}";
 
@@ -2295,7 +2760,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
           } else if (action === "attach") {
             ${args.proxy_path
               ? `var attachPath = "${escapeForExtendScript(args.proxy_path)}";
-                 if (!new File(attachPath).exists) return __error("Proxy file does not exist: " + attachPath);
+                 if (!new File(attachPath).exists) return __error("Proxy file does not exist: " + attachPath, { mutationOutcome: "not_applied", timelineChanged: false });
                  var attached = item.attachProxy(attachPath, 0);
                  if (!attached) {
                    var mediaPath = "";
@@ -2306,13 +2771,13 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
                  try { proxyReadback = String(item.getProxyPath()); } catch (eProxyPath) {}
                  if (!item.hasProxy()) return __error("attachProxy() returned true but the item reports no proxy");
                  return __result({ action: "attach", item: item.name, proxyPath: proxyReadback || attachPath, attached: true, verified: true });`
-              : `return __error("proxy_path is required for attach action");`
+              : `return __error("proxy_path is required for attach action", { mutationOutcome: "not_applied", timelineChanged: false });`
             }
           } else if (action === "toggle") {
             // Proxy display is an application setting: app.getEnableProxies()/setEnableProxies()
             // (live 25.2; app.project.isProxyEnabled does not exist).
             if (typeof app.getEnableProxies !== "function" || typeof app.setEnableProxies !== "function") {
-              return __error("This Premiere build does not expose app.getEnableProxies/setEnableProxies; toggle proxies in the Program Monitor.");
+              return __error("This Premiere build does not expose app.getEnableProxies/setEnableProxies; toggle proxies in the Program Monitor.", { mutationOutcome: "not_applied", timelineChanged: false });
             }
             var requestedEnabled = ${args.enabled === undefined ? "null" : args.enabled ? "true" : "false"};
             var wasEnabled = Number(app.getEnableProxies()) === 1;
@@ -2337,7 +2802,7 @@ export function getExportTools(bridgeOptions: BridgeOptions) {
             });
           }
 
-          return __error("Unknown proxy action: " + action);
+          return __error("Unknown proxy action: " + action, { mutationOutcome: "not_applied", timelineChanged: false });
         `);
         const result = await sendCommand(script, bridgeOptions);
         const failure = result as { success: boolean; data?: { proxyPath?: string; mediaPath?: string } };

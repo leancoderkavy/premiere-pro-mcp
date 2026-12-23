@@ -1,3 +1,4 @@
+import { pointUnitsError } from "./point-units.js";
 import { setProjectItemStartTime } from "./project-item-start-time.js";
 import {
   buildToolScript,
@@ -6,6 +7,11 @@ import {
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
 import { describePresetFolder } from "./encoder-formats.js";
 import { rippleTimeoutMs } from "./ripple-timeout.js";
+import { DEFAULT_QE_BATCH_SIZE, QE_BATCH_SIZE_ENV, resolveQeBatchSize } from "./qe-batch-size.js";
+
+// QE undo can hit the same native ExtendScript stack limit as structural QE
+// edits. Each bridge command gets a fresh native invocation.
+export const QE_UNDO_STEPS_PER_COMMAND = DEFAULT_QE_BATCH_SIZE;
 
 /**
  * Premiere's audio `Volume > Level` property is NOT in decibels. It is a
@@ -158,11 +164,11 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const exclusive = targeted && args.exclusive !== false;
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var tracks = ${isVideo ? "seq.videoTracks" : "seq.audioTracks"};
           var requestedIndex = ${args.track_index};
-          if (requestedIndex >= tracks.numTracks) return __error("Track index out of range");
+          if (requestedIndex >= tracks.numTracks) return __refuse("Track index out of range");
 
           var track = tracks[requestedIndex];
           var untargeted = [];
@@ -227,7 +233,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           ${TARGET_READBACK_SOURCE}
           var video = __readTargetStates(seq.videoTracks);
@@ -273,7 +279,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const targeted = args.targeted === true;
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           ${TARGET_READBACK_SOURCE}
           var count = 0;
@@ -335,10 +341,10 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         if (!Number.isSafeInteger(args.track_index) || args.track_index < 0) return { success: false, error: "track_index must be a non-negative integer." };
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var tracks = ${args.track_type === "video" ? "seq.videoTracks" : "seq.audioTracks"};
-          if (${args.track_index} >= tracks.numTracks) return __error("Track index out of range");
+          if (${args.track_index} >= tracks.numTracks) return __refuse("Track index out of range");
 
           var track = tracks[${args.track_index}];
           var oldName = track.name;
@@ -374,10 +380,10 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { track_type: string; track_index: number }) => {
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var tracks = ${args.track_type === "video" ? "seq.videoTracks" : "seq.audioTracks"};
-          if (${args.track_index} >= tracks.numTracks) return __error("Track index out of range");
+          if (${args.track_index} >= tracks.numTracks) return __refuse("Track index out of range");
 
           var track = tracks[${args.track_index}];
           var info = {
@@ -444,11 +450,11 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { time_seconds?: number; track_type?: string }) => {
         const trackType = args.track_type === "video" || args.track_type === "audio" ? args.track_type : "both";
         const cutTime = args.time_seconds !== undefined
-          ? `var ticks = __secondsToTicks(${args.time_seconds}).toString();`
+          ? `var ticks = __secondsToTickDigits(${args.time_seconds});`
           : `var ticks = seq.getPlayerPosition().ticks;`;
         const preflightScript = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           ${cutTime}
           function __trackSpans(domTrack, tickValue) {
             var point = parseFloat(tickValue);
@@ -469,12 +475,12 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           app.enableQE();
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var qeSeq = qe.project.getActiveSequence();
           ${
             args.time_seconds !== undefined
-              ? `var ticks = __secondsToTicks(${args.time_seconds}).toString();`
+              ? `var ticks = __secondsToTickDigits(${args.time_seconds});`
               : `var ticks = seq.getPlayerPosition().ticks;`
           }
 
@@ -495,7 +501,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var eligible = 0;
           var failures = [];
           var __snapFrameTicks = parseFloat(seq.timebase);
-          if (isFinite(__snapFrameTicks) && __snapFrameTicks > 0) ticks = String(Math.round(parseFloat(ticks) / __snapFrameTicks) * __snapFrameTicks);
+          if (isFinite(__snapFrameTicks) && __snapFrameTicks > 0) ticks = __tickDigits(Math.round(parseFloat(ticks) / __snapFrameTicks) * __snapFrameTicks);
+          else ticks = __tickDigits(ticks);
+          if (!ticks) return __refuse("Razor time is not a valid non-negative tick value; nothing was changed.");
           var linkGroups = __captureLinkGroupsAt(seq, ticks);
 
           // QE razor() expects a timecode string in the sequence's display format.
@@ -588,11 +596,12 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           start_seconds: {
             type: "number",
-            description: "New start time in seconds",
+            minimum: 0,
+            description: "New start time in seconds (finite, at least 0)",
           },
         },
         required: ["item_id", "start_seconds"],
@@ -608,7 +617,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           clear_in: {
             type: "boolean",
@@ -630,17 +639,88 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const clearOut = args.clear_out !== false;
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
 
           function __markSeconds(time) { return time && typeof time.seconds === "number" && isFinite(time.seconds) ? time.seconds : NaN; }
+          // Project-item marks can create an undo entry without changing a
+          // sequence. Keep this bounded snapshot separate from mark readback.
+          function __timelineSnapshot() {
+            try {
+              var sequence = app.project.activeSequence;
+              if (!sequence || !sequence.videoTracks || !sequence.audioTracks) return null;
+              if (sequence.sequenceID === undefined || sequence.sequenceID === null) return null;
+              function part(value) {
+                var text = String(value);
+                return text.length <= 4096 ? text.length + ":" + text : null;
+              }
+              var sequenceId = part(sequence.sequenceID);
+              if (sequenceId === null) return null;
+              var parts = [sequenceId], seen = 0;
+              function count(collection) {
+                var value = collection && collection.numItems;
+                return typeof value === "number" && isFinite(value) && value >= 0 && Math.floor(value) === value && value <= 10000 ? value : null;
+              }
+              function ticks(time) {
+                if (!time || time.ticks === undefined || time.ticks === null || String(time.ticks) === "" || !isFinite(Number(time.ticks))) return null;
+                return part(time.ticks);
+              }
+              function addTracks(tracks, type) {
+                if (!tracks || typeof tracks.numTracks !== "number" || !isFinite(tracks.numTracks) || Math.floor(tracks.numTracks) !== tracks.numTracks || tracks.numTracks < 0 || tracks.numTracks > 200) throw new Error("unreadable tracks");
+                for (var ti = 0; ti < tracks.numTracks; ti++) {
+                  var track = tracks[ti];
+                  var clipCount = track && count(track.clips), transitionCount = track && count(track.transitions);
+                  if (!track || clipCount === null || transitionCount === null) throw new Error("unreadable track");
+                  parts.push(type + ":" + ti + ":" + clipCount + ":" + transitionCount);
+                  for (var ci = 0; ci < clipCount; ci++) {
+                    if (++seen > 10000) throw new Error("snapshot limit");
+                    var timelineClip = track.clips[ci];
+                    var clipStart = timelineClip && ticks(timelineClip.start), clipEnd = timelineClip && ticks(timelineClip.end), clipIn = timelineClip && ticks(timelineClip.inPoint), clipOut = timelineClip && ticks(timelineClip.outPoint);
+                    if (!timelineClip || timelineClip.nodeId === undefined || timelineClip.nodeId === null || clipStart === null || clipEnd === null || clipIn === null || clipOut === null) throw new Error("unreadable clip");
+                    var clipId = part(timelineClip.nodeId);
+                    if (clipId === null) throw new Error("unreadable clip");
+                    parts.push("c:" + clipId + ":" + clipStart + ":" + clipEnd + ":" + clipIn + ":" + clipOut);
+                  }
+                  for (var ri = 0; ri < transitionCount; ri++) {
+                    if (++seen > 10000) throw new Error("snapshot limit");
+                    var transition = track.transitions[ri];
+                    var transitionStart = transition && ticks(transition.start), transitionEnd = transition && ticks(transition.end);
+                    if (!transition || transitionStart === null || transitionEnd === null) throw new Error("unreadable transition");
+                    var transitionId = part(transition.nodeId === undefined || transition.nodeId === null ? "" : transition.nodeId);
+                    var transitionType = part(transition.type === undefined || transition.type === null ? "" : transition.type);
+                    if (transitionId === null || transitionType === null) throw new Error("unreadable transition");
+                    parts.push("r:" + transitionId + ":" + transitionType + ":" + transitionStart + ":" + transitionEnd);
+                  }
+                }
+              }
+              addTracks(sequence.videoTracks, "v"); addTracks(sequence.audioTracks, "a");
+              return parts.join("|");
+            } catch (snapshotError) { return null; }
+          }
           var mediaDuration = NaN;
           var stillImage = false;
           var durationTolerance = 0.001;
+          var durationEvidence = null;
+          var xmpFrameTolerance = 0.001;
+          var xmpFrameRateEvidence = null;
           try {
             var packet = item.getProjectMetadata();
             var typeMatch = typeof packet === "string" ? /<premierePrivateProjectMetaData:Column.Intrinsic.MediaType[^>]*>([\\s\\S]*?)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaType>/.exec(packet) : null;
             stillImage = !!typeMatch && typeMatch[1].replace(/<[^>]*>/g, "").replace(/^\\s+|\\s+$/g, "") === "Still Image";
             var durationMatch = typeof packet === "string" ? /<premierePrivateProjectMetaData:Column.Intrinsic.MediaDuration[^>]*>([^<]+)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaDuration>/.exec(packet) : null;
+            var timebaseMatch = typeof packet === "string" ? /<premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase[^>]*>([0-9]+(?:\\.[0-9]+)?)\\s+(Hz|fps)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase>/.exec(packet) : null;
+            // MediaTimebase remains useful frame-rate evidence even when its
+            // companion MediaDuration is absent or malformed. XMP scale is a
+            // time unit, not evidence of the source's frame duration.
+            if (timebaseMatch && timebaseMatch[2] === "fps") {
+              var xmpLabelRate = Number(timebaseMatch[1]);
+              var xmpNominal = Math.round(xmpLabelRate);
+              if (isFinite(xmpLabelRate) && xmpNominal > 0 && xmpNominal <= 240) {
+                var xmpFractional = Math.abs(xmpLabelRate - xmpNominal) > 0.001;
+                var xmpExactRate = xmpFractional ? xmpNominal * 1000 / 1001 : xmpNominal;
+                xmpFrameTolerance = 1 / xmpExactRate;
+                xmpFrameRateEvidence = "projectMetadataMediaTimebase";
+              }
+            }
             // MediaDuration is timecode at the nominal rate: 00:02:55:04 at "23.98 fps"
             // is 4204 frames of 1001/24000 s, and 29.97 media can use drop-frame
             // timecode (00;05;26;11). Audio uses samples at the Hz rate.
@@ -648,13 +728,13 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var dropFrame = timecode.indexOf(";") >= 0;
             var parts = timecode ? timecode.split(/[:;]/) : [];
             if (parts.length === 4 && /^\\d{2}$/.test(parts[0]) && /^\\d{2}$/.test(parts[1]) && /^\\d{2}$/.test(parts[2]) && /^\\d+$/.test(parts[3]) && Number(parts[1]) < 60 && Number(parts[2]) < 60) {
-              var timebaseMatch = /<premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase[^>]*>([0-9]+(?:\\.[0-9]+)?)\\s+(Hz|fps)<\\/premierePrivateProjectMetaData:Column.Intrinsic.MediaTimebase>/.exec(packet);
               var wholeSeconds = Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
               if (timebaseMatch && parts[3].length >= 4 && timebaseMatch[2] === "Hz" && !dropFrame) {
                 var sampleRate = Number(timebaseMatch[1]);
                 if (isFinite(sampleRate) && sampleRate > 0 && Number(parts[3]) < sampleRate) {
                   durationTolerance = 1 / sampleRate;
                   mediaDuration = wholeSeconds + Number(parts[3]) / sampleRate;
+                  durationEvidence = "projectMetadata";
                 }
               } else if (timebaseMatch && parts[3].length === 2 && timebaseMatch[2] === "fps") {
                 var labelRate = Number(timebaseMatch[1]);
@@ -670,12 +750,60 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
                   if (!dropFrame || (fractional && nominal % 30 === 0)) {
                     durationTolerance = 1 / exactRate;
                     mediaDuration = frames / exactRate;
+                    durationEvidence = "projectMetadata";
                   }
                 }
               }
             }
           } catch (durationReadError) {}
+          // ProjectItem.getXMPMetadata() is a separate documented metadata
+          // surface. Its Dynamic Media duration is an independent full-source
+          // range, not the mutable source Out mark. Read value and scale only
+          // from duration itself or its direct xmpDM children; never borrow a
+          // field from a nested RDF resource. XMP scale is never a tolerance.
+          if (!isFinite(mediaDuration)) try {
+            var xmp = String(item.getXMPMetadata() || "");
+            if (xmp.length <= 1000000) {
+              var xmpDuration = /<xmpDM:duration\\b([^>]*)>([\\s\\S]*?)<\\/xmpDM:duration\\s*>/i.exec(xmp);
+              var xmpDurationAttributes = xmpDuration ? xmpDuration[1] : (/<xmpDM:duration\\b([^>]*)\\/\\s*>/i.exec(xmp) || ["", ""])[1];
+              var xmpDurationBody = xmpDuration ? xmpDuration[2] : "";
+              function __xmpDurationField(name) {
+                var attribute = new RegExp("\\\\bxmpDM:" + name + "\\\\s*=\\\\s*['\\\"]\\\\s*([^'\\\"]+?)\\\\s*['\\\"]", "i").exec(xmpDurationAttributes);
+                if (attribute) return attribute[1];
+                var tag = /<\\/?([A-Za-z_][\\w.-]*(?::[A-Za-z_][\\w.-]*)?)(?:\\s[^>]*)?>/g;
+                var depth = 0, token, tokenText, tokenName, tail, directValue;
+                while ((token = tag.exec(xmpDurationBody))) {
+                  tokenText = token[0]; tokenName = String(token[1]).toLowerCase();
+                  if (/^<\\//.test(tokenText)) { if (depth > 0) depth--; continue; }
+                  if (depth === 0 && tokenName === ("xmpdm:" + name).toLowerCase() && !/\\/\\s*>$/.test(tokenText)) {
+                    tail = xmpDurationBody.slice(tag.lastIndex);
+                    directValue = new RegExp("^\\\\s*([^<]+?)\\\\s*<\\\\/xmpDM:" + name + "\\\\s*>", "i").exec(tail);
+                    if (directValue) return directValue[1];
+                  }
+                  if (!/\\/\\s*>$/.test(tokenText)) depth++;
+                }
+                return null;
+              }
+              var scale = __xmpDurationField("scale");
+              var value = __xmpDurationField("value");
+              var rational = scale ? /^\\s*([0-9]+)\\s*\\/\\s*([0-9]+)\\s*$/.exec(scale) : null;
+              var integer = value ? /^\\s*([0-9]+)\\s*$/.exec(value) : null;
+              if (rational && integer) {
+                var scaleNumerator = Number(rational[1]), scaleDenominator = Number(rational[2]), durationUnits = Number(integer[1]);
+                if (isFinite(scaleNumerator) && isFinite(scaleDenominator) && isFinite(durationUnits) && scaleNumerator > 0 && scaleDenominator > 0 && durationUnits > 0 && scaleNumerator <= 1000000 && scaleDenominator <= 1000000000 && durationUnits <= 1000000000000) {
+                  var xmpDurationSeconds = durationUnits * scaleNumerator / scaleDenominator;
+                  if (isFinite(xmpDurationSeconds) && xmpDurationSeconds > 0) {
+                    mediaDuration = xmpDurationSeconds;
+                    durationTolerance = xmpFrameTolerance;
+                    durationEvidence = "xmpDynamicMedia";
+                  }
+                }
+              }
+            }
+          } catch (xmpDurationReadError) {}
+          var inBefore = __markSeconds(item.getInPoint(4));
           var outBefore = __markSeconds(item.getOutPoint(4));
+          var timelineBefore = __timelineSnapshot();
           var inAfter = NaN, outAfter = NaN;
           try {
             ${clearIn ? `item.clearInPoint();` : ""}
@@ -685,15 +813,18 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           } catch (markError) {
             return __error("Mark clearing was attempted but the result could not be read. Inspect the marks before retrying.", { outcome: "committed_unverified", verified: false, marksChanged: null });
           }
+          var timelineAfter = __timelineSnapshot();
+          var timelineChanged = timelineBefore !== null && timelineAfter !== null ? timelineBefore !== timelineAfter : null;
+          var marksChanged = (isFinite(inBefore) && isFinite(inAfter) && inBefore !== inAfter) || (isFinite(outBefore) && isFinite(outAfter) && outBefore !== outAfter);
           var unverifiedFields = [];
           var messages = [];
           ${clearIn ? `if (!(Math.abs(inAfter) < 0.0005)) unverifiedFields.push("inPoint");
           messages.push(!isFinite(inAfter) ? "In could not be independently verified" : Math.abs(inAfter) < 0.0005 ? "In cleared to 0 s" : "Premiere kept the In point at " + inAfter + " s");` : ""}
           ${clearOut ? `var outVerified = isFinite(outAfter) && isFinite(mediaDuration) && Math.abs(outAfter - mediaDuration) <= durationTolerance;
           if (!outVerified) unverifiedFields.push("outPoint");
-          messages.push(outVerified ? "Out cleared to " + outAfter + " s" : (stillImage ? (isFinite(mediaDuration) ? "Premiere kept the still-image Out at " + outAfter + " s instead of its full duration " + mediaDuration + " s" : "Still-image Out cannot be independently verified: this item exposes no readable still duration") : "Out could not be independently verified against MediaDuration and MediaTimebase"));` : ""}
-          if (unverifiedFields.length) return __error(messages.join("; ") + "; inspect the marks before retrying.", { item: item.name, inSeconds: inAfter, outSeconds: outAfter, outcome: "committed_unverified", verified: false, marksChanged: null, unverifiedFields: unverifiedFields, stillImage: stillImage });
-          return __result({ item: item.name, clearedIn: ${clearIn}, clearedOut: ${clearOut}, inSeconds: inAfter, outSeconds: outAfter, stillImage: stillImage, verified: true });
+          messages.push(outVerified ? "Out cleared to " + outAfter + " s" : (stillImage ? (isFinite(mediaDuration) ? "Premiere kept the still-image Out at " + outAfter + " s instead of its full duration " + mediaDuration + " s" : "Still-image Out cannot be independently verified: this item exposes no readable still duration") : "Out could not be independently verified against MediaDuration, MediaTimebase, or XMP duration"));` : ""}
+          if (unverifiedFields.length) return __error(messages.join("; ") + (marksChanged ? "; marks changed; inspect them before any further write." : "; inspect the marks before retrying."), { item: item.name, inSeconds: inAfter, outSeconds: outAfter, outcome: "committed_unverified", verified: false, marksChanged: marksChanged, timelineChanged: timelineChanged, timelineSnapshotVerified: timelineChanged === false, unverifiedFields: unverifiedFields, stillImage: stillImage, outVerificationEvidence: durationEvidence, outVerificationFrameRateEvidence: xmpFrameRateEvidence });
+          return __result({ item: item.name, clearedIn: ${clearIn}, clearedOut: ${clearOut}, inSeconds: inAfter, outSeconds: outAfter, stillImage: stillImage, verified: true, marksChanged: marksChanged, timelineChanged: timelineChanged, outVerificationEvidence: durationEvidence, outVerificationFrameRateEvidence: xmpFrameRateEvidence });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -701,13 +832,13 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
     set_item_in_out: {
       description:
-        "Set in and/or out points on a project item in the project panel (marks source range for editing). Premiere snaps video marks to the media's own frame grid, so a mark is verified within one media frame and the result reports requested and applied seconds.",
+        "Set in and/or out points on a project item in the project panel (marks source range for editing). Premiere floors video marks to the media's own frame grid, so a mark is verified when it lands on the frame the request floors to (an exact frame boundary keeps its own frame); the result reports requested and applied seconds.",
       parameters: {
         type: "object" as const,
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item",
+            description: "Node ID or name of the project item, or the sequence ID of a sequence",
           },
           in_seconds: {
             type: "number",
@@ -740,9 +871,10 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const mediaType = args.media_type ?? 4;
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Item not found");
+          if (!item) return __refuse("Item not found");
+          var markMediaType = __markMediaTypeForItem(item, ${mediaType});
 
-          var originalMarks = __itemMarksForRestore(item, ${mediaType});
+          var originalMarks = __itemMarksForRestore(item, markMediaType);
           if (!originalMarks) return __error("Project-item marks could not be read reliably for restoration; nothing was changed.");
           var hadOriginalIn = true, hadOriginalOut = true;
           var originalInSeconds = originalMarks.inSeconds, originalOutSeconds = originalMarks.outSeconds;
@@ -750,32 +882,23 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
           function restoreOriginalMarks() {
             try {
-              if (hadOriginalIn) item.setInPoint(originalInSeconds, ${mediaType});
-              if (hadOriginalOut) item.setOutPoint(originalOutSeconds, ${mediaType});
+              if (hadOriginalIn) item.setInPoint(originalInSeconds, markMediaType);
+              if (hadOriginalOut) item.setOutPoint(originalOutSeconds, markMediaType);
             } catch (restoreErr) {}
           }
 
           function marksRestored() {
-            var restoredIn = item.getInPoint(${mediaType});
-            var restoredOut = item.getOutPoint(${mediaType});
+            var restoredIn = item.getInPoint(markMediaType);
+            var restoredOut = item.getOutPoint(markMediaType);
             return (!hadOriginalIn || (restoredIn && String(restoredIn.ticks) === originalInTicks))
               && (!hadOriginalOut || (restoredOut && String(restoredOut.ticks) === originalOutTicks));
           }
 
           // Live 26.5.2: Premiere floors video marks to the media's own frame grid
           // (0.5 s on 23.976 media reads back as 11 frames, 0.4588 s) and audio
-          // marks to its samples, so accept a mark within one media frame.
-          var markToleranceSeconds = 0.000001;
-          if (${mediaType} !== 2) {
-            try {
-              var mediaFps = parseFloat(item.getFootageInterpretation().frameRate);
-              if (mediaFps > 0) markToleranceSeconds = 1 / mediaFps;
-            } catch (rateErr) {}
-          } else {
-            markToleranceSeconds = 0.0005;
-          }
+          // marks to its samples, so a mark verifies on the frame the request floors to.
           function markMatches(observed, requestedSeconds) {
-            return !!observed && isFinite(Number(observed.seconds)) && Math.abs(Number(observed.seconds) - requestedSeconds) < markToleranceSeconds;
+            return __requestedMarkMatches(item, markMediaType, observed, requestedSeconds);
           }
           function failAfterMarkUpdate(message) {
             restoreOriginalMarks();
@@ -789,13 +912,13 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             args.in_seconds !== undefined
               ? `
           var inTime = new Time();
-          inTime.seconds = ${args.in_seconds};
+          inTime.seconds = __requestedMarkWriteSeconds(item, markMediaType, ${args.in_seconds});
           try {
-            item.setInPoint(inTime.seconds, ${mediaType});
+            item.setInPoint(inTime.seconds, markMediaType);
           } catch (setInErr) {
             return failAfterMarkUpdate("Premiere rejected the requested project-item in point (" + setInErr.toString() + ").");
           }
-          var observedIn = item.getInPoint(${mediaType});
+          var observedIn = item.getInPoint(markMediaType);
           if (!markMatches(observedIn, ${args.in_seconds})) {
             return failAfterMarkUpdate("Premiere did not apply the requested project-item in point.");
           }
@@ -807,13 +930,13 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             args.out_seconds !== undefined
               ? `
           var outTime = new Time();
-          outTime.seconds = ${args.out_seconds};
+          outTime.seconds = __requestedMarkWriteSeconds(item, markMediaType, ${args.out_seconds});
           try {
-            item.setOutPoint(outTime.seconds, ${mediaType});
+            item.setOutPoint(outTime.seconds, markMediaType);
           } catch (setOutErr) {
             return failAfterMarkUpdate("Premiere rejected the requested project-item out point (" + setOutErr.toString() + ").");
           }
-          var observedOut = item.getOutPoint(${mediaType});
+          var observedOut = item.getOutPoint(markMediaType);
           if (!markMatches(observedOut, ${args.out_seconds})) {
             return failAfterMarkUpdate("Premiere did not apply the requested project-item out point.");
           }
@@ -825,10 +948,11 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             item: item.name,
             inSet: ${args.in_seconds !== undefined},
             outSet: ${args.out_seconds !== undefined},
-            verified: true
+            verified: true,
+            mediaType: markMediaType
           };
-          ${args.in_seconds !== undefined ? `marksResult.requestedInSeconds = ${args.in_seconds}; marksResult.appliedInSeconds = Number(item.getInPoint(${mediaType}).seconds);` : ""}
-          ${args.out_seconds !== undefined ? `marksResult.requestedOutSeconds = ${args.out_seconds}; marksResult.appliedOutSeconds = Number(item.getOutPoint(${mediaType}).seconds);` : ""}
+          ${args.in_seconds !== undefined ? `marksResult.requestedInSeconds = ${args.in_seconds}; marksResult.appliedInSeconds = Number(item.getInPoint(markMediaType).seconds);` : ""}
+          ${args.out_seconds !== undefined ? `marksResult.requestedOutSeconds = ${args.out_seconds}; marksResult.appliedOutSeconds = Number(item.getOutPoint(markMediaType).seconds);` : ""}
           return __result(marksResult);
         `);
         return sendCommand(script, bridgeOptions);
@@ -859,7 +983,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       }) => {
         const script = buildToolScript(`
           var sourceFile = new File("${escapeForExtendScript(args.first_file_path)}");
-          if (!sourceFile.exists) return __error("The first image file does not exist: " + sourceFile.fsName);
+          if (!sourceFile.exists) return __refuse("The first image file does not exist: " + sourceFile.fsName);
           var targetBin = app.project.rootItem;
           ${
             args.target_bin
@@ -901,29 +1025,32 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
     set_clip_position: {
       description:
-        "Set the Position property on a video clip's Motion effect using English or measured Spanish built-in names, then read it back. Values are in pixels.",
+        "Set the Position property on a video clip's Motion effect using English or measured Spanish built-in names, then read it back. Values default to pixels; explicit normalized values are fractions from 0 to 1. Omitted units with a 0–1 pair keeps pixels and adds a warning.",
       parameters: {
         type: "object" as const,
         properties: {
+          units: { type: "string", enum: ["pixels", "normalized"], description: "Coordinate units; defaults to pixels for compatibility. normalized means 0–1 fractions of the sequence frame for Position or source frame for Anchor Point." },
           node_id: {
             type: "string",
             description: "Node ID of the clip",
           },
           x: {
             type: "number",
-            description: "X position in sequence pixels (converted to Premiere's normalized Position when the host stores it that way)",
+            description: "X position in the selected units: sequence pixels by default, or normalized 0–1 fractions.",
           },
           y: {
             type: "number",
-            description: "Y position in sequence pixels (converted to Premiere's normalized Position when the host stores it that way)",
+            description: "Y position in the selected units: sequence pixels by default, or normalized 0–1 fractions.",
           },
         },
         required: ["node_id", "x", "y"],
       },
-      handler: async (args: { node_id: string; x: number; y: number }) => {
+      handler: async (args: { node_id: string; x: number; y: number; units?: "pixels" | "normalized" }) => {
+        const invalid = pointUnitsError(args.units, args.x, args.y);
+        if (invalid) return { success: false, error: invalid };
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var set = false;
@@ -932,13 +1059,13 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
               for (var p = 0; p < clip.components[i].properties.numItems; p++) {
                 if (__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Position")) {
                   var pointProp = clip.components[i].properties[p];
-                  var pointScale = __motionPointScale(pointProp, __sequenceFrameSize(app.project.activeSequence));
+                  var pointScale = __motionPointScale(pointProp, __sequenceFrameSize(app.project.activeSequence), "${escapeForExtendScript(args.units ?? "pixels")}");
                   if (!pointScale) return __error("The sequence frame size is unreadable, so pixels cannot be converted to Premiere's normalized position; nothing was changed.");
                   var written = [${args.x} * pointScale.x, ${args.y} * pointScale.y];
                   pointProp.setValue(written, true);
                   var readBack = pointProp.getValue();
-                  if (!readBack || readBack.length < 2 || Math.abs(readBack[0] - written[0]) > 1e-4 * (pointScale.normalized ? 1 : 1000) || Math.abs(readBack[1] - written[1]) > 1e-4 * (pointScale.normalized ? 1 : 1000)) {
-                    return __error("Premiere did not apply the requested position; read back " + readBack + ".");
+                  if (!readBack || readBack.length < 2 || typeof readBack[0] !== "number" || typeof readBack[1] !== "number" || !isFinite(readBack[0]) || !isFinite(readBack[1]) || Math.abs(readBack[0] - written[0]) > 1e-4 * (pointScale.normalized ? 1 : 1000) || Math.abs(readBack[1] - written[1]) > 1e-4 * (pointScale.normalized ? 1 : 1000)) {
+                    return __error("Premiere did not apply the requested position; read back " + readBack + ". Inspect before retrying.", { verified: false, outcome: "committed_unverified", timelineChanged: null, mutationAttempted: true });
                   }
                   set = { normalized: pointScale.normalized, value: [readBack[0], readBack[1]] };
                   break;
@@ -948,7 +1075,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             }
           }
           if (!set) return __error("Could not set position");
-          return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized });
+          return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized, units: "${escapeForExtendScript(args.units ?? "pixels")}", warning: __pointUnitsWarning(${args.x}, ${args.y}, ${args.units !== undefined}, app.project.activeSequence) });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -974,7 +1101,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { node_id: string; scale: number }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var motion = null;
@@ -1012,7 +1139,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         if (typeof args.degrees !== "number" || !Number.isFinite(args.degrees)) return { success: false, error: "degrees must be a finite number." };
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           ${clipParamScript("AE.ADBE Motion", "Motion", "Rotation")}
 
           var clip = result.clip;
@@ -1030,44 +1157,47 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
 
     set_clip_anchor_point: {
       description:
-        "Set the Anchor Point property on a video clip's Motion effect.",
+        "Set and read back Motion Anchor Point in source-frame pixels by default, or explicit normalized 0–1 source-frame fractions. Omitted units with a 0–1 pair keeps pixels and adds a warning.",
       parameters: {
         type: "object" as const,
         properties: {
+          units: { type: "string", enum: ["pixels", "normalized"], description: "Coordinate units; defaults to pixels for compatibility. normalized means 0–1 fractions of the sequence frame for Position or source frame for Anchor Point." },
           node_id: {
             type: "string",
             description: "Node ID of the clip",
           },
           x: {
             type: "number",
-            description: "Anchor point X in pixels",
+            description: "Anchor point X in selected units: source-frame pixels by default or normalized 0–1 fractions.",
           },
           y: {
             type: "number",
-            description: "Anchor point Y in pixels",
+            description: "Anchor point Y in selected units: source-frame pixels by default or normalized 0–1 fractions.",
           },
         },
         required: ["node_id", "x", "y"],
       },
-      handler: async (args: { node_id: string; x: number; y: number }) => {
+      handler: async (args: { node_id: string; x: number; y: number; units?: "pixels" | "normalized" }) => {
+        const invalid = pointUnitsError(args.units, args.x, args.y);
+        if (invalid) return { success: false, error: invalid };
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var set = false;
           for (var i = 0; i < clip.components.numItems; i++) {
-            if (clip.components[i].displayName === "Motion") {
+            if (clip.components[i].matchName === "AE.ADBE Motion" || clip.components[i].displayName === "Motion") {
               for (var p = 0; p < clip.components[i].properties.numItems; p++) {
-                if (clip.components[i].properties[p].displayName === "Anchor Point") {
+                if (__videoIntrinsicPropertyMatches(clip.components[i].properties[p], "Anchor Point")) {
                   var pointProp = clip.components[i].properties[p];
-                  var pointScale = __motionPointScale(pointProp, __clipSourceFrameSize(clip, app.project.activeSequence));
+                  var pointScale = __motionPointScale(pointProp, __clipSourceFrameSize(clip, app.project.activeSequence), "${escapeForExtendScript(args.units ?? "pixels")}");
                   if (!pointScale) return __error("The source frame size is unreadable, so pixels cannot be converted to Premiere's normalized anchor point; nothing was changed.");
                   var written = [${args.x} * pointScale.x, ${args.y} * pointScale.y];
                   pointProp.setValue(written, true);
                   var readBack = pointProp.getValue();
-                  if (!readBack || readBack.length < 2 || Math.abs(readBack[0] - written[0]) > 1e-4 * (pointScale.normalized ? 1 : 1000) || Math.abs(readBack[1] - written[1]) > 1e-4 * (pointScale.normalized ? 1 : 1000)) {
-                    return __error("Premiere did not apply the requested anchor point; read back " + readBack + ".");
+                  if (!readBack || readBack.length < 2 || typeof readBack[0] !== "number" || typeof readBack[1] !== "number" || !isFinite(readBack[0]) || !isFinite(readBack[1]) || Math.abs(readBack[0] - written[0]) > 1e-4 * (pointScale.normalized ? 1 : 1000) || Math.abs(readBack[1] - written[1]) > 1e-4 * (pointScale.normalized ? 1 : 1000)) {
+                    return __error("Premiere did not apply the requested anchor point; read back " + readBack + ". Inspect before retrying.", { verified: false, outcome: "committed_unverified", timelineChanged: null, mutationAttempted: true });
                   }
                   set = { normalized: pointScale.normalized, value: [readBack[0], readBack[1]] };
                   break;
@@ -1077,7 +1207,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             }
           }
           if (!set) return __error("Could not set anchor point");
-          return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized });
+          return __result({ x: ${args.x}, y: ${args.y}, clip: clip.name, verified: true, hostValue: set.value, hostNormalized: set.normalized, units: "${escapeForExtendScript(args.units ?? "pixels")}", warning: __pointUnitsWarning(${args.x}, ${args.y}, ${args.units !== undefined}, app.project.activeSequence) });
         `);
         return sendCommand(script, bridgeOptions);
       },
@@ -1106,7 +1236,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           ${clipParamScript("AE.ADBE Opacity", "Opacity", "Opacity")}
 
           var clip = result.clip;
@@ -1143,7 +1273,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const level = dbToPremiereLevel(args.volume_db);
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var set = false;
@@ -1175,7 +1305,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
               break;
             }
           }
-          if (!set) return __error("Could not set volume - is this an audio clip?");
+          if (!set) return __refuse("Could not set volume - is this an audio clip?");
           if (writeError) {
             var readableWriteLevel = appliedLevel !== null && isFinite(appliedLevel) && appliedLevel >= 0;
             var unchangedAfterThrow = readableWriteLevel && Math.abs(appliedLevel - beforeLevel) <= Math.max(1e-12, Math.abs(beforeLevel) * 1e-6);
@@ -1211,7 +1341,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { node_id: string }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var level = null;
@@ -1277,9 +1407,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           : "null";
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           if (${args.track_index} >= seq.audioTracks.numTracks)
-            return __error("Track index out of range");
+            return __refuse("Track index out of range");
           ${clipParamScript("Internal Volume", "Volume", "Level")}
 
           var track = seq.audioTracks[${args.track_index}];
@@ -1287,17 +1417,18 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           var wanted = {};
           if (only) {
             for (var w = 0; w < only.length; w++) {
-              if (only[w] >= track.clips.numItems) return __error("Clip index " + only[w] + " is out of range: the track has " + track.clips.numItems + " clip(s). Nothing was changed.");
+              if (only[w] >= track.clips.numItems) return __refuse("Clip index " + only[w] + " is out of range: the track has " + track.clips.numItems + " clip(s). Nothing was changed.");
               wanted[only[w]] = true;
             }
           }
 
-          var applied = 0, skipped = 0, mismatched = [];
+          var applied = 0, skipped = 0, checked = 0, skippedClips = [], mismatched = [];
           for (var c = 0; c < track.clips.numItems; c++) {
             if (only && !wanted[c]) continue;
             var clip = track.clips[c];
             var prop = __clipParam(clip);
-            if (!prop) { skipped++; if (__clipParam.error) mismatched.push({ clipIndex: c, clip: clip.name, error: __clipParam.error }); continue; }
+            if (!prop) { skipped++; skippedClips.push({ clipIndex: c, clip: clip.name, nodeId: String(clip.nodeId || ""), reason: __clipParam.error || "No readable Volume Level control" }); if (__clipParam.error) mismatched.push({ clipIndex: c, clip: clip.name, error: __clipParam.error }); continue; }
+            checked++;
             var write = __setParamVerified(prop, ${level}, ${level} * 0.0001 + 1e-9);
             if (write.ok) applied++; else mismatched.push({ clipIndex: c, clip: clip.name, level: write.read });
           }
@@ -1307,9 +1438,13 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             level: ${level},
             applied: applied,
             skipped: skipped,
+            skippedClips: skippedClips,
+            checked: checked,
             mismatched: mismatched,
-            verified: mismatched.length === 0
+            verified: applied > 0 && skipped === 0 && mismatched.length === 0
           };
+          if (checked === 0) { data.outcome = "not_applied"; data.mutationOutcome = "not_applied"; data.timelineChanged = false; return __error("No requested clip had a writable Volume Level control; nothing was changed.", data); }
+          data.outcome = data.verified ? "verified" : "committed_unverified";
           if (mismatched.length) {
             data.timelineChanged = applied > 0 ? true : null;
             data.outcome = "committed_unverified";
@@ -1344,8 +1479,8 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
-          if (result.trackType !== "audio") return __error("Clip is not on an audio track");
+          if (!result) return __refuse("Clip not found");
+          if (result.trackType !== "audio") return __refuse("Clip is not on an audio track");
 
           var clip = result.clip;
           var panProperty = null;
@@ -1418,10 +1553,10 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           app.enableQE();
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var tracks = ${args.track_type === "video" ? "seq.videoTracks" : "seq.audioTracks"};
-          if (${args.track_index} >= tracks.numTracks) return __error("Track index out of range");
+          if (${args.track_index} >= tracks.numTracks) return __refuse("Track index out of range");
 
           var qeSeq = qe.project.getActiveSequence();
           var qeTrack = ${
@@ -1505,7 +1640,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       }) => {
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var count = 0;
           var disabled = ${!args.enabled};
@@ -1561,7 +1696,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         if (args.ripple) return { success: false, error: "CEP selected-clip removal cannot reliably ripple. Nothing was removed; use a guarded ripple-range tool.", data: { removed: 0, ripple: false, requestedRipple: true, verified: false, outcome: "not_applied", timelineChanged: false } };
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var removed = 0;
           var toRemove = [];
@@ -1618,7 +1753,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const clearOut = args.clear_out !== false;
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var frameTicks = __sequenceFrameTicks(seq);
           var halfFrameSeconds = isFinite(frameTicks) ? __ticksToSeconds(String(frameTicks)) / 2 : 0.001;
@@ -1750,7 +1885,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence");
+          if (!qeSeq) return __refuse("No active sequence");
 
           var qeTrack = ${
             args.track_type === "video"
@@ -1845,10 +1980,10 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           if (expectedIndex !== null) {
             var currentIndex = __readUndoIndex();
             if (currentIndex === null || typeof currentIndex === "undefined" || isNaN(Number(currentIndex))) {
-              return __jsonStringify({ success: false, error: "Premiere did not expose undoStackIndex; redo was not attempted", data: { expectedUndoStackIndex: expectedIndex } });
+              return __jsonStringify({ success: false, error: "Premiere did not expose undoStackIndex; redo was not attempted", data: { expectedUndoStackIndex: expectedIndex, mutationOutcome: "not_applied", timelineChanged: false } });
             }
             if (currentIndex !== expectedIndex) {
-              return __jsonStringify({ success: false, error: "Premiere's undo stack is at " + currentIndex + ", not the expected " + expectedIndex + ": the undo-stack position changed since that call (actions were undone or recorded), so redo was not attempted.", data: { undoStackIndex: currentIndex, expectedUndoStackIndex: expectedIndex } });
+              return __jsonStringify({ success: false, error: "Premiere's undo stack is at " + currentIndex + ", not the expected " + expectedIndex + ": the undo-stack position changed since that call (actions were undone or recorded), so redo was not attempted.", data: { undoStackIndex: currentIndex, expectedUndoStackIndex: expectedIndex, mutationOutcome: "not_applied", timelineChanged: false } });
             }
           }
           var outcome = __qeUndoSteps("redo", ${count}, ${args.acknowledge_untracked_markers === true ? "true" : "false"});
@@ -1868,6 +2003,12 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             type: "number",
             description: "Number of undo steps (default: 1)",
           },
+          batch_size: {
+            type: "number",
+            minimum: 1,
+            maximum: 32,
+            description: `QE undo calls per bridge command (default: ${QE_BATCH_SIZE_ENV} or ${DEFAULT_QE_BATCH_SIZE}; clamped to 1-32).`,
+          },
           acknowledge_untracked_markers: {
             type: "boolean",
             description: "Explicitly acknowledge that QE steps reverse or restore prior non-marker actions, because marker reversal is not verified. Default false; marker boundaries refuse the entire request before any step.",
@@ -1880,7 +2021,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         },
         required: ["expected_undo_stack_index"],
       },
-      handler: async (args: { count?: number; expected_undo_stack_index?: number; acknowledge_untracked_markers?: boolean }) => {
+      handler: async (args: { count?: number; batch_size?: number; expected_undo_stack_index?: number; acknowledge_untracked_markers?: boolean }) => {
         const count = args.count ?? 1;
         if (!Number.isInteger(count) || count < 1 || count > 100) {
           return { success: false, error: "count must be an integer from 1 through 100" };
@@ -1889,23 +2030,48 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         if (!Number.isInteger(guardArg) || guardArg! < 0) {
           return { success: false, error: "expected_undo_stack_index is required and must be a non-negative integer; undo was not attempted" };
         }
-        const guard = String(guardArg);
-        const script = buildToolScript(`
+        let expectedIndex = guardArg;
+        let undone = 0;
+        let firstIndex: number | undefined;
+        let lastResult: { success: boolean; data?: unknown; error?: string } | undefined;
+        const batchSize = resolveQeBatchSize(args.batch_size);
+        for (let remaining = count; remaining > 0; remaining -= batchSize) {
+          const batchCount = Math.min(batchSize, remaining);
+          const script = buildToolScript(`
           __undoStart = null;
-          var expectedIndex = ${guard};
+          var expectedIndex = ${String(expectedIndex)};
           if (expectedIndex !== null) {
             var currentIndex = __readUndoIndex();
             if (currentIndex === null || typeof currentIndex === "undefined" || isNaN(Number(currentIndex))) {
-              return __jsonStringify({ success: false, error: "Premiere did not expose undoStackIndex; undo was not attempted", data: { expectedUndoStackIndex: expectedIndex } });
+              return __jsonStringify({ success: false, error: "Premiere did not expose undoStackIndex; undo was not attempted", data: { expectedUndoStackIndex: expectedIndex, mutationOutcome: "not_applied", timelineChanged: false } });
             }
             if (currentIndex !== expectedIndex) {
-              return __jsonStringify({ success: false, error: "Premiere's undo stack is at " + currentIndex + ", not the expected " + expectedIndex + ": the undo-stack position changed since that call (actions were undone or recorded), so undo was not attempted.", data: { undoStackIndex: currentIndex, expectedUndoStackIndex: expectedIndex } });
+              return __jsonStringify({ success: false, error: "Premiere's undo stack is at " + currentIndex + ", not the expected " + expectedIndex + ": the undo-stack position changed since that call (actions were undone or recorded), so undo was not attempted.", data: { undoStackIndex: currentIndex, expectedUndoStackIndex: expectedIndex, mutationOutcome: "not_applied", timelineChanged: false } });
             }
           }
-          var outcome = __qeUndoSteps("undo", ${count}, ${args.acknowledge_untracked_markers === true ? "true" : "false"});
+          var outcome = __qeUndoSteps("undo", ${batchCount}, ${args.acknowledge_untracked_markers === true ? "true" : "false"});
           return __undoStepsResult(outcome, "undone");
         `);
-        return sendCommand(script, bridgeOptions);
+          const result = await sendCommand(script, bridgeOptions);
+          lastResult = result;
+          const data = result.data as { undone?: number; undoStackIndexBefore?: number; undoStackIndexAfter?: number; stackVerified?: boolean; [key: string]: unknown } | undefined;
+          if (firstIndex === undefined && typeof data?.undoStackIndexBefore === "number") firstIndex = data.undoStackIndexBefore;
+          undone += data?.undone ?? 0;
+          if (!result.success || data?.stackVerified !== true) {
+            if (undone === 0) return result;
+            return {
+              success: true,
+              data: {
+                ...(data ?? {}), undone, undoStackIndexBefore: firstIndex, outcome: "committed_unverified", stackVerified: false,
+                warning: `${result.error ?? (data?.warning as string | undefined) ?? "Undo stopped"} ${undone} step(s) were undone. Do not retry the whole count; inspect the project first.`,
+              },
+            };
+          }
+          if (typeof data.undoStackIndexAfter !== "number") return { success: true, data: { ...data, undone, undoStackIndexBefore: firstIndex, outcome: "committed_unverified", stackVerified: false, warning: "Premiere did not return the undo-stack position after a batch. Do not retry the whole count; inspect the project first." } };
+          expectedIndex = data.undoStackIndexAfter;
+        }
+        const data = lastResult?.data as { [key: string]: unknown } | undefined;
+        return { ...(lastResult ?? { success: false, error: "Undo was not attempted" }), data: { ...(data ?? {}), undone, undoStackIndexBefore: firstIndex } };
       },
     },
 
@@ -1964,7 +2130,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           item_ids: {
             type: "array",
             items: { type: "string" },
-            description: "Array of node IDs or names of items to move",
+            description: "Array of node IDs or names of items to move, or sequence IDs of sequences",
           },
           target_bin: {
             type: "string",
@@ -1978,7 +2144,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           var targetIsRoot = "${escapeForExtendScript(args.target_bin)}" === "/" || "${escapeForExtendScript(args.target_bin)}".toLowerCase() === "root";
           var targetBin = targetIsRoot ? app.project.rootItem : __findProjectItem("${escapeForExtendScript(args.target_bin)}");
-          if (!targetBin || (!targetIsRoot && targetBin.type !== 2)) return __error("Target bin not found: ${escapeForExtendScript(args.target_bin)}");
+          if (!targetBin || (!targetIsRoot && targetBin.type !== 2)) return __refuse("Target bin not found: ${escapeForExtendScript(args.target_bin)}");
 
           var ids = ${idsJson};
           var items = [];
@@ -2027,7 +2193,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { node_id: string; enabled: boolean }) => {
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var antiFlicker = null;
@@ -2084,7 +2250,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         if (typeof args.uniform !== "boolean") return { success: false, error: "uniform must be true or false." };
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           ${clipParamScript("AE.ADBE Motion", "Motion", "Uniform Scale")}
 
           var clip = result.clip;
@@ -2134,7 +2300,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
 
           var clip = result.clip;
           var motion = null;

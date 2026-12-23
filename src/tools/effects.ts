@@ -27,7 +27,7 @@ function applyEffectWithReadback(kind: "Video" | "Audio"): string {
       return snapshot;
     }
     try { before = readComponents(); }
-    catch (beforeError) { return __error("Cannot read components before adding the effect; nothing was changed."); }
+    catch (beforeError) { return __refuse("Cannot read components before adding the effect; nothing was changed."); }
     var addError = "";
     try { qeClip.add${kind}Effect(qeEffect); }
     catch (effectError) { addError = String(effectError); }
@@ -101,24 +101,24 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
       },
       handler: async (args: { node_id: string; effect_name: string }) => {
         const script = buildToolScript(`
+          var result = __findClip("${escapeForExtendScript(args.node_id)}");
+          if (!result) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
+
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
-          
-          var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found: ${escapeForExtendScript(args.node_id)}");
-          
+          if (!qeSeq) return __refuse("No active sequence (QE)");
+
           // Find the effect in QE
           var effectName = "${escapeForExtendScript(args.effect_name)}";
           var qeTrack = result.trackType === "video" 
             ? qeSeq.getVideoTrackAt(result.trackIndex)
             : qeSeq.getAudioTrackAt(result.trackIndex);
           
-          if (!qeTrack) return __error("QE track not found");
+          if (!qeTrack) return __refuse("QE track not found");
 
           // QE track items include gaps, so the DOM clip index is not a QE index.
           var qeClip = __findQeClipByDomClip(qeTrack, result.clip);
-          if (!qeClip) return __error("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
+          if (!qeClip) return __refuse("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
 
           // Premiere 26 can expose direct by-name lookup while returning an
           // empty QE catalog. Probe the requested name before consulting the
@@ -128,7 +128,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           var lookupSource = qeEffect ? "qe.byName" : "qe.catalog";
           if (!qeEffect) {
             var effectCatalog = __getQeEffectCatalog("video");
-            if (!effectCatalog.ok) return __error(effectCatalog.error + " Direct QE lookup for \\"" + effectName + "\\" also did not resolve an effect.");
+            if (!effectCatalog.ok) return __refuse(effectCatalog.error + " Direct QE lookup for \\"" + effectName + "\\" also did not resolve an effect.");
             var effects = effectCatalog.effects;
             for (var i = 0; i < effects.numItems; i++) {
               if (effects[i].name === effectName) {
@@ -137,7 +137,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
               }
             }
           }
-          if (!qeEffect) return __error("Effect not found: " + effectName);
+          if (!qeEffect) return __refuse("Effect not found: " + effectName);
           ${applyEffectWithReadback("Video")}
         `);
         return sendCommand(script, bridgeOptions);
@@ -162,27 +162,27 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
       },
       handler: async (args: { node_id: string; effect_name: string }) => {
         const script = buildToolScript(`
+          var result = __findClip("${escapeForExtendScript(args.node_id)}");
+          if (!result) return __refuse("Clip not found");
+
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
-          
-          var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
-          
+          if (!qeSeq) return __refuse("No active sequence (QE)");
+
           var effectName = "${escapeForExtendScript(args.effect_name)}";
           var qeTrack = qeSeq.getAudioTrackAt(result.trackIndex);
-          if (!qeTrack) return __error("QE audio track not found");
+          if (!qeTrack) return __refuse("QE audio track not found");
 
           // QE track items include gaps, so the DOM clip index is not a QE index.
           var qeClip = __findQeClipByDomClip(qeTrack, result.clip);
-          if (!qeClip) return __error("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
+          if (!qeClip) return __refuse("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
           
           var qeEffect = null;
           try { qeEffect = qe.project.getAudioEffectByName(effectName); } catch (byNameError) {}
           var lookupSource = qeEffect ? "qe.byName" : "qe.catalog";
           if (!qeEffect) {
             var effectCatalog = __getQeEffectCatalog("audio");
-            if (!effectCatalog.ok) return __error(effectCatalog.error + " Direct QE lookup for \\"" + effectName + "\\" also did not resolve an effect.");
+            if (!effectCatalog.ok) return __refuse(effectCatalog.error + " Direct QE lookup for \\"" + effectName + "\\" also did not resolve an effect.");
             var effects = effectCatalog.effects;
             for (var i = 0; i < effects.numItems; i++) {
               if (effects[i].name === effectName) {
@@ -191,7 +191,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
               }
             }
           }
-          if (!qeEffect) return __error("Audio effect not found: " + effectName);
+          if (!qeEffect) return __refuse("Audio effect not found: " + effectName);
           ${applyEffectWithReadback("Audio")}
         `);
         return sendCommand(script, bridgeOptions);
@@ -208,7 +208,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             description: "Node ID of the clip",
           },
           effect_index: {
-            type: "number",
+            type: "integer",
             minimum: 0,
             description: "Index of the effect to remove (0-based). Use get_clip_properties to see effects list.",
           },
@@ -220,13 +220,16 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
         required: ["node_id"],
       },
       handler: async (args: { node_id: string; effect_index?: number; effect_name?: string }) => {
+        if (args.effect_index !== undefined && (!Number.isSafeInteger(args.effect_index) || args.effect_index < 0)) {
+          return { success: false, error: "effect_index must be a non-negative safe integer", data: { mutationOutcome: "not_applied", timelineChanged: false } };
+        }
         const script = buildToolScript(`
           var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
+          if (!result) return __refuse("Clip not found");
           var clip = result.clip;
           ${args.effect_index !== undefined ? `
           var chosen = ${args.effect_index};
-          if (chosen < 0 || chosen >= clip.components.numItems) return __error("Effect index out of range");
+          if (chosen < 0 || chosen >= clip.components.numItems) return __error("Effect index out of range", { mutationOutcome: "not_applied", timelineChanged: false });
           var effectName = String(clip.components[chosen].displayName);
           ` : `
           var effectName = "${escapeForExtendScript(args.effect_name || "")}";
@@ -234,12 +237,15 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
           for (var i = clip.components.numItems - 1; i >= 0; i--) {
             if (clip.components[i].displayName === effectName) { chosen = i; break; }
           }
-          if (chosen < 0) return __error("Effect not found: " + effectName);
+          if (chosen < 0) return __error("Effect not found: " + effectName, { mutationOutcome: "not_applied", timelineChanged: false });
           `}
-          if (__isBuiltInComponent(clip.components[chosen])) return __error(effectName + " is a built-in clip component, not an effect, and cannot be removed.");
+          if (__isBuiltInComponentForClip(clip.components[chosen], result.trackType)) return __error(effectName + " is a built-in clip component, not an effect, and cannot be removed.", { mutationOutcome: "not_applied", timelineChanged: false });
           var removal = __removeClipComponents(result, function (name, index) { return index === chosen; });
-          if (removal.unsupported) return __error("Capability error: " + removal.unsupported + " Nothing was removed; remove effects in Effect Controls.");
-          if (removal.failures.length && removal.nothingRemoved) return __error("Capability error: Premiere exposes neither Component.remove() nor a matching QE component for " + effectName + ". The effect was not removed; remove it in Effect Controls.");
+          var failureReceipt = removal.mutationAttempted === false
+            ? { mutationOutcome: "not_applied", timelineChanged: false }
+            : { mutationOutcome: "unknown", timelineChanged: null };
+          if (removal.unsupported) return __error("Capability error: " + removal.unsupported + " Nothing was removed; remove effects in Effect Controls.", failureReceipt);
+          if (removal.failures.length && removal.nothingRemoved) return __error(removal.mutationAttempted === false ? "Capability error: Premiere exposes neither Component.remove() nor a matching QE component for " + effectName + ". The effect was not removed; remove it in Effect Controls." : "A removal was attempted, but Premiere did not confirm completion. Inspect the component stack before any retry.", failureReceipt);
           if (removal.failures.length) return __error("Premiere could not remove " + effectName + " from this clip; it is still present. Inspect Effect Controls.");
           if (!removal.verified) return __error((removal.remaining.join("|") === removal.before.join("|") ? "Premiere's removal did not take effect: the clip still has " : "Premiere's removal did not take effect as expected: the clip's components read back as ") + removal.remaining.join(", ") + ". Inspect Effect Controls.");
           return __result({ removed: true, verified: true, effect: effectName, remaining: removal.remaining });
@@ -287,7 +293,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           app.enableQE();
           var effectCatalog = __getQeEffectCatalog("audio");
-          if (!effectCatalog.ok) return __error(effectCatalog.error);
+          if (!effectCatalog.ok) return __refuse(effectCatalog.error);
           var effects = effectCatalog.effects;
           var list = [];
           for (var i = 0; i < effects.numItems; i++) {
@@ -374,13 +380,13 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
 
         // First apply Lumetri Color effect, then set its properties
         const script = buildToolScript(`
+          var result = __findClip("${escapeForExtendScript(args.node_id)}");
+          if (!result) return __refuse("Clip not found");
+
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
-          
-          var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found");
-          
+          if (!qeSeq) return __refuse("No active sequence (QE)");
+
           // Apply Lumetri Color if not already present
           var clip = result.clip;
           var hasLumetri = false;
@@ -399,9 +405,9 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             var qeTrack = qeSeq.getVideoTrackAt(result.trackIndex);
             // QE track items include gaps, so the DOM clip index is not a QE index.
             var qeClip = __findQeClipByDomClip(qeTrack, clip);
-            if (!qeClip) return __error("Could not match the QE clip for " + clip.name + " by timeline start; nothing was changed.");
+            if (!qeClip) return __refuse("Could not match the QE clip for " + clip.name + " by timeline start; nothing was changed.");
             var effectCatalog = __getQeEffectCatalog("video");
-            if (!effectCatalog.ok) return __error(effectCatalog.error);
+            if (!effectCatalog.ok) return __refuse(effectCatalog.error);
             var effects = effectCatalog.effects;
             var qeEffect = null;
             for (var i = 0; i < effects.numItems; i++) {
@@ -410,7 +416,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
                 break;
               }
             }
-            if (!qeEffect) return __error("The QE video-effect catalog does not contain Lumetri Color; nothing was changed.");
+            if (!qeEffect) return __refuse("The QE video-effect catalog does not contain Lumetri Color; nothing was changed.");
             qeAttempted = true;
             try { qeClip.addVideoEffect(qeEffect); } catch (eAdd) { qeAddError = String(eAdd); }
             for (var li = 0; li < clip.components.numItems; li++) {
@@ -542,7 +548,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
         const nodeId = args.node_id ? escapeForExtendScript(args.node_id) : "";
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var requestedNodeId = "${nodeId}";
           var clips = [];
           if (requestedNodeId) {
@@ -640,27 +646,26 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
         if (args.smoothness !== undefined && (!Number.isFinite(args.smoothness) || args.smoothness < 0 || args.smoothness > 100)) return { success: false, error: "smoothness must be a finite percentage from 0 to 100" };
         if (args.method !== undefined && !["Subspace Warp", "Position", "Position, Scale, Rotation"].includes(args.method)) return { success: false, error: "Unsupported stabilization method" };
         const script = buildToolScript(`
+          var result = __findClip("${escapeForExtendScript(args.node_id)}");
+          if (!result) return __refuse("Clip not found: ${escapeForExtendScript(args.node_id)}");
+          if (result.trackType !== "video") return __refuse("Warp Stabilizer can only be applied to video clips");
+
           app.enableQE();
           var qeSeq = qe.project.getActiveSequence();
-          if (!qeSeq) return __error("No active sequence (QE)");
-          
-          var result = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!result) return __error("Clip not found: ${escapeForExtendScript(args.node_id)}");
-          
-          var qeTrack = result.trackType === "video"
-            ? qeSeq.getVideoTrackAt(result.trackIndex)
-            : null;
-          if (!qeTrack) return __error("Warp Stabilizer can only be applied to video clips");
+          if (!qeSeq) return __refuse("No active sequence (QE)");
+
+          var qeTrack = qeSeq.getVideoTrackAt(result.trackIndex);
+          if (!qeTrack) return __refuse("Warp Stabilizer can only be applied to video clips");
           
           // QE track items include gaps, so the DOM clip index is not a QE index.
           var qeClip = __findQeClipByDomClip(qeTrack, result.clip);
-          if (!qeClip) return __error("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
+          if (!qeClip) return __refuse("Could not match the QE clip for " + result.clip.name + " by timeline start; nothing was changed.");
 
           var componentCountBefore = result.clip.components.numItems;
-          if (typeof componentCountBefore !== "number" || !isFinite(componentCountBefore)) return __error("Cannot read clip components; nothing was changed.");
+          if (typeof componentCountBefore !== "number" || !isFinite(componentCountBefore)) return __refuse("Cannot read clip components; nothing was changed.");
           // Find and apply Warp Stabilizer
           var effectCatalog = __getQeEffectCatalog("video");
-          if (!effectCatalog.ok) return __error(effectCatalog.error);
+          if (!effectCatalog.ok) return __refuse(effectCatalog.error);
           var effects = effectCatalog.effects;
           var found = false;
           for (var i = 0; i < effects.numItems; i++) {
@@ -671,7 +676,7 @@ export function getEffectsTools(bridgeOptions: BridgeOptions) {
             }
           }
           
-          if (!found) return __error("Warp Stabilizer effect not found");
+          if (!found) return __refuse("Warp Stabilizer effect not found");
           
           var clip = result.clip;
           var afterCount = null;

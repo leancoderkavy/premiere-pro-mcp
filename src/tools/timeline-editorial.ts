@@ -10,6 +10,8 @@ import { planAudioSynchronization, planAnchorSynchronization, mapWordsToPlacemen
 import { WORD_TIMELINE_PARAMETER } from "../ai/word-timeline.js";
 import { getExtendedEditPlanTools } from "./extended-edit-plans.js";
 import { getSceneReviewWorkflowTools } from "./scene-review-workflow.js";
+import { reserveSnapshotOutput } from "./snapshot-output.js";
+import { resolveContainedOutputPath } from "./caption-authoring.js";
 
 interface CallableTool { handler: (args: any) => Promise<any> }
 export interface TimelineEditorialDependencies { capabilities?: CapabilityConfig; send?: typeof sendCommand; getToolCatalog?: () => Record<string, CallableTool>; now?: () => number; sleep?: (milliseconds: number) => Promise<void> }
@@ -21,7 +23,7 @@ const boundedInput = <T>(value: unknown, keys: string[]): T => boundedObject(val
 const result = <T>(run: () => T) => { try { return { success: true, data: run() }; } catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; } };
 const literal = (value: string) => `"${escapeForExtendScript(value)}"`;
 
-/** Raw tick strings never pass through parseFloat; state fields unavailable in CEP stay unknown. */
+/** Raw tick strings never pass through parseFloat; track state CEP cannot read stays unknown (null). */
 export function timelineSnapshotScript(sequenceId: string, maxClips: number): string {
   return buildToolScript(`
     var seq = __findSequence(${literal(sequenceId)});
@@ -29,6 +31,11 @@ export function timelineSnapshotScript(sequenceId: string, maxClips: number): st
     var projectId = String(app.project.documentID), sequenceIdentity = String(seq.sequenceID);
     var tracks = [], clips = [], linksComplete = true, locksComplete = true, total = 0;
     var groups = [seq.videoTracks, seq.audioTracks];
+    function readFlag(read) { try { var raw = read(); if (raw === true || raw === false || raw === 0 || raw === 1) return !!raw; } catch (flagError) {} return null; }
+    // Sync lock is exposed only by the experimental QE DOM, and QE sees only the
+    // active sequence. Other sequences keep sync_locked unknown.
+    var qeSeq = null;
+    try { var activeSeq = app.project.activeSequence; if (activeSeq && String(activeSeq.sequenceID) === sequenceIdentity) { app.enableQE(); qeSeq = qe.project.getActiveSequence(); } } catch (qeError) { qeSeq = null; }
     for (var g = 0; g < groups.length; g++) {
       for (var t = 0; t < groups[g].numTracks; t++) {
         if (tracks.length >= 512) return __error("Snapshot exceeds 512 tracks");
@@ -36,7 +43,11 @@ export function timelineSnapshotScript(sequenceId: string, maxClips: number): st
         var locked = null;
         try { if (typeof track.isLocked === "function") { var rawLock = track.isLocked(); if (rawLock === true || rawLock === false || rawLock === 0 || rawLock === 1) locked = !!rawLock; } } catch (lockError) {}
         if (locked === null) locksComplete = false;
-        tracks.push({id:trackId,type:g === 0 ? "video" : "audio",index:t,locked:locked,sync_locked:null,targeted:null,muted:null});
+        var targeted = typeof track.isTargeted === "function" ? readFlag(function () { return track.isTargeted(); }) : null;
+        var muted = typeof track.isMuted === "function" ? readFlag(function () { return track.isMuted(); }) : null;
+        var syncLocked = null;
+        if (qeSeq) { try { var qeTrack = g === 0 ? qeSeq.getVideoTrackAt(t) : qeSeq.getAudioTrackAt(t); if (qeTrack && typeof qeTrack.isSyncLocked === "function") syncLocked = readFlag(function () { return qeTrack.isSyncLocked(); }); } catch (qeTrackError) {} }
+        tracks.push({id:trackId,type:g === 0 ? "video" : "audio",index:t,locked:locked,sync_locked:syncLocked,targeted:targeted,muted:muted});
         for (var c = 0; c < track.clips.numItems; c++) {
           total++;
           if (clips.length >= ${maxClips}) continue;
@@ -79,9 +90,31 @@ export function getTimelineEditorialTools(bridgeOptions: BridgeOptions, dependen
       handler: async (args: { value: string; from: string; to: string; frame_rate: RationalRate; sample_rate?: number; drop_frame?: boolean; rounding?: Rounding }) => result(() => { boundedInput(args, ["value", "from", "to", "frame_rate", "sample_rate", "drop_frame", "rounding"]); const r = rate(args.frame_rate), rounding = args.rounding ?? "nearest"; let value: string; if (args.from === "ticks") value = ticks(args.value).toString(); else if (args.from === "frames") value = frameToTicks(args.value, r, rounding); else if (args.from === "samples") value = sampleToTicks(args.value, args.sample_rate!, rounding); else if (args.from === "seconds") value = secondsToTicks(args.value, rounding); else if (args.from === "timecode") value = frameToTicks(timecodeToFrame(args.value, r, args.drop_frame), r, rounding); else throw new Error("unsupported input unit"); const converted = args.to === "ticks" ? value : args.to === "frames" ? ticksToFrame(value, r, rounding) : args.to === "timecode" ? frameToTimecode(ticksToFrame(value, r, rounding), r, args.drop_frame) : (() => { throw new Error("unsupported output unit"); })(); return { value: converted, ticks: value, frame_rate: r, rounding, interval_policy: "inclusive_start_exclusive_end" }; }),
     },
     inspect_timeline_snapshot: {
-      description: "Inspect one exact CEP sequence into version1 canonical snapshot preserving raw tick strings, source/link identities, bounded clips and explicit unknown fields. Host missing lock/effect/transition/marker state remains incomplete; this inspection never implies atomic host state. Re-query from zero after change or truncation.",
-      annotations: { readOnlyHint: true, destructiveHint: false }, parameters: { type: "object" as const, additionalProperties: false, properties: { sequence_id: { type: "string", minLength: 1, maxLength: 512, description: "Exact host sequence ID; names are rejected." }, max_clips: { type: "integer", minimum: 1, maximum: 1000, description: "Bounded returned clips, default1000. Missing tail is explicitly incomplete." }, expected_revision: { type: "string", description: "Optional exact revision; changed state requires restart." } }, required: ["sequence_id"] },
-      handler: async (args: { sequence_id: string; max_clips?: number; expected_revision?: string }) => { requireCapability(capabilities, "inspect", createOperationId()); boundedInput(args, ["sequence_id", "max_clips", "expected_revision"]); identity(args.sequence_id, "sequence_id"); const maximum = args.max_clips ?? 1000; if (!Number.isInteger(maximum) || maximum < 1 || maximum > 1000) throw new Error("max_clips must be1to1000"); const snapshot = rawSnapshot(await send(timelineSnapshotScript(args.sequence_id, maximum), bridgeOptions), sessionId); if (args.expected_revision !== undefined && args.expected_revision !== snapshot.revision) return { success: false, error: "SNAPSHOT_CHANGED: restart inspection from beginning", data: { observed_revision: snapshot.revision } }; return { success: true, data: snapshot }; },
+      description: "Inspect one exact CEP sequence into version1 canonical snapshot preserving raw tick strings, source/link identities, bounded clips and explicit unknown fields. Track targeted/muted come from the documented track DOM; sync_locked comes from the experimental QE DOM only when this is the active sequence and stays null otherwise. Host missing lock/effect/transition/marker state remains incomplete; this inspection never implies atomic host state. Re-query from zero after change or truncation. With output_path inside an approved private workspace the snapshot is written to a .json file (sha256 reported); its parent must satisfy bridge ownership/ancestor protections (0700 on POSIX), and failures can leave an empty reservation and return_content:false keeps the clips out of the reply.",
+      annotations: { readOnlyHint: false, destructiveHint: false }, parameters: { type: "object" as const, additionalProperties: false, properties: { sequence_id: { type: "string", minLength: 1, maxLength: 512, description: "Exact host sequence ID; names are rejected." }, max_clips: { type: "integer", minimum: 1, maximum: 1000, description: "Bounded returned clips, default1000. Missing tail is explicitly incomplete." }, expected_revision: { type: "string", description: "Optional exact revision; changed state requires restart." }, output_path: { type: "string", maxLength: 4096, description: "Optional absolute .json path to write the snapshot to. Requires approved_workspace_path; the file must not already exist. Parent must be private and ownership-verified; failed inspection can leave an empty reservation. When omitted the snapshot is returned inline." }, approved_workspace_path: { type: "string", maxLength: 4096, description: "Absolute existing directory that must contain output_path. Required with output_path." }, return_content: { type: "boolean", description: "Include the full snapshot (as data.snapshot) in the result (default true). With output_path, false returns only identity, revision, counts, completeness, pagination, sha256 and path, which keeps large snapshots out of the conversation." } }, required: ["sequence_id"] },
+      handler: async (args: { sequence_id: string; max_clips?: number; expected_revision?: string; output_path?: string; approved_workspace_path?: string; return_content?: boolean }) => {
+        requireCapability(capabilities, "inspect", createOperationId()); boundedInput(args, ["sequence_id", "max_clips", "expected_revision", "output_path", "approved_workspace_path", "return_content"]); identity(args.sequence_id, "sequence_id");
+        const maximum = args.max_clips ?? 1000; if (!Number.isInteger(maximum) || maximum < 1 || maximum > 1000) throw new Error("max_clips must be1to1000");
+        const hasOutput = args.output_path !== undefined;
+        if (hasOutput) requireCapability(capabilities, "filesystem", createOperationId());
+        if (hasOutput && args.approved_workspace_path === undefined) throw new Error("approved_workspace_path is required when output_path is provided");
+        if (!hasOutput && args.approved_workspace_path !== undefined) throw new Error("approved_workspace_path is only accepted together with output_path");
+        if (!hasOutput && args.return_content === false) throw new Error("return_content: false needs output_path, because the snapshot is otherwise the result");
+        if (args.return_content !== undefined && typeof args.return_content !== "boolean") throw new Error("return_content must be a boolean");
+        const target = hasOutput ? resolveContainedOutputPath(args.approved_workspace_path, args.output_path) : null;
+        if (target && path.extname(target).toLowerCase() !== ".json") throw new Error("output_path must use the .json extension");
+        const reservation = target ? reserveSnapshotOutput(target) : null;
+        try {
+          const snapshot = rawSnapshot(await send(timelineSnapshotScript(args.sequence_id, maximum), bridgeOptions), sessionId);
+          if (args.expected_revision !== undefined && args.expected_revision !== snapshot.revision) return { success: false, error: "SNAPSHOT_CHANGED: restart inspection from beginning", data: { observed_revision: snapshot.revision } };
+          if (!target) return { success: true, data: snapshot };
+          const serialized = JSON.stringify(snapshot, null, 2) + "\n";
+          reservation!.write(serialized);
+          const { tracks, clips, transitions, markers, ...identityFields } = snapshot;
+          const summary = { ...identityFields, track_count: tracks.length, clip_count: clips.length, transition_count: transitions.length, marker_count: markers.length, written: true, output_path: target, bytes: Buffer.byteLength(serialized, "utf8"), sha256: createHash("sha256").update(serialized).digest("hex"), verificationScope: "Snapshot written verbatim from this inspection; the file holds the same version1 snapshot that predict_timeline_edit and verify_timeline_postconditions accept." };
+          return { success: true, data: args.return_content === false ? { ...summary, content_omitted: true } : { ...summary, content_omitted: false, snapshot } };
+        } finally { reservation?.close(); }
+      },
     },
     predict_timeline_edit: {
       description: "Predict exact affected clips for a conservative supported insert/overwrite/trim/split/move/remove/ripple/enable subset using complete canonical state. Refuses unknown locks, links, source handles and retiming. Local prediction does not execute Premiere or promise native edit semantics.",
@@ -124,7 +157,7 @@ export function getTimelineEditorialTools(bridgeOptions: BridgeOptions, dependen
     },
     save_workflow_checkpoint: {
       description: "Persist version1 project/sequence checkpoint references and bounded operation receipt digests in the private bridge directory. Completed/pending/unknown/failed states survive server restart. No arguments or transcripts stored; no automatic replay or project restoration.", annotations: { readOnlyHint: false, destructiveHint: false },
-      parameters: { type: "object" as const, additionalProperties: false, properties: { checkpoint: objectParameter("Strict version1 checkpoint with project_id, sequence_id, snapshot_revision, backup_reference/null, sequence_checkpoint_reference/null, operations[{operation_id,tool,state,receipt_digest/null}].") }, required: ["checkpoint"] }, handler: async (args: { checkpoint: unknown }) => { requireCapability(capabilities, "filesystem", createOperationId()); boundedInput(args, ["checkpoint"]); const checkpoint = validateWorkflowCheckpoint(args.checkpoint), directory = getTempDir(bridgeOptions); ensurePrivateBridgeDirectory(directory); const checkpointId = randomUUID(), serialized = JSON.stringify({ checkpoint: args.checkpoint, saved_at: now() }); if (Buffer.byteLength(serialized) > 1024 * 1024) throw new Error("checkpoint exceeds1MiB"); writeFileSync(path.join(directory, `workflow-checkpoint-${checkpointId}.json`), serialized, { mode: 0o600, flag: "wx" }); return { success: true, data: { checkpoint_id: checkpointId, checkpoint } }; },
+      parameters: { type: "object" as const, additionalProperties: false, properties: { checkpoint: objectParameter("Strict checkpoint: schema_version 1, project_id, sequence_id, snapshot_revision, backup_reference/null, sequence_checkpoint_reference/null, operations[{operation_id,tool,state,receipt_digest/null}]. No other fields.") }, required: ["checkpoint"] }, handler: async (args: { checkpoint: unknown }) => { requireCapability(capabilities, "filesystem", createOperationId()); boundedInput(args, ["checkpoint"]); const checkpoint = validateWorkflowCheckpoint(args.checkpoint), directory = getTempDir(bridgeOptions); ensurePrivateBridgeDirectory(directory); const checkpointId = randomUUID(), serialized = JSON.stringify({ checkpoint: args.checkpoint, saved_at: now() }); if (Buffer.byteLength(serialized) > 1024 * 1024) throw new Error("checkpoint exceeds1MiB"); writeFileSync(path.join(directory, `workflow-checkpoint-${checkpointId}.json`), serialized, { mode: 0o600, flag: "wx" }); return { success: true, data: { checkpoint_id: checkpointId, checkpoint } }; },
     },
     inspect_workflow_checkpoint: {
       description: "Read one private saved workflow checkpoint after restart. Unsupported versions reject; pending and unknown operations require reconciliation. Loading never dispatches mutations or restores projects.", annotations: { readOnlyHint: true, destructiveHint: false }, parameters: { type: "object" as const, additionalProperties: false, properties: { checkpoint_id: { type: "string", pattern: "^[0-9a-f-]{36}$", description: "ID returned by save_workflow_checkpoint." } }, required: ["checkpoint_id"] }, handler: async (args: { checkpoint_id: string }) => { requireCapability(capabilities, "inspect", createOperationId()); requireCapability(capabilities, "filesystem", createOperationId()); boundedInput(args, ["checkpoint_id"]); if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(args.checkpoint_id)) throw new Error("invalid checkpoint ID"); const directory = getTempDir(bridgeOptions); ensurePrivateBridgeDirectory(directory); const filename = path.join(directory, `workflow-checkpoint-${args.checkpoint_id}.json`), stat = lstatSync(filename); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error("checkpoint must be bounded regular private file"); const stored = JSON.parse(readFileSync(filename, "utf8")); return { success: true, data: { checkpoint_id: args.checkpoint_id, saved_at: stored.saved_at, checkpoint: validateWorkflowCheckpoint(stored.checkpoint) } }; },

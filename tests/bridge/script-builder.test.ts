@@ -265,12 +265,17 @@ describe("__exportStillFrame AME fallback restores sequence in/out", () => {
     this.exists = false;
     this.length = 0;
     this.name = path.split("/").pop() || path;
-    this.parent = { exists: false, getFiles: () => [] };
+    this.parent = { exists: true, getFiles: () => [] };
     this.remove = () => undefined;
     this.rename = () => undefined;
   }
 
-  function runExport(sequence: Record<string, unknown>) {
+  function runExport(sequence: Record<string, unknown>, atTicks = TICKS * 5) {
+    if (!sequence.getSettings) sequence.getSettings = () => ({ audioSampleRate: 48000 });
+    for (const name of ["setInPoint", "setOutPoint"]) {
+      const write = sequence[name];
+      if (typeof write === "function") sequence[name] = (seconds: number) => write(seconds < 0 ? seconds : Math.floor(seconds * 48000 + 1e-9) / 48000);
+    }
     const sandbox: Record<string, unknown> = {
       File: FileStub,
       Folder: function Folder() { return {}; },
@@ -284,11 +289,37 @@ describe("__exportStillFrame AME fallback restores sequence in/out", () => {
     return runInNewContext(
       `${getHelpersSource()}
       __findStillPreset = function () { return "/tmp/still.epr"; };
-      __exportStillFrame("/tmp/frame.png", "${TICKS * 5}");`,
+      __exportStillFrame("/tmp/frame.png", "${atTicks}");`,
       sandbox,
     ) as { ok: boolean; notes?: string[]; error?: string };
   }
 
+  it("exports the requested NTSC frame after sample-grid flooring", () => {
+    let inside=10, outside=20;
+    const exported: number[][]=[];
+    runExport({ sequenceID:"sequence-1", timebase:"8475667200", getInPointAsTime:()=>({ticks:String(inside*TICKS)}), getOutPointAsTime:()=>({ticks:String(outside*TICKS)}), setInPoint:(n:number)=>{inside=n;}, setOutPoint:(n:number)=>{outside=n;}, exportAsMediaDirect:()=>{exported.push([inside,outside]);} },8475667200);
+    expect(exported).toHaveLength(1);
+    expect(exported[0][0]).toBeGreaterThanOrEqual(1001/30000);
+    expect(exported[0][1]).toBeGreaterThanOrEqual(2*1001/30000);
+    expect([inside,outside]).toEqual([10,20]);
+  });
+  it("keeps a frame just above an audio sample on or after its actual start", () => {
+    let inside=10,outside=20;
+    const frame=Math.round(TICKS/239),target=49*frame,exported:number[]=[];
+    runExport({sequenceID:"sequence-1",timebase:String(frame),getInPointAsTime:()=>({ticks:String(inside*TICKS)}),getOutPointAsTime:()=>({ticks:String(outside*TICKS)}),setInPoint:(n:number)=>{inside=n;},setOutPoint:(n:number)=>{outside=n;},exportAsMediaDirect:()=>{exported.push(inside);}},target);
+    expect(exported).toHaveLength(1);
+    expect(exported[0]*TICKS).toBeGreaterThanOrEqual(target);
+  });
+  it("does not export when the host ignores temporary range writes", () => {
+    let exports=0;
+    runExport({ sequenceID:"sequence-1", timebase:"8475667200", getInPointAsTime:()=>({ticks:String(10*TICKS)}), getOutPointAsTime:()=>({ticks:String(20*TICKS)}), setInPoint:()=>{}, setOutPoint:()=>{}, exportAsMediaDirect:()=>{exports++;} },8475667200);
+    expect(exports).toBe(0);
+  });
+  it("rejects a negative still-export boundary before writing marks", () => {
+    let writes=0;
+    runExport({ sequenceID:"sequence-1", timebase:"8475667200", getInPointAsTime:()=>({ticks:"0"}), getOutPointAsTime:()=>({ticks:String(20*TICKS)}), setInPoint:()=>{writes++;}, setOutPoint:()=>{writes++;}, exportAsMediaDirect:()=>{} },-1);
+    expect(writes).toBe(0);
+  });
   it("does not change in/out when Premiere cannot read them", () => {
     const marks = { inPoint: 10, outPoint: 20 };
     const result = runExport({
@@ -344,6 +375,40 @@ describe("__exportStillFrame AME fallback restores sequence in/out", () => {
     expect(marks).toEqual({ inPoint: 10, outPoint: 20 });
   });
 
+  it.each([
+    ["clears", true],
+    ["falls back to the previous bounds when the host rejects", false],
+  ])("%s the unset value for marks that were never set (#994)", (_label, acceptsUnset) => {
+    // The Time getters report sequence bounds (0-20 s) while the marks are unset.
+    const marks: { in: number | null; out: number | null } = { in: null, out: null };
+    const write = (key: "in" | "out", value: number) => {
+      if (value <= -399999) { if (acceptsUnset) marks[key] = null; return; }
+      marks[key] = value;
+    };
+    let exported = false;
+    const result = runExport({
+      name: "Seq",
+      timebase: String(TICKS / 24),
+      getPlayerPosition() { return { ticks: String(TICKS * 5) }; },
+      getInPoint() { return String(marks.in ?? -400000); },
+      getOutPoint() { return String(marks.out ?? -400000); },
+      getInPointAsTime() { return { ticks: String((marks.in ?? 0) * TICKS) }; },
+      getOutPointAsTime() { return { ticks: String((marks.out ?? 20) * TICKS) }; },
+      setInPoint(value: number) { write("in", value); },
+      setOutPoint(value: number) { write("out", value); },
+      exportAsMediaDirect() { exported = true; },
+    });
+    expect(exported).toBe(true);
+    expect((result as { recoveryRequired?: boolean }).recoveryRequired).toBeUndefined();
+    if (acceptsUnset) {
+      expect(marks).toEqual({ in: null, out: null });
+    } else {
+      expect(marks.in).toBeCloseTo(0, 4);
+      expect(marks.out).toBeCloseTo(20, 4);
+      expect(result.notes?.join(" ")).toMatch(/could not be cleared again/);
+    }
+  });
+
   it("fails closed when restore setters no-op after the one-frame export", () => {
     const marks = { inPoint: 10, outPoint: 20 };
     const result = runExport({
@@ -365,6 +430,51 @@ describe("__exportStillFrame AME fallback restores sequence in/out", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/unrestored/);
     expect(result.notes?.join(" ")).toMatch(/could not be restored after the one-frame export/);
+    expect(marks.inPoint).toBe(5);
+    expect(marks.outPoint).toBeCloseTo(5 + 1 / 24, 8);
+  });
+
+  it("does not treat an unrestored one-frame window as the next AME restore baseline", () => {
+    const marks = { inPoint: 10, outPoint: 20 };
+    let exportCount = 0;
+    const sequence = {
+      name: "Seq",
+      timebase: String(TICKS / 24),
+      getPlayerPosition() { return { ticks: String(TICKS * 5) }; },
+      getInPointAsTime() { return { ticks: String(marks.inPoint * TICKS) }; },
+      getOutPointAsTime() { return { ticks: String(marks.outPoint * TICKS) }; },
+      setInPoint(value: number) {
+        if (Math.abs(value - 10) < 0.0001) return;
+        marks.inPoint = Math.floor(value * 48000) / 48000;
+      },
+      setOutPoint(value: number) {
+        if (Math.abs(value - 20) < 0.0001) return;
+        marks.outPoint = Math.floor(value * 48000) / 48000;
+      },
+      exportAsMediaDirect() { exportCount += 1; return true; },
+    };
+    const sandbox: Record<string, unknown> = {
+      File: FileStub,
+      Folder: function Folder() { return {}; },
+      Time: function Time() { return { ticks: "0", getFormatted: () => "00:00:00:00" }; },
+      app: {
+        enableQE() { throw new Error("QE unavailable"); },
+        encoder: { ENCODE_IN_TO_OUT: 1 },
+        project: { activeSequence: sequence },
+      },
+    };
+    const result = runInNewContext(
+      `${getHelpersSource()}
+      __findStillPreset = function () { return "/tmp/still.epr"; };
+      var first = __exportStillFrame("/tmp/frame1.png", "${TICKS * 5}");
+      var second = __exportStillFrame("/tmp/frame2.png", "${TICKS * 8}");
+      ({ first: first, second: second });`,
+      sandbox,
+    ) as { first: { ok: boolean; recoveryRequired?: boolean }; second: { ok: boolean; recoveryRequired?: boolean; notes?: string[] } };
+    expect(result.first).toMatchObject({ ok: false, recoveryRequired: true });
+    expect(result.second).toMatchObject({ ok: false, recoveryRequired: true });
+    expect(result.second.notes?.join(" ")).toMatch(/previous still export left sequence in\/out unrestored/);
+    expect(exportCount).toBe(1);
     expect(marks.inPoint).toBe(5);
     expect(marks.outPoint).toBeCloseTo(5 + 1 / 24, 8);
   });
@@ -409,5 +519,15 @@ describe("lone surrogates", () => {
       const written = Buffer.from(`"${escaped}"`, "utf8").toString("utf8");
       expect(runInNewContext(written)).toBe(value);
     }
+  });
+});
+
+
+describe("timeline usage fails closed", () => {
+  it.each([undefined, NaN, -1, 1.5])("rejects unreadable sequence count %s", count => {
+    expect(() => runInNewContext(getHelpersSource() + "\n__buildTimelineUsageIndex();", { app: { project: { sequences: { numSequences: count } } } })).toThrow();
+  });
+  it("rejects missing sequence entries", () => {
+    expect(() => runInNewContext(getHelpersSource() + "\n__buildTimelineUsageIndex();", { app: { project: { sequences: { numSequences: 1 } } } })).toThrow();
   });
 });

@@ -10,7 +10,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
         properties: {
           item_id: {
             type: "string",
-            description: "Node ID or name of the project item to open",
+            description: "Node ID or name of the project item to open, or the sequence ID of a sequence",
           },
         },
         required: ["item_id"],
@@ -18,7 +18,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { item_id: string }) => {
         const script = buildToolScript(`
           var item = __findProjectItem("${escapeForExtendScript(args.item_id)}");
-          if (!item) return __error("Project item not found");
+          if (!item) return __refuse("Project item not found");
           app.sourceMonitor.openProjectItem(item);
           var showing = null;
           try { showing = app.sourceMonitor.getProjectItem(); } catch (eShowing) {
@@ -39,8 +39,8 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
       handler: async () => {
         const script = buildToolScript(`
           var before = null;
-          try { before = app.sourceMonitor.getProjectItem(); } catch (eBefore) { return __error("Cannot read the Source Monitor before closing; no close was attempted."); }
-          if (!before) return __error("No clip open in Source Monitor");
+          try { before = app.sourceMonitor.getProjectItem(); } catch (eBefore) { return __refuse("Cannot read the Source Monitor before closing; no close was attempted."); }
+          if (!before) return __refuse("No clip open in Source Monitor");
           var closedName = before.name;
           app.sourceMonitor.closeClip();
           var after = null;
@@ -92,10 +92,6 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
             description: "Out point in seconds. Provide this, in_seconds, or both.",
           },
         },
-        anyOf: [
-          { required: ["in_seconds"] },
-          { required: ["out_seconds"] },
-        ],
       },
       handler: async (args: { in_seconds?: number; out_seconds?: number }) => {
         if (args.in_seconds === undefined && args.out_seconds === undefined) {
@@ -107,9 +103,10 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var item = app.sourceMonitor.getProjectItem();
-          if (!item) return __error("No clip open in Source Monitor");
+          if (!item) return __refuse("No clip open in Source Monitor");
+          var markMediaType = __markMediaTypeForItem(item, 4);
 
-          var originalMarks = __itemMarksForRestore(item, 4);
+          var originalMarks = __itemMarksForRestore(item, markMediaType);
           if (!originalMarks) return __error("Project-item marks could not be read reliably for restoration; nothing was changed.");
           var hadOriginalIn = true, hadOriginalOut = true;
           var originalInSeconds = originalMarks.inSeconds, originalOutSeconds = originalMarks.outSeconds;
@@ -117,14 +114,14 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
 
           function restoreOriginalMarks() {
             try {
-              if (hadOriginalIn) item.setInPoint(originalInSeconds, 4);
-              if (hadOriginalOut) item.setOutPoint(originalOutSeconds, 4);
+              if (hadOriginalIn) item.setInPoint(originalInSeconds, markMediaType);
+              if (hadOriginalOut) item.setOutPoint(originalOutSeconds, markMediaType);
             } catch (restoreErr) {}
           }
 
           function marksRestored() {
-            var restoredIn = item.getInPoint(4);
-            var restoredOut = item.getOutPoint(4);
+            var restoredIn = item.getInPoint(markMediaType);
+            var restoredOut = item.getOutPoint(markMediaType);
             return (!hadOriginalIn || (restoredIn && String(restoredIn.ticks) === originalInTicks))
               && (!hadOriginalOut || (restoredOut && String(restoredOut.ticks) === originalOutTicks));
           }
@@ -138,26 +135,21 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           }
 
           // Live 26.5.2: Premiere floors video marks to the media's own frame
-          // grid (0.5 s on 23.976 media reads back as 0.4588 s), so accept a
-          // mark within one media frame.
-          var markToleranceSeconds = 0.000001;
-          try {
-            var mediaFps = parseFloat(item.getFootageInterpretation().frameRate);
-            if (mediaFps > 0) markToleranceSeconds = 1 / mediaFps;
-          } catch (rateErr) {}
+          // grid (0.5 s on 23.976 media reads back as 0.4588 s), so a mark
+          // verifies on the frame the request floors to.
           function markMatches(observed, requestedSeconds) {
-            return !!observed && isFinite(Number(observed.seconds)) && Math.abs(Number(observed.seconds) - requestedSeconds) < markToleranceSeconds;
+            return __requestedMarkMatches(item, markMediaType, observed, requestedSeconds);
           }
 
           ${args.in_seconds !== undefined ? `
           var inTime = new Time();
-          inTime.seconds = ${args.in_seconds};
+          inTime.seconds = __requestedMarkWriteSeconds(item, markMediaType, ${args.in_seconds});
           try {
-            item.setInPoint(inTime.seconds, 4);
+            item.setInPoint(inTime.seconds, markMediaType);
           } catch (setInErr) {
             return failAfterMarkUpdate("Premiere rejected the requested Source Monitor in point (" + setInErr.toString() + ").");
           }
-          var observedIn = item.getInPoint(4);
+          var observedIn = item.getInPoint(markMediaType);
           if (!markMatches(observedIn, ${args.in_seconds})) {
             return failAfterMarkUpdate("Premiere did not apply the requested Source Monitor in point.");
           }
@@ -165,13 +157,13 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
 
           ${args.out_seconds !== undefined ? `
           var outTime = new Time();
-          outTime.seconds = ${args.out_seconds};
+          outTime.seconds = __requestedMarkWriteSeconds(item, markMediaType, ${args.out_seconds});
           try {
-            item.setOutPoint(outTime.seconds, 4);
+            item.setOutPoint(outTime.seconds, markMediaType);
           } catch (setOutErr) {
             return failAfterMarkUpdate("Premiere rejected the requested Source Monitor out point (" + setOutErr.toString() + ").");
           }
-          var observedOut = item.getOutPoint(4);
+          var observedOut = item.getOutPoint(markMediaType);
           if (!markMatches(observedOut, ${args.out_seconds})) {
             return failAfterMarkUpdate("Premiere did not apply the requested Source Monitor out point.");
           }
@@ -183,8 +175,8 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
             outSet: ${args.out_seconds !== undefined},
             verified: true
           };
-          ${args.in_seconds !== undefined ? `sourceMarks.requestedInSeconds = ${args.in_seconds}; sourceMarks.appliedInSeconds = Number(item.getInPoint(4).seconds);` : ""}
-          ${args.out_seconds !== undefined ? `sourceMarks.requestedOutSeconds = ${args.out_seconds}; sourceMarks.appliedOutSeconds = Number(item.getOutPoint(4).seconds);` : ""}
+          ${args.in_seconds !== undefined ? `sourceMarks.requestedInSeconds = ${args.in_seconds}; sourceMarks.appliedInSeconds = Number(item.getInPoint(markMediaType).seconds);` : ""}
+          ${args.out_seconds !== undefined ? `sourceMarks.requestedOutSeconds = ${args.out_seconds}; sourceMarks.appliedOutSeconds = Number(item.getOutPoint(markMediaType).seconds);` : ""}
           return __result(sourceMarks);
         `);
         return sendCommand(script, bridgeOptions);
@@ -229,10 +221,10 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
 
           var item = app.sourceMonitor.getProjectItem();
-          if (!item) return __error("No clip open in Source Monitor");
+          if (!item) return __refuse("No clip open in Source Monitor");
 
           var pos = seq.getPlayerPosition().ticks;
           var outcome = __insertClipHonoringSyncLock(seq, item, pos, ${vTrack}, ${aTrack}, "${scope}");
@@ -244,7 +236,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
     },
 
     overwrite_from_source: {
-      description: "Overwrite the clip from the Source Monitor at the playhead position (overwrite edit — replaces existing clips) and verify a new placement on the requested tracks.",
+      description: "Overwrite the clip from the Source Monitor at the playhead position (overwrite edit — replaces existing clips) and verify a new placement on the requested tracks. Every video/audio stream the Source Monitor item actually has must land on those tracks; a picture-only or sound-only placement is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -266,18 +258,25 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
         }
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           if (${vTrack} >= seq.videoTracks.numTracks) {
-            return __error("Video track index ${vTrack} is out of range: the sequence has " + seq.videoTracks.numTracks + " video track(s).");
+            return __refuse("Video track index ${vTrack} is out of range: the sequence has " + seq.videoTracks.numTracks + " video track(s).");
           }
           if (${aTrack} >= seq.audioTracks.numTracks) {
-            return __error("Audio track index ${aTrack} is out of range: the sequence has " + seq.audioTracks.numTracks + " audio track(s).");
+            return __refuse("Audio track index ${aTrack} is out of range: the sequence has " + seq.audioTracks.numTracks + " audio track(s).");
           }
 
           var item = app.sourceMonitor.getProjectItem();
-          if (!item) return __error("No clip open in Source Monitor");
+          if (!item) return __refuse("No clip open in Source Monitor");
 
           var pos = seq.getPlayerPosition().ticks;
+          function mediaSpan(mediaType) {
+            try { return parseFloat(item.getOutPoint(mediaType).ticks) - parseFloat(item.getInPoint(mediaType).ticks); } catch (spanError) { return null; }
+          }
+          var videoSpan = mediaSpan(1);
+          var audioSpan = mediaSpan(2);
+          var videoReceives = !(videoSpan !== null && !isNaN(videoSpan) && !(videoSpan > 0));
+          var audioReceives = !(audioSpan !== null && !isNaN(audioSpan) && !(audioSpan > 0));
           var wantedItemId = String(item.nodeId);
           var wantedStartTicks = parseFloat(pos);
           var frameTicks = seq.timebase ? parseFloat(seq.timebase) : NaN;
@@ -306,10 +305,10 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           }
           var videoBefore = __placementState(seq.videoTracks[${vTrack}]);
           var audioBefore = __placementState(seq.audioTracks[${aTrack}]);
-          try {
-            seq.overwriteClip(item, pos, ${vTrack}, ${aTrack});
-          } catch (overwriteError) {
-            return __error("Sequence.overwriteClip threw after the edit was attempted: " + overwriteError.toString() + ". Inspect the timeline before retrying.", { outcome: "failed", mutationAttempted: true, mutationOutcome: "unknown", verified: false, timelineChanged: null });
+          var placed = __overwriteItemOnRequestedTracks(seq, item, pos, ${vTrack}, ${aTrack}, videoReceives, audioReceives);
+          if (!placed.ok) {
+            if (placed.attempted) return __error(placed.error + ". Inspect the timeline before retrying.", { outcome: "failed", mutationAttempted: true, mutationOutcome: "unknown", verified: false, timelineChanged: null });
+            return __error(placed.error);
           }
           var videoAfter = null, audioAfter = null;
           try {
@@ -322,6 +321,15 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           var audioPlaced = audioAfter !== "";
           if ((!videoPlaced || videoAfter === videoBefore) && (!audioPlaced || audioAfter === audioBefore)) {
             return __error("overwrite_from_source produced no verifiable new placement of " + item.name + " at " + __ticksToSeconds(pos) + "s on the requested tracks.");
+          }
+          var missingVideo = videoReceives && !videoPlaced;
+          var missingAudio = audioReceives && !audioPlaced;
+          if (missingVideo || missingAudio) {
+            var missing = (missingVideo ? "video" : "") + (missingVideo && missingAudio ? " and " : "") + (missingAudio ? "audio" : "");
+            var missingStreams = [];
+            if (missingVideo) missingStreams.push("video");
+            if (missingAudio) missingStreams.push("audio");
+            return __error("overwrite_from_source did not place the clip's " + missing + " on the requested tracks at " + __ticksToSeconds(pos) + "s. Inspect the timeline before retrying.", { outcome: "committed_unverified", verified: false, timelineChanged: true, placedOnVideoTrack: videoPlaced, placedOnAudioTrack: audioPlaced, missingStreams: missingStreams });
           }
 
           return __result({
