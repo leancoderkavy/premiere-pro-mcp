@@ -73,26 +73,35 @@ function consume(token: string | undefined, args: Args): string | null {
 /** Single generated-script helper owns preflight, razors, moves, and readback. */
 export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFingerprint?: string, phase: "all" | "razor" | "finish" = "all", operationId = "", maxRazors = resolveQeBatchSize(args.batch_size)): string {
   const ranges = args.ranges.map((r) => `({ start: Math.round(__secondsToTicks(${r.start})), end: Math.round(__secondsToTicks(${r.end})) })`).join(",");
-  const sequence = args.sequence_id ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __refuse("Sequence not found");` : "var seq = app.project.activeSequence;";
+  const sequence = args.sequence_id ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __refuseRipple("Sequence not found");` : "var seq = app.project.activeSequence;";
   return buildToolScript(`
+    // Each phase is its own host command, so shared undo tracking cannot see cuts
+    // made by an earlier one. After a saved cut, a refusal leaves the timeline
+    // partly edited. The finish phase cannot rule that out without its record.
+    function __refuseRipple(message, data) {
+      var store = $.global.__premiereMcpRippleOperations;
+      var saved = store ? store["${escapeForExtendScript(operationId)}"] : null;
+      if (saved ? !saved.razored : "${phase}" !== "finish") return __refuse(message, data);
+      return __error("Ripple range removal stopped after earlier cuts; inspect the timeline before retrying. " + String(message).replace("; nothing changed", ""), { mutationOutcome:"unknown", timelineChanged:true, mutationAttempted:true, verified:false });
+    }
     ${sequence}
-    if (!seq) return __refuse("No active sequence");
+    if (!seq) return __refuseRipple("No active sequence");
     // QE only reaches the active sequence. With another sequence active, the
     // sync-lock preflight read and the razors would hit that sequence instead.
     var activeForQE = app.project.activeSequence;
-    if (!activeForQE || String(activeForQE.sequenceID) !== String(seq.sequenceID)) return __error("Ripple range removal edits through QE, which only reaches the active sequence. Make " + seq.name + " the active sequence (set_active_sequence) and preview again; nothing changed.", { mutationOutcome:"not_applied", timelineChanged:false, mutationAttempted:false, verified:false });
+    if (!activeForQE || String(activeForQE.sequenceID) !== String(seq.sequenceID)) return __refuseRipple("Ripple range removal edits through QE, which only reaches the active sequence. Make " + seq.name + " the active sequence (set_active_sequence) and preview again; nothing changed.", { mutationOutcome:"not_applied", timelineChanged:false, mutationAttempted:false, verified:false });
     app.enableQE();
     var qeSeq = qe.project.getActiveSequence();
-    if (!qeSeq) return __refuse("Cannot read QE sequence or sync-lock state; nothing changed");
+    if (!qeSeq) return __refuseRipple("Cannot read QE sequence or sync-lock state; nothing changed");
     var ft = parseFloat(seq.timebase);
-    if (!ft || !isFinite(ft)) return __refuse("Sequence frame timebase is unreadable; nothing changed");
+    if (!ft || !isFinite(ft)) return __refuseRipple("Sequence frame timebase is unreadable; nothing changed");
     var tol = ft / 2;
     var ranges = [${ranges}], adjustments = [];
     for (var nri = 0; nri < ranges.length; nri++) {
       var oldStart = ranges[nri].start, oldEnd = ranges[nri].end;
       ranges[nri].start = Math.round(oldStart / ft) * ft; ranges[nri].end = Math.round(oldEnd / ft) * ft;
-      if (ranges[nri].end <= ranges[nri].start) return __refuse("A frame-snapped range is empty or reversed; nothing changed");
-      if (nri && ranges[nri].start < ranges[nri-1].end) return __refuse("Frame-snapped ranges overlap; nothing changed");
+      if (ranges[nri].end <= ranges[nri].start) return __refuseRipple("A frame-snapped range is empty or reversed; nothing changed");
+      if (nri && ranges[nri].start < ranges[nri-1].end) return __refuseRipple("Frame-snapped ranges overlap; nothing changed");
       if (Math.abs(oldStart-ranges[nri].start) > ft / 1000 || Math.abs(oldEnd-ranges[nri].end) > ft / 1000) adjustments.push({ rangeIndex:nri, requestedStartSeconds:__ticksToSeconds(oldStart), requestedEndSeconds:__ticksToSeconds(oldEnd), startSeconds:__ticksToSeconds(ranges[nri].start), endSeconds:__ticksToSeconds(ranges[nri].end) });
     }
     var tracks = [];
@@ -104,10 +113,10 @@ export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFi
       return null;
     }
     var trackError = addTracks("video", seq.videoTracks) || addTracks("audio", seq.audioTracks);
-    if (trackError) return __refuse("Ripple range removal refused; nothing changed. " + trackError);
+    if (trackError) return __refuseRipple("Ripple range removal refused; nothing changed. " + trackError);
     var transitionScopes = [];
     for (var tsi = 0; tsi < tracks.length; tsi++) transitionScopes.push({ type: tracks[tsi].type, index: tracks[tsi].index, start: ranges[0].start, end: Number.MAX_VALUE });
-    var transitionFailure = __transitionEditGuard(seq, transitionScopes);
+    var transitionFailure = __transitionEditGuard(seq, transitionScopes, __refuseRipple);
     if (transitionFailure) return transitionFailure;
     var clips = [], seen = {};
     for (var tr = 0; tr < tracks.length; tr++) {
@@ -178,7 +187,7 @@ export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFi
       try { lockState = typeof tracks[tr].dom.isLocked === "function" ? !!tracks[tr].dom.isLocked() : null; } catch (le) {}
       if (lockState === null) try { lockState = typeof tracks[tr].qe.isLocked === "function" ? !!tracks[tr].qe.isLocked() : null; } catch (lqe) {}
       try { syncState = typeof tracks[tr].qe.isSyncLocked === "function" ? !!tracks[tr].qe.isSyncLocked() : null; } catch (se) {}
-      if (lockState !== false || syncState !== true) return __refuse("Ripple range removal refused; nothing changed. Participating "+tracks[tr].type+" track "+tracks[tr].index+" must be readable, unlocked, and sync-locked.");
+      if (lockState !== false || syncState !== true) return __refuseRipple("Ripple range removal refused; nothing changed. Participating "+tracks[tr].type+" track "+tracks[tr].index+" must be readable, unlocked, and sync-locked.");
     }
     // Deduplicate cut points and precompute spanning tracks from the initial snapshot.
     var uniqueCuts = [];
@@ -261,6 +270,7 @@ export function rippleRemoveRangesScript(args: Args, mutate: boolean, expectedFi
         if (!spanningByCut[qi][t.type+":"+t.index]) continue;
         try { t.qe.razor(tc); } catch (razorErr) { delete __rippleStore["${escapeForExtendScript(operationId)}"]; return __error("Razor failed after mutation began; timeline state is unknown. Inspect before retrying: "+razorErr.toString(), { mutationOutcome:"unknown", timelineChanged:null, mutationAttempted:true, verified:false }); }
         razorCalls++;
+        __rippleOperation.razored = true;
         __rippleOperation.razorCutIndex = qi;
         __rippleOperation.razorTrackIndex = tr + 1;
         if ("${phase}" === "razor" && razorCalls >= ${Math.max(1, Math.floor(maxRazors))}) {
