@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- The dedicated video Motion/Opacity setters recognize the French (fr-FR) property names `Opacité`, `Echelle`, `Hauteur d'échelle`, `Largeur d'échelle`, `Echelle uniforme` and `Point d'ancrage`. `set_scale_width_height` now uses the same localized lookup (French and Spanish). Checked on a French Premiere 26.5.0 for macOS.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
