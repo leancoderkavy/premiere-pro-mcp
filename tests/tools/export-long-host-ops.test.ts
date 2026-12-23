@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
+import { runInNewContext } from "node:vm";
+import { getHelpersSource } from "../../src/bridge/script-builder.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { BridgeOptions } from "../../src/bridge/file-bridge.js";
@@ -23,8 +26,47 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("long host export receipts", () => {
+  it.each([
+    { existing: true, overwrite: undefined },
+    { existing: true, overwrite: true },
+    { existing: false, overwrite: false },
+    { existing: true, overwrite: false },
+  ])("checks the XML destination again inside Premiere ($existing, $overwrite)", async ({ existing, overwrite }) => {
+    const output_path = join(root, 'cut "1".xml');
+    let size = existing ? 3 : 0;
+    const write = vi.fn((path: string) => { expect(path).toBe(output_path); size = 42; });
+    class File {
+      parent = { exists: true };
+      constructor(readonly fsName: string) {}
+      get exists() { return size > 0; }
+      get length() { return size; }
+    }
+    mockedSendCommand.mockImplementationOnce(async script => JSON.parse(String(runInNewContext(
+      getHelpersSource() + "\n" + script,
+      { File, app: { project: { activeSequence: { exportAsFinalCutProXML: write } } } },
+    ))));
+    const result = await runWithUndoTracking(true, () =>
+      getExportTools(bridgeOptions).export_as_fcp_xml.handler({ output_path, overwrite }));
+    if (existing && overwrite === false) {
+      expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+      expect(write).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ success: true, data: { replacedExisting: existing } });
+      expect(write).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("refuses a known XML destination before starting any host command", async () => {
+    const output_path = join(root, "old.xml");
+    writeFileSync(output_path, "existing");
+    const result = await getExportTools(bridgeOptions).export_as_fcp_xml.handler({ output_path, overwrite: false });
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    expect(mockedSendCommand).not.toHaveBeenCalled();
+  });
+
   it("returns a committed_unverified receipt when Premiere writes XML and a translation report but remains modal-blocked", async () => {
     const outputPath = join(root, "podcast.xml");
+    writeFileSync(outputPath, "existing");
     const reportPath = join(root, "FCP Translation Results 2026-10-03-18-30.txt");
     mockedSendCommand.mockImplementationOnce(async () => {
       writeFileSync(outputPath, "<xmeml>large project</xmeml>");
@@ -37,6 +79,7 @@ describe("long host export receipts", () => {
     expect(result).toMatchObject({ success: true, data: {
       outcome: "committed_unverified",
       xmlWritten: true,
+      replacedExisting: true,
       xmlSizeBytes: 28,
       translationReportPath: reportPath,
       untranslatedEffects: [
@@ -156,7 +199,7 @@ describe("long host export receipts", () => {
       return { success: false, error: "host timeout" };
     });
     const result = await getExportTools(bridgeOptions).export_as_fcp_xml.handler({ output_path: outputPath, timeout_minutes: 1 });
-    expect(result).toMatchObject({ success: true, data: { outcome: "committed_unverified", xmlWritten: true, xmlSizeBytes: 9, hostBlockedByModal: false } });
+    expect(result).toMatchObject({ success: true, data: { outcome: "committed_unverified", xmlWritten: true, xmlSizeBytes: 9, replacedExisting: false, hostBlockedByModal: false } });
   });
 
   it("preserves explicit Premiere export failures even when a partial output file changed", async () => {

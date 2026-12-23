@@ -2006,7 +2006,7 @@ function __sequenceMarkUnset(seq, isIn) {
   } catch (markReadError) { return false; }
 }
 
-function __exportStillFrame(outputPath, ticks) {
+function __exportStillFrame(outputPath, ticks, overwrite) {
   var seq = app.project.activeSequence;
   if (!seq) return { ok: false, error: "No active sequence", notes: [] };
 
@@ -2035,6 +2035,10 @@ function __exportStillFrame(outputPath, ticks) {
   var wantJpeg = ext === ".jpg" || ext === ".jpeg";
   var qeCanWrite = wantJpeg || ext === ".png";
   var destinationExisted = new File(outputPath).exists;
+  if (overwrite === false && destinationExisted) {
+    return { ok: false, notApplied: true, error: "A file already exists at " + outputPath + "; nothing was exported.", notes: [] };
+  }
+  var replacedExisting = false;
   var stillSiblingsBefore = __stillSiblingNames(outputPath);
   // QE cuts its output name at the first dot ("shot-12.5s" became "shot-12.png"),
   // so hand it a dot-free temporary name in the same folder and rename after.
@@ -2068,6 +2072,7 @@ function __exportStillFrame(outputPath, ticks) {
     var destName = decodeURI(new File(outputPath).name);
     var backupPath = "";
     if (dest.exists) {
+      if (overwrite === false) return "";
       backupPath = __uniqueStillBackupPath(outputPath);
       if (!backupPath) {
         notes.push("could not replace the existing still at " + outputPath);
@@ -2087,6 +2092,7 @@ function __exportStillFrame(outputPath, ticks) {
     }
     dest = new File(outputPath);
     if (dest.exists && dest.length > 0) {
+      replacedExisting = !!backupPath;
       if (backupPath) { try { new File(backupPath).remove(); } catch (eDrop) {} }
       return dest.fsName;
     }
@@ -2133,9 +2139,12 @@ function __exportStillFrame(outputPath, ticks) {
   // A pre-existing destination is not proof that this capture wrote a file.
   var written = __promoteWrittenStill(qePath);
   if (written) {
-    return { ok: true, method: "qe", path: written, notes: notes, timecode: at ? at.timecode : null, frame: at ? at.frame : null };
+    return { ok: true, method: "qe", path: written, replacedExisting: replacedExisting, notes: notes, timecode: at ? at.timecode : null, frame: at ? at.frame : null };
   }
   __discardUnusedStillTemp(qePath);
+  if (overwrite === false && new File(outputPath).exists) {
+    return { ok: false, error: "Destination appeared during capture. Kept the existing file.", notes: notes };
+  }
   notes.push("QE wrote no file; falling back to Media Encoder");
 
   // --- Path 2: one-frame export through Media Encoder. ---
@@ -2181,7 +2190,11 @@ function __exportStillFrame(outputPath, ticks) {
         var inUnsetRestored = false, outUnsetRestored = false;
         var temporaryIn = String(savedIn), temporaryOut = String(savedOut);
         var guardedSequenceId = String(seq.sequenceID);
-        if (destinationExisted || new File(outputPath).exists) amePath = qeBase + "-ame" + ext;
+        if (overwrite === false || destinationExisted || new File(outputPath).exists) amePath = qeBase + "-ame" + ext;
+        if (overwrite === false) {
+          if (new File(amePath).exists) return { ok: false, error: "Temporary still path already exists.", notes: notes };
+          stillSiblingsBefore = __stillSiblingNames(amePath);
+        }
         try {
           seq.setInPoint(__sequenceMarkWriteSeconds(seq, startTicks, false));
           ameMutatedMarks = true;
@@ -2250,14 +2263,15 @@ function __exportStillFrame(outputPath, ticks) {
 
   if (restorationFailure) { __stillFrameRecoveryRequired = true; return { ok: false, error: restorationFailure, recoveryRequired: true, mutationOutcome: "unknown", notes: notes }; }
   if (amePath !== outputPath) {
+    if (overwrite === false) amePath = __firstWrittenFile(amePath, stillSiblingsBefore) || amePath;
     written = __promoteWrittenStill(amePath);
-    if (written) return { ok: true, method: "ame", path: written, notes: notes, timecode: null, frame: null };
+    if (written) return { ok: true, method: "ame", path: written, replacedExisting: replacedExisting, notes: notes, timecode: null, frame: null };
     __discardUnusedStillTemp(amePath);
   } else if (!destinationExisted) {
     // A pre-existing destination is not a new still. Only trust a file that
     // appeared at outputPath during this capture.
     written = __firstWrittenFile(outputPath, stillSiblingsBefore);
-    if (written) return { ok: true, method: "ame", path: written, notes: notes, timecode: null, frame: null };
+    if (written) return { ok: true, method: "ame", path: written, replacedExisting: replacedExisting, notes: notes, timecode: null, frame: null };
   }
 
   return {

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- The `export_frame` and `export_as_fcp_xml` tools now report `replacedExisting` and accept `overwrite: false` to refuse an existing destination before writing. Both still replace existing files by default.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added
