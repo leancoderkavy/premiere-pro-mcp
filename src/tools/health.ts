@@ -1,6 +1,5 @@
 import { buildToolScript } from "../bridge/script-builder.js";
 import {
-  BRIDGE_DIRECTORY_REPAIR,
   BridgeDirectoryRefusedError,
   getStartupBridgeDirectoryRefusal,
   getTempDir,
@@ -333,7 +332,7 @@ export function getHealthTools(
             if (error instanceof BridgeDirectoryRefusedError) {
               return buildFirstRunReport("cep", {
                 reachable: false,
-                bridgeDirectoryRefusal: { reason: error.reason, repair: BRIDGE_DIRECTORY_REPAIR },
+                bridgeDirectoryRefusal: { reason: error.reason, repair: error.repair },
               });
             }
             return buildFirstRunReport("cep", { reachable: false });

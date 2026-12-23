@@ -102,10 +102,12 @@ function rippleHost(options: {
   targetAudio?: "linked" | "unlinked";
   /** Sync lock on A1 (default true). */
   audioSyncLocked?: boolean;
+  /** Put a clip on V2 that straddles the target's out-point so a ripple would slice it. */
+  spanRipple?: boolean;
 } = {}) {
   const target = makeClip("v1-target", 0, 4);
   const v1 = makeTrack([target, makeClip("v1-later", 4, 10)], true, false);
-  const v2 = makeTrack([makeClip("v2-later", 4, 8)], true, (options.lockedVideo ?? []).includes(1));
+  const v2 = makeTrack([makeClip("v2-later", options.spanRipple ? 2 : 4, 8)], true, (options.lockedVideo ?? []).includes(1));
   const targetAudio = makeClip("a1-target", 0, 4);
   const a1 = makeTrack([...(options.targetAudio ? [targetAudio] : []), makeClip("a1-later", 4, 10)], options.audioSyncLocked ?? true, false);
   if (options.targetAudio === "linked") {
@@ -287,6 +289,22 @@ describe("ripple_delete and the clip's linked partners", () => {
     expect(rangesOf(v1)).toEqual([[0, 6]]);
     expect(rangesOf(v2)).toEqual([[4, 8]]);
     expect(rangesOf(a1)).toEqual([[0, 4], [4, 10]]);
+  });
+});
+
+describe("ripple_delete refuses a spanning neighbour without locking recovery", () => {
+  it("keeps a spanning-clip refusal as not_applied so later edits are not locked", async () => {
+    const script = await runWithUndoTracking(true, () => scriptFor({ node_id: "v1-target", dry_run: true }));
+    const { sandbox, v1, v2 } = rippleHost({ spanRipple: true });
+    const result = runScript(script, sandbox);
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("spans the ripple point"),
+      data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
+    });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "remove_from_timeline").outcome).toBe("not_applied");
+    expect(rangesOf(v1)).toEqual([[0, 4], [4, 10]]);
+    expect(rangesOf(v2)).toEqual([[2, 8]]);
   });
 });
 

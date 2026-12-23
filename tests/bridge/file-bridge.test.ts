@@ -28,11 +28,15 @@ import {
   ensurePrivateBridgeDirectory,
   inspectWindowsBridgeDirectoryAcl,
   isWindowsCapabilitySid,
+  isWindowsPackagedAppCachePath,
+  isWindowsUserAppDataPath,
+  WINDOWS_PACKAGED_APP_BRIDGE_REPAIR,
   MAX_BRIDGE_RESPONSE_BYTES,
   sendCommand,
   sendRawCommand,
   withBridgeWorkflow,
   cleanupTempDir,
+  BridgeDirectoryRefusedError,
 } from "../../src/bridge/file-bridge.js";
 
 // Mock fs module
@@ -167,6 +171,41 @@ describe("getTempDir", () => {
       () => "/var/folders/example/T",
       { TMPDIR: "/configured/T" },
     ).replaceAll("\\", "/")).toBe("/configured/T/premiere-mcp-bridge");
+  });
+
+  it("keeps the OS temp root for unpackaged Windows clients", () => {
+    expect(getDefaultBridgeTempDir(
+      "win32",
+      "C:\\Users\\editor\\AppData\\Local\\Temp",
+      () => null,
+      {},
+      "C:\\Users\\editor",
+    ).replaceAll("/", "\\")).toBe("C:\\Users\\editor\\AppData\\Local\\Temp\\premiere-mcp-bridge");
+  });
+
+  it("defaults packaged Windows clients off AppData into the user profile", () => {
+    expect(getDefaultBridgeTempDir(
+      "win32",
+      "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp",
+      () => null,
+      {},
+      "C:\\Users\\editor",
+    ).replaceAll("/", "\\")).toBe("C:\\Users\\editor\\premiere-mcp-bridge");
+  });
+
+  it("recognizes packaged-app LocalCache and user AppData paths", () => {
+    expect(isWindowsPackagedAppCachePath(
+      "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp",
+    )).toBe(true);
+    expect(isWindowsPackagedAppCachePath("C:\\Users\\editor\\AppData\\Local\\Temp")).toBe(false);
+    expect(isWindowsUserAppDataPath(
+      "C:\\Users\\editor\\AppData\\Local\\premiere-mcp-bridge",
+      "C:\\Users\\editor",
+    )).toBe(true);
+    expect(isWindowsUserAppDataPath(
+      "C:\\Users\\editor\\premiere-mcp-bridge",
+      "C:\\Users\\editor",
+    )).toBe(false);
   });
 
   it("prefers options.tempDir over env var", () => {
@@ -433,6 +472,57 @@ describe("sendCommand", () => {
     expect(() => ensurePrivateBridgeDirectory("C:\\private\\premiere-mcp-bridge", "win32", undefined, inspect))
       .toThrow(/Windows ACL check timed out.*security software/i);
     expect(inspect).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses AppData bridge dirs when this process is a packaged Windows app", () => {
+    const packagedTemp = "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp";
+    const inspect = vi.fn();
+
+    expect(() => ensurePrivateBridgeDirectory(
+      "C:\\Users\\editor\\AppData\\Local\\premiere-mcp-bridge",
+      "win32",
+      undefined,
+      inspect,
+      packagedTemp,
+      "C:\\Users\\editor",
+    )).toThrow(BridgeDirectoryRefusedError);
+    try {
+      ensurePrivateBridgeDirectory(
+        "C:\\Users\\editor\\AppData\\Local\\Temp\\premiere-mcp-bridge",
+        "win32",
+        undefined,
+        inspect,
+        packagedTemp,
+        "C:\\Users\\editor",
+      );
+      throw new Error("expected refusal");
+    } catch (error) {
+      expect(error).toBeInstanceOf(BridgeDirectoryRefusedError);
+      expect((error as BridgeDirectoryRefusedError).repair).toBe(WINDOWS_PACKAGED_APP_BRIDGE_REPAIR);
+      expect((error as BridgeDirectoryRefusedError).reason).toMatch(/virtualizes/i);
+    }
+    expect(inspect).not.toHaveBeenCalled();
+    expect(mockedMkdirSync).not.toHaveBeenCalled();
+  });
+
+  it("allows a profile bridge dir for a packaged Windows app", () => {
+    mockWindowsDirectoryStatus();
+    const inspect = vi.fn(() => ({
+      ownerSid: "S-1-5-21-1000",
+      currentUserSid: "S-1-5-21-1000",
+      unsafeWriteAces: [],
+      unsafeAncestorEntries: [],
+    }));
+
+    expect(() => ensurePrivateBridgeDirectory(
+      "C:\\Users\\editor\\premiere-mcp-bridge",
+      "win32",
+      undefined,
+      inspect,
+      "C:\\Users\\editor\\AppData\\Local\\Packages\\Claude_abc\\LocalCache\\Local\\Temp",
+      "C:\\Users\\editor",
+    )).not.toThrow();
+    expect(inspect).toHaveBeenCalled();
   });
 
   it("lists every unsafe Windows ancestor with its reason and SID", () => {
@@ -917,7 +1007,7 @@ describe("sendCommand", () => {
     expect(mockedRenameSync).toHaveBeenCalledWith(expect.stringMatching(/cmd_.*\.jsx$/), expect.stringMatching(/cmd_.*\.jsx\.cancelled$/));
   });
 
-  it("cancels an unclaimed command when the connector heartbeat was recently alive", async () => {
+  it("does not call a live unclaimed command Premiere-busy (MSIX AppData split looks like this)", async () => {
     vi.setSystemTime(new Date(10_000));
     mockedExistsSync.mockImplementation((path) => {
       const value = String(path);
@@ -935,9 +1025,36 @@ describe("sendCommand", () => {
 
     expect(result).toMatchObject({
       success: false,
-      error: "Premiere is busy or blocked by an earlier command (for example an export or a dialog). This command was not run; retry when Premiere is responsive. Call get_bridge_telemetry (read-only; it sends no command) and read its blocking.state to see whether a dialog is blocking Premiere before you retry.",
       data: { mutationOutcome: "not_applied", timelineChanged: false },
     });
+    expect(result.error).toContain("did not pick up this command");
+    expect(result.error).toContain("not busy");
+    expect(result.error).toContain("%USERPROFILE%\\premiere-mcp-bridge");
+    expect(result.error).not.toContain("busy or blocked by an earlier command");
+    expect(mockedRenameSync).toHaveBeenCalledWith(expect.stringMatching(/cmd_.*\.jsx$/), expect.stringMatching(/cmd_.*\.jsx\.cancelled$/));
+  });
+
+  it("still reports Premiere busy behind an earlier command that outlived the hard cap", async () => {
+    vi.setSystemTime(new Date(1_000_000));
+    mockedExistsSync.mockImplementation((path) => {
+      const value = String(path);
+      if (value.includes("res_")) return false;
+      if (value.includes("busy_")) return value.includes("busy_previous.json");
+      return true;
+    });
+    mockedReadFileSync.mockReturnValue('{"protocolVersion":1,"state":"running"}');
+    mockedReaddirSync.mockReturnValue(["busy_previous.json"] as never);
+    mockedStatSync.mockImplementation(((path: unknown) => String(path).includes("busy_previous.json")
+      ? { uid: myUid, mode: 0o600, mtimeMs: Date.now() - 600_000 }
+      : { uid: myUid, mode: 0o700, mtimeMs: Date.now() }) as unknown as typeof statSync);
+
+    const promise = sendCommand("mutate", { tempDir: "/tmp/test-bridge", timeoutMs: 500, mutating: true });
+    await vi.advanceTimersByTimeAsync(600);
+    const result = await promise;
+
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false } });
+    expect(result.error).toContain("busy or blocked by an earlier command");
+    expect(result.error).not.toContain("not busy");
   });
 
   it("reports unknown mutation state after Premiere accepted a command but its busy marker stopped", async () => {

@@ -65,6 +65,18 @@ describe("commands sent while no CEP panel is running", () => {
     expect(inspectHostRecovery(tempDir).recoveryRequired).toBe(true);
   });
 
+  it("keeps the call's dispatch state when a live panel misses an edit after an earlier command", async () => {
+    const tempDir = makePrivateBridgeTempDir("premiere-no-panel-");
+    writeFileSync(join(tempDir, "bridge-heartbeat.json"), JSON.stringify({ protocolVersion: 1, state: "running" }), { mode: 0o600 });
+    await withInvocationContext({}, async () => {
+      markHostDispatch();
+      const result = await edit(tempDir);
+      expect(result.error).toContain("did not pick up this command");
+      expect(currentInvocation()?.dispatched).toBe(true);
+    });
+    expect(commands(tempDir)).toEqual([]);
+  });
+
   it("holds a read-only lease for reads and a full one for edits", async () => {
     const tempDir = makePrivateBridgeTempDir("premiere-no-panel-");
     const lease = join(tempDir, ".host-owner-lease", "owner.json");
