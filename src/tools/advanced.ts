@@ -522,12 +522,12 @@ export function getAdvancedTools(
           if (!qeSeq) return __refuse("No active sequence (QE)");
 
           var result = __findClip("${nodeId}");
-          if (!result) return __error("Clip not found: ${nodeId}");
+          if (!result) return __refuse("Clip not found: ${nodeId}");
 
           var seq = app.project.activeSequence;
           var targetTracks = result.trackType === "video" ? seq.videoTracks : seq.audioTracks;
           if (${args.target_track_index} >= targetTracks.numTracks) {
-            return __error("Target track index ${args.target_track_index} is out of range: the sequence has " + targetTracks.numTracks + " " + result.trackType + " track(s).");
+            return __refuse("Target track index ${args.target_track_index} is out of range: the sequence has " + targetTracks.numTracks + " " + result.trackType + " track(s).");
           }
           if (result.trackIndex === ${args.target_track_index}) {
             return __result({ moved: false, verified: true, alreadyOnTrack: true, clipName: result.clip.name, trackIndex: result.trackIndex });
@@ -538,10 +538,10 @@ export function getAdvancedTools(
           var originTrack = targetTracks[result.trackIndex];
           var destTrack = targetTracks[${args.target_track_index}];
           if (__isTrackLocked(originTrack)) {
-            return __error("Move refused; nothing was changed. Origin " + result.trackType + " track " + result.trackIndex + " is locked.");
+            return __refuse("Move refused; nothing was changed. Origin " + result.trackType + " track " + result.trackIndex + " is locked.");
           }
           if (__isTrackLocked(destTrack)) {
-            return __error("Move refused; nothing was changed. Destination " + result.trackType + " track ${args.target_track_index} is locked.");
+            return __refuse("Move refused; nothing was changed. Destination " + result.trackType + " track ${args.target_track_index} is locked.");
           }
           var moveStart = parseFloat(result.clip.start.ticks);
           var moveEnd = parseFloat(result.clip.end.ticks);
@@ -550,7 +550,7 @@ export function getAdvancedTools(
             var occupantStart = parseFloat(occupant.start.ticks);
             var occupantEnd = parseFloat(occupant.end.ticks);
             if (occupantStart < moveEnd - __TICK_MATCH_TOL && occupantEnd > moveStart + __TICK_MATCH_TOL) {
-              return __error("Move refused; nothing was changed. The destination range " + __ticksToSeconds(moveStart) + "s-" + __ticksToSeconds(moveEnd) + "s on " + result.trackType + " track ${args.target_track_index} is already occupied by " + occupant.name + ", and moving there would overwrite it.");
+              return __refuse("Move refused; nothing was changed. The destination range " + __ticksToSeconds(moveStart) + "s-" + __ticksToSeconds(moveEnd) + "s on " + result.trackType + " track ${args.target_track_index} is already occupied by " + occupant.name + ", and moving there would overwrite it.");
             }
           }
           var movedName = result.clip.name;
@@ -577,7 +577,7 @@ export function getAdvancedTools(
           var qeTrack = result.trackType === "video"
             ? qeSeq.getVideoTrackAt(result.trackIndex)
             : qeSeq.getAudioTrackAt(result.trackIndex);
-          if (!qeTrack) return __error("QE track not found");
+          if (!qeTrack) return __refuse("QE track not found");
 
           // QE item indices count gaps ("Empty" items) alongside clips, so the
           // DOM clip index does not map onto getItemAt -- on a track with a
@@ -590,7 +590,7 @@ export function getAdvancedTools(
             if (!cand || String(cand.type) !== "Clip") continue;
             if (Math.abs(parseFloat(cand.start.ticks) - wantStart) < 1) { qeClip = cand; break; }
           }
-          if (!qeClip) return __error("Could not locate the clip among the QE track's items; cannot change track.");
+          if (!qeClip) return __refuse("Could not locate the clip among the QE track's items; cannot change track.");
 
           // QE moveToTrack takes track *deltas*, not an absolute index.
           var videoDelta = result.trackType === "video" ? (${args.target_track_index} - result.trackIndex) : 0;
@@ -602,7 +602,7 @@ export function getAdvancedTools(
           var beforeMoveInTicks = String(result.clip.inPoint.ticks);
           var beforeMoveOutTicks = String(result.clip.outPoint.ticks);
           var spanTicks = parseFloat(beforeMoveEndTicks) - parseFloat(beforeMoveStartTicks);
-          if (!(spanTicks > 0)) return __error("Clip has an empty or inverted timeline range; track move was not attempted.");
+          if (!(spanTicks > 0)) return __refuse("Clip has an empty or inverted timeline range; track move was not attempted.");
           try {
             qeClip.moveToTrack(videoDelta, audioDelta, "0", false);
           } catch (moveErr) {
