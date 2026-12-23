@@ -505,6 +505,10 @@ function buildPasteClipAttributesScript(args: PasteClipAttributesArgs): string {
   `);
 }
 
+/** ES3 array literals: components every clip has, which copy_effects_between_clips never copies. */
+export const INTRINSIC_EFFECT_NAMES = JSON.stringify(["Motion", "Opacity", "Time Remapping", "Volume", "Channel Volume", "Panner"]);
+export const INTRINSIC_EFFECT_MATCH_NAMES = JSON.stringify(["AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping", "ADBE Motion", "ADBE Opacity", "ADBE Time Remapping", "AE.ADBE Volume", "AE.ADBE Channel Volume", "AE.ADBE Panner", "audioVolume", "audioChannelVolume", "audioPanner"]);
+
 export function getClipboardTools(bridgeOptions: BridgeOptions) {
   const tools = {
     copy_effects_between_clips: {
@@ -538,8 +542,8 @@ export function getClipboardTools(bridgeOptions: BridgeOptions) {
           var tgtResult = __findClip("${escapeForExtendScript(args.target_node_id)}");
           if (!tgtResult) return __refuse("Target clip not found");
           var effectFilter = ${args.effect_name ? `"${escapeForExtendScript(args.effect_name)}"` : "null"};
-          var intrinsic = ["Motion", "Opacity", "Time Remapping", "Volume", "Channel Volume", "Panner"];
-          var intrinsicMatches = ["AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping", "ADBE Motion", "ADBE Opacity", "ADBE Time Remapping", "AE.ADBE Volume", "AE.ADBE Channel Volume", "AE.ADBE Panner", "audioVolume", "audioChannelVolume", "audioPanner"];
+          var intrinsic = ${INTRINSIC_EFFECT_NAMES};
+          var intrinsicMatches = ${INTRINSIC_EFFECT_MATCH_NAMES};
           var names = [], seen = {};
           for (var i = 0; i < srcResult.clip.components.numItems; i++) {
             var name = srcResult.clip.components[i].displayName;

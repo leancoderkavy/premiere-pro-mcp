@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `preview_replace_clip_audio` and `replace_clip_audio` swap a clip's sound for a cleaned audio file. The preview finds the sync point, including inside a cleaned copy of the whole recording, and refuses weak or ambiguous matches. Apply places only the matching range on an audio track that is free across the clip, mutes the original sound without touching the picture, and can set Volume Level to a measured loudness target. Files containing video are refused. The result reports no undo count, because Premiere's undo index also counts redo entries an earlier undo discarded, and says when an undo leaves the original muted.
+- `preview_replace_clip_audio` and `replace_clip_audio` swap a clip's sound for a cleaned audio file. The preview finds the sync point, including inside a cleaned copy of the whole recording, and refuses weak or ambiguous matches. Apply places only the matching range on an audio track that is free across the clip, mutes the original sound without touching the picture, and can set Volume Level to a measured loudness target. Muted tracks are never used, and an original with only built-in components skips the effect copy. Files containing video are refused. The result reports no undo count, because Premiere's undo index also counts redo entries an earlier undo discarded, and says when an undo leaves the original muted.
 
 ## [1.33.0] - 2026-12-06
 
