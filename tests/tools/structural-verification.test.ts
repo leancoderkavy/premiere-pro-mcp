@@ -781,11 +781,15 @@ describe("overwrite_clip verification", () => {
     expect(seq.overwriteClip).toHaveBeenCalledWith(item, expect.any(String), 0, 2);
 
     host([[music]]);
-    await expect(advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 5, audio_track_index: "auto_empty" })).resolves.toMatchObject({
+    const refused = await runWithUndoTracking(true, () =>
+      advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 5, audio_track_index: "auto_empty" }),
+    );
+    expect(refused).toMatchObject({
       success: false,
       error: expect.stringContaining("no audio track free"),
-      data: { code: "NO_EMPTY_AUDIO_TRACK" },
+      data: { code: "NO_EMPTY_AUDIO_TRACK", mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true },
     });
+    expect(mutationReceipt(false, (refused as { data?: unknown }).data, { dispatched: true }, "overwrite_clip").outcome).toBe("not_applied");
     await expect(advanced.overwrite_clip.handler({ item_id: "nest", audio_track_index: "nearest" as never }))
       .resolves.toMatchObject({ success: false, error: expect.stringContaining("auto_empty") });
   });

@@ -1120,7 +1120,7 @@ export function getAdvancedTools(
             // Lowest audio track with no clip overlapping [start, start + span).
             var placementSpan = (audioSpan !== null && audioSpan > 0) ? audioSpan : videoSpan;
             if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
-              return __error("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
+              return __refuse("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
             }
             var rangeStart = __secondsToTicks(${startSeconds});
             var rangeEnd = rangeStart + placementSpan;
@@ -1136,7 +1136,7 @@ export function getAdvancedTools(
               if (!occupied) audioTrackChosen = at;
             }
             if (audioTrackChosen < 0) {
-              return __error("audio_track_index auto_empty found no audio track free from ${startSeconds}s for the item's duration; all " + seq.audioTracks.numTracks + " audio track(s) hold clips there. Nothing was changed. Add an audio track (add_track) and retry, or pass an explicit audio_track_index.", { code: "NO_EMPTY_AUDIO_TRACK" });
+              return __refuse("audio_track_index auto_empty found no audio track free from ${startSeconds}s for the item's duration; all " + seq.audioTracks.numTracks + " audio track(s) hold clips there. Nothing was changed. Add an audio track (add_track) and retry, or pass an explicit audio_track_index.", { code: "NO_EMPTY_AUDIO_TRACK" });
             }
             audioTrackIndex = audioTrackChosen;
           }
