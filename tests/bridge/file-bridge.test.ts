@@ -1034,6 +1034,29 @@ describe("sendCommand", () => {
     expect(mockedRenameSync).toHaveBeenCalledWith(expect.stringMatching(/cmd_.*\.jsx$/), expect.stringMatching(/cmd_.*\.jsx\.cancelled$/));
   });
 
+  it("still reports Premiere busy behind an earlier command that outlived the hard cap", async () => {
+    vi.setSystemTime(new Date(1_000_000));
+    mockedExistsSync.mockImplementation((path) => {
+      const value = String(path);
+      if (value.includes("res_")) return false;
+      if (value.includes("busy_")) return value.includes("busy_previous.json");
+      return true;
+    });
+    mockedReadFileSync.mockReturnValue('{"protocolVersion":1,"state":"running"}');
+    mockedReaddirSync.mockReturnValue(["busy_previous.json"] as never);
+    mockedStatSync.mockImplementation(((path: unknown) => String(path).includes("busy_previous.json")
+      ? { uid: myUid, mode: 0o600, mtimeMs: Date.now() - 600_000 }
+      : { uid: myUid, mode: 0o700, mtimeMs: Date.now() }) as unknown as typeof statSync);
+
+    const promise = sendCommand("mutate", { tempDir: "/tmp/test-bridge", timeoutMs: 500, mutating: true });
+    await vi.advanceTimersByTimeAsync(600);
+    const result = await promise;
+
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false } });
+    expect(result.error).toContain("busy or blocked by an earlier command");
+    expect(result.error).not.toContain("not busy");
+  });
+
   it("reports unknown mutation state after Premiere accepted a command but its busy marker stopped", async () => {
     vi.setSystemTime(new Date(10_000));
     mockedExistsSync.mockImplementation((path) => {

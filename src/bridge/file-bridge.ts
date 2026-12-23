@@ -1175,10 +1175,11 @@ function cancelQueuedBehindLivePanel(
   try {
     const directory = dirname(ownBusyFile);
     const now = Date.now();
-    const anotherCommandIsWithinHardCap = readdirSync(directory).some((name) => {
-      if (!name.startsWith("busy_") || !name.endsWith(".json")) return false;
-      const otherBusyFile = join(directory, name);
-      if (otherBusyFile === ownBusyFile) return false;
+    const otherBusyFiles = readdirSync(directory)
+      .filter((name) => name.startsWith("busy_") && name.endsWith(".json"))
+      .map((name) => join(directory, name))
+      .filter((path) => path !== ownBusyFile);
+    const anotherCommandIsWithinHardCap = otherBusyFiles.some((otherBusyFile) => {
       try { return now - statSync(otherBusyFile).mtimeMs < hardCapMs; }
       catch { return false; }
     });
@@ -1189,8 +1190,9 @@ function cancelQueuedBehindLivePanel(
     // already treated as timed out. A live heartbeat without another busy
     // marker means the panel JS is idle — Premiere is not blocked — so the
     // command never reached the poller (wrong real folder, including MSIX
-    // AppData virtualization).
-    const outcome = anotherCommandIsWithinHardCap ? "cancelled" : "unclaimed";
+    // AppData virtualization). A busy marker older than the hard cap can still
+    // be a long export, so it does not prove the panel is idle.
+    const outcome = otherBusyFiles.length ? "cancelled" : "unclaimed";
     const cancelledFile = `${cmdFile}.cancelled`;
     try {
       renameSync(cmdFile, cancelledFile);
