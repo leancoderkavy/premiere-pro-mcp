@@ -331,9 +331,16 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     return { app, qe, video, clip };
   }
 
-  async function move(context: { app: unknown; qe: unknown }) {
-    const script = await scriptFor(advanced.move_clip_to_track.handler, { node_id: "clip-c", target_track_index: 1 });
+  async function move(context: { app: unknown; qe: unknown }, args: { node_id?: string; target_track_index?: number } = {}) {
+    const script = await runWithUndoTracking(true, () =>
+      scriptFor(advanced.move_clip_to_track.handler, { node_id: args.node_id ?? "clip-c", target_track_index: args.target_track_index ?? 1 }),
+    );
     return execute(script, context);
+  }
+
+  function expectNotApplied(result: { success: boolean; error?: string; data?: Record<string, unknown> }) {
+    expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "move_clip_to_track").outcome).toBe("not_applied");
   }
 
   it("verifies the clip on the destination track with the same span", async () => {
@@ -370,9 +377,9 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     const context = fixture(() => { throw new Error("moveToTrack must not run"); });
     context.video[1].add(new FakeClip("d", "D", new FakeItem("item-d", "D", 10), t(3), t(5), 0, t(2)));
     const result = await move(context);
-    expect(result.success).toBe(false);
     expect(result.error).toContain("already occupied by D");
     expect(result.error).toContain("nothing was changed");
+    expectNotApplied(result);
     expect(context.video[0].items).toEqual([context.clip]);
   });
 
@@ -380,7 +387,35 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     const context = fixture(() => { throw new Error("moveToTrack must not run"); });
     context.video[1].locked = true;
     const result = await move(context);
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining("is locked") });
+    expect(result.error).toContain("is locked");
+    expect(result.error).toContain("nothing was changed");
+    expectNotApplied(result);
+    expect(context.video[0].items).toEqual([context.clip]);
+  });
+
+  it("refuses a locked origin track without locking later edits", async () => {
+    const context = fixture(() => { throw new Error("moveToTrack must not run"); });
+    context.video[0].locked = true;
+    const result = await move(context);
+    expect(result.error).toContain("Origin video track 0 is locked");
+    expectNotApplied(result);
+    expect(context.video[0].items).toEqual([context.clip]);
+    expect(context.video[1].items).toHaveLength(0);
+  });
+
+  it("refuses a missing clip without locking later edits", async () => {
+    const context = fixture(() => { throw new Error("moveToTrack must not run"); });
+    const result = await move(context, { node_id: "missing-clip" });
+    expect(result.error).toContain("Clip not found: missing-clip");
+    expectNotApplied(result);
+    expect(context.video[0].items).toEqual([context.clip]);
+  });
+
+  it("refuses an out-of-range destination track without locking later edits", async () => {
+    const context = fixture(() => { throw new Error("moveToTrack must not run"); });
+    const result = await move(context, { target_track_index: 99 });
+    expect(result.error).toContain("is out of range");
+    expectNotApplied(result);
     expect(context.video[0].items).toEqual([context.clip]);
   });
 
