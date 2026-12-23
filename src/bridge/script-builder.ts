@@ -88,6 +88,7 @@ function __sourceWindowError(clip, physicalEnd, proposedIn, proposedOut, label) 
   var limit = Math.max(physicalEnd, outside);
   if (proposedIn === null) proposedIn = inside;
   if (proposedOut === null) proposedOut = outside;
+  if (isFinite(proposedIn) && proposedIn < 0) return "Clip " + String(clip.nodeId) + " has only " + __ticksToSeconds(inside) + "s of unused source before its current In, but this edit needs " + __ticksToSeconds(inside - proposedIn) + "s (invalid adjacent source range). Use a smaller offset; nothing was changed.";
   if (!isFinite(proposedIn) || !isFinite(proposedOut) || proposedIn < 0 || proposedIn >= physicalEnd || proposedOut <= proposedIn) return "Proposed " + label + " source window is invalid (invalid adjacent source range); nothing was changed.";
   if (proposedOut > limit) return "Proposed " + label + " source window would exceed physical media duration (real media duration limit), over its physical end by " + (proposedOut - physicalEnd) + " ticks (" + __ticksToSeconds(proposedOut - physicalEnd) + "s), exceeding existing padding by " + (proposedOut - limit) + " ticks. Nothing was changed.";
   return null;
@@ -2873,8 +2874,11 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
   }
   var beforeContext = editContext();
   function position(nodeId) { try { return __clipPositionKey(nodeId); } catch (ePosition) { return null; } }
-  var checkedAt = {}, affectedIds = [];
+  var checkedAt = {}, affectedIds = [], cutScopes = [];
   function rememberAffected(check, fallbackId) {
+    // Roll and slide name the cuts they move, so a transition on another cut does not block them.
+    var scopes = check && check.data && check.data.transitionScopes ? check.data.transitionScopes : [];
+    for (var si = 0; si < scopes.length; si++) cutScopes.push(scopes[si]);
     var ids = check && check.data && check.data.affectedNodeIds ? check.data.affectedNodeIds : [fallbackId];
     for (var ai = 0; ai < ids.length; ai++) {
       var affectedId = String(ids[ai]);
@@ -2931,6 +2935,10 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
       return __refuse("The linked " + partners[p].trackType + " clip on track " + (partners[p].trackIndex + 1) + " cannot follow the " + label + ": " + partnerCheck.error + " Nothing was changed; fix that clip or pass include_linked false (this desyncs picture and sound).");
     }
   }
+  if (cutScopes.length) {
+    var cutFailure = __transitionEditGuard(app.project.activeSequence, cutScopes);
+    if (cutFailure) return cutFailure;
+  }
   var main;
   try { main = edit(target, nodeId, false); } catch (eMain) { main = __editFail(eMain.toString()); }
   if (!main.ok) return failedMutation(main.error, [], null, null);
@@ -2954,7 +2962,7 @@ function __runLinkedEdit(target, nodeId, includeLinked, edit, label, validatedPa
     edited.push({ nodeId: String(partner.clip.nodeId), trackType: partner.trackType, trackIndex: partner.trackIndex, verified: partnerVerified });
   }
   main.data.linkedPartnersEdited = edited;
-  if (label === "trim" || label === "duration change") main.data.transitionsAffected = [];
+  if (label === "trim" || label === "duration change" || cutScopes.length) main.data.transitionsAffected = [];
   if (!verified) {
     main.data.verified = false;
     main.data.outcome = "committed_unverified";
