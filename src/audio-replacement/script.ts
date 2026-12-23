@@ -1,6 +1,6 @@
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { runWithUndoTracking } from "../bridge/undo-tracking.js";
-import { INTRINSIC_EFFECT_MATCH_NAMES, INTRINSIC_EFFECT_NAMES } from "../tools/clipboard.js";
+import { INTRINSIC_EFFECT_MATCH_NAMES, INTRINSIC_EFFECT_NAMES } from "../bridge/intrinsic-effects.js";
 import type { placementRange } from "./analysis.js";
 export const lit=(v:unknown):string=>typeof v==='string'?'"'+escapeForExtendScript(v)+'"':Array.isArray(v)?'['+v.map(lit).join(',')+']':v&&typeof v==='object'?'{'+Object.entries(v).map(([k,x])=>lit(k)+':'+lit(x)).join(',')+'}':JSON.stringify(v);
 export const REPLACEMENT_HELPERS=`
