@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- UXP edits no longer stop for good once the panel has recorded about 4,096 of them. When its operation ledger fills up, the panel now compacts finished operations on the next edit: the newest 256 named operations keep their full record, older operation IDs shrink to a fingerprint that is still refused, and finished edits sent without an `operation_id` are dropped because nothing can replay them. Operations with an unknown outcome are never compacted. A ledger that is already full recovers on the first edit after the panel is updated. The panel remembers about 65,000 more operation IDs; past that it still refuses rather than forget one. `operation_id` values starting with `anonymous:` are now refused. An older panel cannot read a compacted ledger and blocks UXP edits, so do not downgrade the panel afterwards (#1065).
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

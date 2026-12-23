@@ -273,7 +273,8 @@
       if (definition.readOnly) return definition.handler(input);
       if (!invocationSession || !operationLedger.secureIdentityAvailable) throw commandError("UXP_SECURE_IDENTITY_UNAVAILABLE", "Documented UXP cryptographic entropy is unavailable; no host mutation was dispatched. Run the matching panel in a supported Premiere host");
       const identity = await operationIdentity(false);
-      const operationKey = operationId || "anonymous:" + operationLedger.sessionId + ":" + invocationSession + ":" + (++anonymousOperation);
+      if (operationId && operationId.startsWith(Ledger.ANONYMOUS_PREFIX)) throw commandError("UXP_INVALID_ARGUMENT", "operationId must not start with " + Ledger.ANONYMOUS_PREFIX + "; that prefix is reserved for the panel");
+      const operationKey = operationId || Ledger.ANONYMOUS_PREFIX + operationLedger.sessionId + ":" + invocationSession + ":" + (++anonymousOperation);
       const binding = operationLedger.bind(command, input, identity);
       const record = operationLedger.get(operationKey, binding);
       if (record && completedOperations.has(operationKey)) return { ...completedOperations.get(operationKey), replayed: true };

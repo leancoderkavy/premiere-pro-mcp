@@ -17,7 +17,7 @@
       "title": "Consumed unknown receipts",
       "recommendation": "Retain a consumed/unknown operation receipt after an error following host dispatch. Avoid accidentally repeating a partially applied edit.",
       "implementation": "uxp-plugin/operation-ledger.cjs",
-      "boundary": "Durable hashed tombstones survive panel reload; unexpected post-dispatch errors are never retry permission. Capacity is 4,096 IDs / 1 MiB; full, corrupt or unwritable storage refuses new writes. Reviewed acknowledgement does not erase consumed IDs.",
+      "boundary": "Durable hashed tombstones survive panel reload; unexpected post-dispatch errors are never retry permission. Capacity is 4,096 full records / 1 MiB; when full, finished named operations compact to fingerprints (65,536 at most) that still refuse replay and finished anonymous ones are dropped. Corrupt, unwritable or uncompactable storage refuses new writes. Reviewed acknowledgement does not erase consumed IDs.",
       "licensedHostEvidence": "not_run"
     },
     {
