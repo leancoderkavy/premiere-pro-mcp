@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- `add_to_timeline`, `add_to_timeline_batch`, `insert_from_source` and `apply_edit_plan` refuse an insert, before any change, when it would move clips away from their transitions. `transitionsAffected` lists the transitions to remove with `remove_transition` and add again after the insert. The clips used to move without their transitions and the result said verified.
+
+### Fixed
+
+- Inserting into a gap keeps tracks in sync. Premiere uses up the gap before it moves the target track's later clips, so a 5-second insert into an 8-second gap left them in place while every other sync-locked track moved 5 seconds, and the result said verified. The target track's clips now move the full inserted length and are read back like the other tracks.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

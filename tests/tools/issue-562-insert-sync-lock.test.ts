@@ -123,9 +123,12 @@ function insertOnTrack(
   track._arr.push(...spawned);
   const movers = track._arr.filter((clip) => parseFloat(clip.start.ticks) >= at - 1)
     .sort((a, b) => parseFloat(b.start.ticks) - parseFloat(a.start.ticks));
+  // Like Premiere 26.5.2, a gap at the insert point is used up before anything moves.
+  const gap = movers.length ? Math.max(0, parseFloat(movers[movers.length - 1].start.ticks) - at) : 0;
+  const shift = Math.max(0, duration - gap);
   for (const clip of movers) {
-    clip.end = String(parseFloat(clip.end.ticks) + duration);
-    clip.start = String(parseFloat(clip.start.ticks) + duration);
+    clip.end = String(parseFloat(clip.end.ticks) + shift);
+    clip.start = String(parseFloat(clip.start.ticks) + shift);
   }
   track._arr.push(makeClip(newId, secondsOf(at), secondsOf(at + duration), item.nodeId, secondsOf(parseFloat(item.getInPoint().ticks))));
   track._reindex();
@@ -656,6 +659,36 @@ describe("issue #562 — insert_from_source honors sync lock", () => {
     expect(runHelper(sandbox, seq, source, 6)).toMatchObject({ ok: true, data: { insertedTrackItems: 2, splitRemainders: 1 } });
   });
 
+  // Premiere can give a moved target clip a new ID and land it inside a frame of its spot.
+  it.each([
+    ["the same source", "c", 123, true],
+    ["the same source a frame away", "c", TICKS / 24 + 123, false],
+    ["another source", "other", 0, false],
+    ["another cut of the same source", "c", 0, false, 3],
+  ] as const)("matches a renumbered target clip from %s only within the readback tolerance", (_label, itemId, offset, ok, sourceInSeconds = 0) => {
+    const { sandbox, seq, source } = issue562Host();
+    const insert = seq.insertClip;
+    seq.insertClip = (...args: Parameters<typeof insert>) => {
+      const result = insert(...args);
+      const track = seq.videoTracks[0];
+      const moved = track._arr.find((clip) => clip.nodeId === "v1c")!;
+      moved.nodeId = "v1c-new";
+      moved.projectItem = { nodeId: itemId, name: itemId };
+      if (sourceInSeconds) moved.inPoint = { ticks: String(sourceInSeconds * TICKS) };
+      moved.end = String(Number(moved.end.ticks) + offset);
+      moved.start = String(Number(moved.start.ticks) + offset);
+      track._reindex();
+      return result;
+    };
+    const result = runHelper(sandbox, seq, source, 8);
+    if (ok) {
+      expect(result).toMatchObject({ ok: true, data: { verified: true } });
+    } else {
+      expect(result).toMatchObject({ ok: false, changed: true });
+      expect(result.error).toContain("v1c not found after shifting");
+    }
+  });
+
   it.each([2, 1 / 24])("matches the inserted clip rather than a same-source split tail at duration %s", async (duration) => {
     const script = await scriptFor(getCompetitorGapTools(bridgeOptions).add_to_timeline_batch, {
       clips: [{ item_id: "src", track_index: 0, start_seconds: 6 }],
@@ -688,6 +721,133 @@ describe("issue #562 — insert_from_source honors sync lock", () => {
     expect(result.data.displacedTails[0]).toContain("24s");
     expect(result.data.appliedOperations).toHaveLength(earlierOperation ? 1 : 0);
     expect(result.error).not.toContain("Nothing was changed");
+  });
+
+  it.each([
+    ["sync_locked", 1, 1], ["sync_locked", 3, 3], ["sync_locked", 1 / 24, 3], ["sync_locked", 3, 0], ["target_tracks", 3, 0],
+  ] as const)("moves target clips the full insert length past a gap (%s, video gap %s s, audio gap %s s)", (scope, videoGap, audioGap) => {
+    const { sandbox, seq, source } = issue562Host();
+    const dropStart = (track: ReturnType<typeof makeTrack>, gap: number) => {
+      const first = track._arr.find((clip) => clip.start.ticks === ticksOf(8))!;
+      if (gap) first.start = ticksOf(8 + gap);
+    };
+    dropStart(seq.videoTracks[0], videoGap);
+    dropStart(seq.audioTracks[0], audioGap);
+    const before = [seq.videoTracks[0], seq.audioTracks[0]].map((track) => track._arr.slice(2).map((clip) => [clip, secondsOf(clip.start.ticks), secondsOf(clip.end.ticks)] as const));
+    const result = runHelper(sandbox, seq, source, 8, scope);
+    expect(result).toMatchObject({ ok: true, data: { verified: true } });
+    for (const [clip, start, end] of before.flat()) {
+      expect(secondsOf(clip.start.ticks)).toBeCloseTo(start + 2, 6);
+      expect(secondsOf(clip.end.ticks)).toBeCloseTo(end + 2, 6);
+    }
+  });
+
+  it("does not verify an insert when a target clip past a gap will not move", () => {
+    const { sandbox, seq, source } = issue562Host();
+    const stuck = seq.videoTracks[0]._arr[2];
+    const start = ticksOf(11), end = ticksOf(12);
+    Object.defineProperty(stuck, "start", { get: () => ({ ticks: start }), set() {} });
+    Object.defineProperty(stuck, "end", { get: () => ({ ticks: end }), set() {} });
+    const result = runHelper(sandbox, seq, source, 8);
+    expect(result).toMatchObject({ ok: false, changed: true });
+    expect(result.error).toContain("video 0: expected start 13s, got 11s");
+  });
+
+  // A transition stays where it is when a clip is moved by writing its edges.
+  const addTransition = (track: ReturnType<typeof makeTrack>, startSeconds: number, endSeconds: number) => {
+    const list = Object.assign([{ nodeId: "dissolve", start: { ticks: ticksOf(startSeconds) }, end: { ticks: ticksOf(endSeconds) } }], { numItems: 1 });
+    Object.defineProperty(track, "transitions", { value: list, configurable: true });
+  };
+  const allRanges = (seq: ReturnType<typeof issue562Host>["seq"]) => [0, 1, 2].flatMap((index) => [rangesOf(seq.videoTracks[index as 0 | 1 | 2]), rangesOf(seq.audioTracks[index])]);
+
+  it.each([
+    ["a sync-locked track's later transition", "video", 1, [8, 9], false, "sync_locked", true],
+    ["a sync-locked track's later audio transition", "audio", 1, [8, 9], false, "sync_locked", true],
+    ["a target track's transition past a gap", "video", 0, [11.5, 12.5], true, "sync_locked", false],
+    ["a target track's transition past a gap with target_tracks", "video", 0, [11.5, 12.5], true, "target_tracks", false],
+  ] as const)("refuses before any change when the insert would strand %s", (_label, type, index, [start, end], gap, scope, offersTargetOnly) => {
+    const { sandbox, seq, source } = issue562Host();
+    if (gap) seq.videoTracks[0]._arr.find((clip) => clip.nodeId === "v1c")!.start = ticksOf(10);
+    addTransition((type === "video" ? seq.videoTracks : seq.audioTracks)[index as 0 | 1], start, end);
+    const before = allRanges(seq);
+    const result = runHelper(sandbox, seq, source, 8, scope);
+    expect(result).toMatchObject({ ok: false, refusedBeforeChange: true, refusalData: { transitionsAffected: [{ trackType: type, trackIndex: index, index: 0 }] } });
+    expect(result.error).toContain(`${type} track ${index} index 0`);
+    expect(result.error).toContain("remove_transition");
+    expect(result.error.includes("use scope 'target_tracks'")).toBe(offersTargetOnly);
+    expect(allRanges(seq)).toEqual(before);
+  });
+
+  it.each([
+    ["Premiere ripples the target track itself", "video", 0, [11.5, 12.5], "sync_locked"],
+    ["the transition ends before the insert point", "video", 1, [6, 7], "sync_locked"],
+    ["target_tracks leaves the other track alone", "video", 1, [8, 9], "target_tracks"],
+  ] as const)("still inserts when %s", (_label, type, index, [start, end], scope) => {
+    const { sandbox, seq, source } = issue562Host();
+    addTransition(seq.videoTracks[index as 0 | 1], start, end);
+    expect(type).toBe("video");
+    expect(runHelper(sandbox, seq, source, 8, scope)).toMatchObject({ ok: true, data: { verified: true } });
+  });
+
+  it("refuses when a moving track's transitions cannot be read", () => {
+    const { sandbox, seq, source } = issue562Host();
+    Object.defineProperty(seq.videoTracks[1], "transitions", { value: undefined, configurable: true });
+    const before = allRanges(seq);
+    const result = runHelper(sandbox, seq, source, 8);
+    expect(result).toMatchObject({ ok: false, refusedBeforeChange: true, refusalData: { transitionsAffected: null } });
+    expect(result.error).toContain("Transition safety could not be inspected");
+    expect(allRanges(seq)).toEqual(before);
+  });
+
+  it.each(["add_to_timeline", "insert_from_source", "add_to_timeline_batch"])("%s reports a transition refusal as not applied", async (name) => {
+    const script = await runWithUndoTracking(true, () => scriptFor(
+      name === "insert_from_source" ? source.insert_from_source
+        : name === "add_to_timeline" ? getTimelineTools(bridgeOptions).add_to_timeline
+          : getCompetitorGapTools(bridgeOptions).add_to_timeline_batch,
+      name === "insert_from_source" ? {} : name === "add_to_timeline" ? { item_id: "src", start_seconds: 8 } : { clips: [{ item_id: "src", start_seconds: 8 }] },
+    ));
+    const { sandbox, seq } = issue562Host({ playheadSeconds: 8 });
+    addTransition(seq.videoTracks[1], 8, 9);
+    const before = allRanges(seq);
+    expect(runScript(script, sandbox)).toMatchObject({ success: false, data: {
+      mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true,
+      transitionsAffected: [{ trackType: "video", trackIndex: 1, index: 0 }],
+    } });
+    expect(allRanges(seq)).toEqual(before);
+  });
+
+  it("keeps earlier batch placements in the receipt when a later one is refused", async () => {
+    const script = await scriptFor(getCompetitorGapTools(bridgeOptions).add_to_timeline_batch, {
+      clips: [{ item_id: "src", start_seconds: 4 }, { item_id: "src", start_seconds: 10 }],
+    });
+    // V1 has no gap at 4 s, so Premiere ripples it; the second insert lands in a gap.
+    const { sandbox, seq } = issue562Host();
+    seq.videoTracks[0]._arr.find((clip) => clip.nodeId === "v1c")!.start = ticksOf(10);
+    addTransition(seq.videoTracks[0], 13.5, 14.5);
+    const result = runScript(script, sandbox);
+    expect(result).toMatchObject({ success: false, data: { timelineChanged: true, failedPlacement: 1 } });
+    expect(result.data.completedPlacements).toHaveLength(1);
+  });
+
+  it.each([false, true])("apply_edit_plan reports a transition refusal (earlier operation: %s)", async (earlierOperation) => {
+    const plan = { operations: [
+      ...(earlierOperation ? [{ type: "insert_clip" as const, item_id: "src", start_seconds: 20 }] : []),
+      { type: "insert_clip" as const, item_id: "src", start_seconds: 8 },
+    ] };
+    const tools = getEditPlanTools(bridgeOptions, {
+      capabilities: { capabilities: new Set(["inspect", "edit"]), source: "explicit" }, auditSink: vi.fn(), tokenStore: staticEditPlanTokenStore,
+    });
+    staticEditPlanTokenStore.issue(confirmationToken(plan), fixtureEditPlanBinding(plan, "seq-562"));
+    const script = await scriptFor(tools.apply_edit_plan, { plan, confirmation_token: confirmationToken(plan) });
+    const { sandbox, seq } = issue562Host();
+    addTransition(seq.videoTracks[1], 8, 9);
+    const result = runScript(script, sandbox);
+    expect(result).toMatchObject({ success: false, data: {
+      mutationOutcome: earlierOperation ? "changed" : "not_applied", timelineChanged: earlierOperation,
+      transitionsAffected: [{ trackType: "video", trackIndex: 1 }],
+    } });
+    expect(result.data.appliedOperations).toHaveLength(earlierOperation ? 1 : 0);
+    if (earlierOperation) expect(result.error).not.toMatch(/nothing was changed/i);
   });
 
   it("refuses before mutation when a participating track is locked", async () => {
