@@ -738,7 +738,7 @@ describe("overwrite_clip verification", () => {
     const script = mockedSendCommand.mock.calls.at(-1)[0];
 
     expect(script).toContain("clip.projectItem ? String(clip.projectItem.nodeId)");
-    expect(script).toContain("Math.abs(actualStartTicks - wantedStartTicks) <= frameTicks");
+    expect(script).toContain("Math.abs(actualStartTicks - (wantedStartTicks + offsetTicks)) <= frameTicks");
     expect(script).toContain("if (!videoPlaced && !audioPlaced)");
     expect(script).toContain("missingVideo = videoReceives && !videoPlaced");
     expect(script).toContain("produced no verifiable new placement");
@@ -788,6 +788,70 @@ describe("overwrite_clip verification", () => {
     });
     await expect(advanced.overwrite_clip.handler({ item_id: "nest", audio_track_index: "nearest" as never }))
       .resolves.toMatchObject({ success: false, error: expect.stringContaining("auto_empty") });
+
+    // A clip whose bounds cannot be read may sit in the range, so its track is never picked.
+    const unreadable = { projectItem: { nodeId: "x" }, start: { ticks: undefined as unknown as string }, end: { ticks: t(8) } };
+    const skipped = host([[unreadable], []]);
+    await expect(advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 2, audio_track_index: "auto_empty" }))
+      .resolves.toMatchObject({ success: true, data: { audioTrackIndex: 1 } });
+    expect(skipped.overwriteClip).toHaveBeenCalledWith(item, expect.any(String), 0, 1);
+
+    // Both refusals come before any write, so they report not_applied and set no recovery lock.
+    const full = host([[unreadable]]);
+    const refused = await runWithUndoTracking(true, () => advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 2, audio_track_index: "auto_empty" }));
+    expect(refused).toMatchObject({ success: false, data: { code: "NO_EMPTY_AUDIO_TRACK", mutationOutcome: "not_applied" } });
+    expect(full.overwriteClip).not.toHaveBeenCalled();
+    const noLength = { ...item, getOutPoint: () => ({ ticks: "0" }), getInPoint: () => ({ ticks: "0" }) };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      Time: class { ticks = "0"; },
+      app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [noLength]) }, activeSequence: { timebase: String(254016000000 / 25), videoTracks: Object.assign({ numTracks: 1 }, [track([])]), audioTracks: Object.assign({ numTracks: 1 }, [track([])]) } } },
+    }))));
+    await expect(runWithUndoTracking(true, () => advanced.overwrite_clip.handler({ item_id: "nest", start_seconds: 2, audio_track_index: "auto_empty" })))
+      .resolves.toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+  });
+
+  // Items use source seconds 10-15 of a 30 s file. An untouched soft subclip reads as the whole file.
+  it.each([
+    ["subclip with picture", {}, 17, 0], ["subclip with sound only", { picture: false }, 17, 0],
+    ["subclip one frame too long for the space", {}, 16.96, 1], ["subclip with an unreadable range", { unreadable: true }, 17, 1],
+    ["ordinary file", { subclip: false, dom: [10, 30] }, 17, 1],
+    ["subclip with longer sound", { sound: [10, 20] }, 17, 1], ["subclip with longer sound and room for it", { sound: [10, 20] }, 22, 0],
+    ["subclip with shorter sound", { sound: [10, 12] }, 14, 0], ["subclip with sound that starts later", { sound: [12, 15] }, 16, 1],
+    ["ordinary file with sound that starts later", { subclip: false, dom: [12, 15] }, 16, 1],
+    ["ordinary file with sound that starts earlier", { subclip: false, dom: [5, 15] }, 22, 0],
+    ["ordinary file with sound that starts later, track named", { subclip: false, dom: [12, 15], named: true }, 60, 1],
+    ["ordinary file with sound that starts earlier, track named", { subclip: false, dom: [5, 15], named: true }, 60, 1],
+  ] as Array<[string, { picture?: boolean; subclip?: boolean; unreadable?: boolean; sound?: number[]; dom?: number[]; named?: boolean }, number, number]>)("auto_empty measures where the sound will really land (%s)", async (_label, options, busyFrom, expectedTrack) => {
+    const t = (seconds: number) => String(Math.round(seconds * 254016000000));
+    const { picture = true, subclip = true, unreadable = false, sound = [10, 15], dom, named = false } = options;
+    const field = (name: string, value: string) => `<p:Column.Intrinsic.${name} rdf:parseType="Resource">${value}</p:Column.Intrinsic.${name}>`;
+    // Shape read live on 26.5.2.
+    const step = picture ? 0.04 : 1 / 48000;
+    const marks = (kind: string, [from, to]: number[]) => ([["In", 0, to - step], ["Out", from + step, 30]] as const).map(([edge, min, max]) =>
+      field(`${kind}${edge}Point`, `<rdf:value>?</rdf:value><p:min>${unreadable ? "" : t(min)}</p:min><p:max>${t(max)}</p:max><p:offset>0</p:offset><p:frame_rate>${t(step)}</p:frame_rate>`)).join("");
+    const metadata = (subclip ? field("SubclipStart", "00:00:10:00") : "") + (picture ? marks("Video", [10, 15]) : field("VideoInPoint", "<rdf:value/>") + field("VideoOutPoint", "<rdf:value/>")) + marks("Audio", sound);
+    const read = (edge: number) => (mediaType: number) => ({ ticks: t(mediaType === 1 ? (picture ? (subclip ? [0, 30] : [10, 15])[edge] : 0) : (dom ?? [0, 30])[edge]) });
+    const item = {
+      nodeId: "sub", name: "sub", getProjectMetadata: () => metadata, getInPoint: read(0), getOutPoint: read(1),
+      getFootageInterpretation: () => ({ frameRate: picture ? 25 : 2.75e-8 }),
+    };
+    type Clip = { projectItem: { nodeId: string }; start: { ticks: string }; end: { ticks: string } };
+    const track = (clips: Clip[]) => ({ clips: new Proxy({}, { get: (_t, key) => key === "numItems" ? clips.length : clips[Number(key)] }) });
+    const video: Clip[] = [], audio: Clip[][] = [[{ projectItem: { nodeId: "bgm" }, start: { ticks: t(busyFrom) }, end: { ticks: t(60) } }], []];
+    const place = (list: Clip[], startTicks: string, offset = 0) => list.push({ projectItem: item, start: { ticks: String(Number(startTicks) + Number(t(offset))) }, end: { ticks: String(Number(startTicks) + Number(t(offset + 5))) } });
+    // Like Premiere 26.5.2, the earlier In starts at the requested time and the other stream that much later.
+    const soundIn = (subclip ? sound : dom ?? [0, 30])[0];
+    const earlier = picture ? Math.min(10, soundIn) : soundIn;
+    const audioTracks = audio.map((clips) => ({ ...track(clips), overwriteClip: (_item: unknown, at: { ticks: string }) => place(clips, at.ticks) }));
+    const seq = {
+      timebase: t(1 / 25), videoTracks: Object.assign({ numTracks: 1 }, [track(video)]), audioTracks: Object.assign({ numTracks: 2 }, audioTracks),
+      overwriteClip: (_item: unknown, startTicks: string, _v: number, a: number) => { place(video, startTicks, 10 - earlier); place(audio[a], startTicks, soundIn - earlier); },
+    };
+    mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
+      Time: class { ticks = "0"; }, app: { project: { rootItem: { children: Object.assign({ numItems: 1 }, [item]) }, activeSequence: seq } },
+    }))));
+    expect(await advanced.overwrite_clip.handler({ item_id: "sub", start_seconds: 12, audio_track_index: named ? expectedTrack : "auto_empty" }))
+      .toMatchObject({ success: true, data: { verified: true, audioTrackIndex: expectedTrack, audioTrackAutoSelected: !named, placedOnAudioTrack: true, placedOnVideoTrack: picture } });
   });
 
   const ticks = (seconds: number) => String(seconds * 254016000000);

@@ -1169,6 +1169,58 @@ function __subclipStoredRange(metadata) {
   };
 }
 
+// Where each stream of an item lands relative to the edit point. Premiere starts
+// the stream with the earlier In at the edit point and the other one later by the
+// difference, and an insert ripples by the whole range from the earlier In to the
+// later Out (live 26.5.2). An untouched soft subclip reads its whole source
+// through getIn/OutPoint, so its stored per-stream ranges are used instead.
+// readable is false when a receiving stream's marks cannot be read.
+function __itemStreamMarks(item, videoReceives, audioReceives) {
+  var marks = { readable: false, videoIn: NaN, videoOut: NaN, audioIn: NaN, audioOut: NaN, videoOffset: 0, audioOffset: 0, spanTicks: NaN };
+  function readPoint(mediaType, out) {
+    try { return parseFloat((out ? item.getOutPoint(mediaType) : item.getInPoint(mediaType)).ticks); } catch (ePoint) { return NaN; }
+  }
+  if (videoReceives) { marks.videoIn = readPoint(1, false); marks.videoOut = readPoint(1, true); }
+  if (audioReceives) { marks.audioIn = readPoint(2, false); marks.audioOut = readPoint(2, true); }
+  var metadata = "";
+  try { metadata = String(item.getProjectMetadata() || ""); } catch (eMetadata) {}
+  if (/Column\\.Intrinsic\\.SubclipStart\\b[^>]*>\\s*[^<\\s]/.test(metadata)) {
+    // Each stored mark lists the ticks it may move between: the In stops one
+    // frame before the Out, and the Out starts one frame after the In.
+    var storedRange = function (kind) {
+      function tickField(point, pattern) {
+        var found = pattern.exec(metadata.split("Column.Intrinsic." + kind + point)[1] || "");
+        return found ? Number(found[1]) : NaN;
+      }
+      var step = tickField("InPoint", /\\bframe_rate>\\s*(\\d+)\\s*</);
+      var inTicks = tickField("OutPoint", /\\bmin>\\s*(\\d+)\\s*</) - step;
+      var outTicks = tickField("InPoint", /\\bmax>\\s*(\\d+)\\s*</) + step;
+      return step > 0 && inTicks >= 0 && outTicks > inTicks ? { inTicks: inTicks, outTicks: outTicks } : null;
+    };
+    var storedVideo = videoReceives ? storedRange("Video") : null;
+    var storedAudio = audioReceives ? storedRange("Audio") : null;
+    if ((!videoReceives || storedVideo) && (!audioReceives || storedAudio)) {
+      if (storedVideo) { marks.videoIn = storedVideo.inTicks; marks.videoOut = storedVideo.outTicks; }
+      if (storedAudio) { marks.audioIn = storedAudio.inTicks; marks.audioOut = storedAudio.outTicks; }
+    }
+  }
+  function usable(inTicks, outTicks) { return !isNaN(inTicks) && !isNaN(outTicks) && outTicks > inTicks; }
+  var videoOk = !videoReceives || usable(marks.videoIn, marks.videoOut);
+  var audioOk = !audioReceives || usable(marks.audioIn, marks.audioOut);
+  if (!(videoReceives || audioReceives) || !videoOk || !audioOk) return marks;
+  marks.readable = true;
+  if (videoReceives && audioReceives) {
+    marks.videoOffset = Math.max(0, marks.videoIn - marks.audioIn);
+    marks.audioOffset = Math.max(0, marks.audioIn - marks.videoIn);
+    marks.spanTicks = Math.max(marks.videoOut, marks.audioOut) - Math.min(marks.videoIn, marks.audioIn);
+  } else if (videoReceives) {
+    marks.spanTicks = marks.videoOut - marks.videoIn;
+  } else {
+    marks.spanTicks = marks.audioOut - marks.audioIn;
+  }
+  return marks;
+}
+
 // Ticks per frame of a project item's own media (per sample for audio-only
 // media), or 0 when the item exposes no usable rate. Unlike
 // __restoreGridFromItem there is no 24 fps or 48 kHz guess: a subclip request
@@ -3163,6 +3215,10 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
   var audioSpan = mediaSpan(2);
   var videoReceives = !(videoSpan !== null && !isNaN(videoSpan) && !(videoSpan > 0));
   var audioReceives = !(audioSpan !== null && !isNaN(audioSpan) && !(audioSpan > 0));
+  // With different picture and sound marks, one stream lands later than the
+  // insert point and Premiere ripples by the whole marked range.
+  var streamMarks = __itemStreamMarks(item, videoReceives, audioReceives);
+  if (streamMarks.readable) durationTicks = streamMarks.spanTicks;
 
   // Premiere may move a split target-track tail to the sequence end while
   // reporting the requested insert as successful. Snapshot those tails before
@@ -3442,22 +3498,24 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
   var insertedClips = [];
   var newOnVideo = 0;
   var newOnAudio = 0;
-  function isRequestedInsert(clip) {
+  var videoStartTicks = insertTicks + (streamMarks.readable ? streamMarks.videoOffset : 0);
+  var audioStartTicks = insertTicks + (streamMarks.readable ? streamMarks.audioOffset : 0);
+  function isRequestedInsert(clip, wantedStart) {
     try {
       return !!clip.projectItem && String(clip.projectItem.nodeId) === String(item.nodeId)
-        && Math.abs(parseFloat(clip.start.ticks) - insertTicks) <= tol;
+        && Math.abs(parseFloat(clip.start.ticks) - wantedStart) <= tol;
     } catch (eRequested) { return false; }
   }
   for (i = 0; i < afterVideoCount; i++) {
     if (!beforeVideoIds[String(videoTrack.clips[i].nodeId)]) {
       insertedClips.push(videoTrack.clips[i]);
-      if (isRequestedInsert(videoTrack.clips[i])) newOnVideo++;
+      if (isRequestedInsert(videoTrack.clips[i], videoStartTicks)) newOnVideo++;
     }
   }
   for (i = 0; i < afterAudioCount; i++) {
     if (!beforeAudioIds[String(audioTrack.clips[i].nodeId)]) {
       insertedClips.push(audioTrack.clips[i]);
-      if (isRequestedInsert(audioTrack.clips[i])) newOnAudio++;
+      if (isRequestedInsert(audioTrack.clips[i], audioStartTicks)) newOnAudio++;
     }
   }
   // Every stream the item has must land on its requested track. Live 25.2.3:
@@ -3501,7 +3559,10 @@ function __insertClipHonoringSyncLock(seq, item, timeTicks, videoTrackIndex, aud
   var matched = false;
   var actualDuration = durationTicks;
   var bestDiff = null;
-  for (i = 0; i < insertedClips.length; i++) {
+  // Both streams were found at their own offsets above, and the ripple is the
+  // whole marked range, which no single clip spans when the marks differ.
+  if (streamMarks.readable) matched = true;
+  for (i = 0; !matched && i < insertedClips.length; i++) {
     var ic = insertedClips[i];
     if (!(ic.projectItem && String(ic.projectItem.nodeId) === String(item.nodeId))) continue;
     var insertedStart = parseFloat(ic.start.ticks);

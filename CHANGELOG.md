@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `overwrite_clip` with `audio_track_index: "auto_empty"` measures a subclip by its own length. Premiere reports an untouched subclip as its whole source file, so a 5-second subclip could skip a free audio track, or be refused when there was room for it. It also allows for sound marked longer than the picture or starting later, which could overwrite existing sound on the chosen track. A clip whose start or end cannot be read now counts as occupying its track instead of free, and the two `auto_empty` refusals (no free track, unknown length) report nothing applied instead of setting the recovery lock.
+- `overwrite_clip`, `add_to_timeline`, `insert_from_source`, `overwrite_from_source` and the other insert-based placements no longer report a placed clip as missing when its picture and sound are marked to start at different times. Premiere starts the earlier stream at the requested time and the other one later, and an insert ripples by the whole marked range. The readback now looks for each stream where it lands and checks the ripple against that range.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

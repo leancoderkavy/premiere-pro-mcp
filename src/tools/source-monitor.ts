@@ -279,9 +279,14 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           var audioReceives = !(audioSpan !== null && !isNaN(audioSpan) && !(audioSpan > 0));
           var wantedItemId = String(item.nodeId);
           var wantedStartTicks = parseFloat(pos);
+          // With different picture and sound marks one stream lands later than
+          // the playhead (see __itemStreamMarks).
+          var streamMarks = __itemStreamMarks(item, videoReceives, audioReceives);
+          var videoOffset = streamMarks.readable ? streamMarks.videoOffset : 0;
+          var audioOffset = streamMarks.readable ? streamMarks.audioOffset : 0;
           var frameTicks = seq.timebase ? parseFloat(seq.timebase) : NaN;
           if (!frameTicks || isNaN(frameTicks)) frameTicks = TICKS_PER_SECOND / 24;
-          function __placementState(track) {
+          function __placementState(track, offsetTicks) {
             var matches = [];
             for (var clipIndex = 0; clipIndex < track.clips.numItems; clipIndex++) {
               var clip = track.clips[clipIndex];
@@ -291,7 +296,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
               var actualStartTicks = NaN;
               actualStartTicks = parseFloat(clip.start.ticks);
               if (!isFinite(actualStartTicks)) throw new Error("Invalid placement start readback");
-              if (!isNaN(actualStartTicks) && Math.abs(actualStartTicks - wantedStartTicks) <= frameTicks) {
+              if (!isNaN(actualStartTicks) && Math.abs(actualStartTicks - (wantedStartTicks + offsetTicks)) <= frameTicks) {
                 if (!clip.nodeId) throw new Error("Invalid placement identity readback");
                 var endTicks = parseFloat(clip.end.ticks);
                 var inTicks = parseFloat(clip.inPoint.ticks);
@@ -303,8 +308,8 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
             }
             return matches.sort().join(";");
           }
-          var videoBefore = __placementState(seq.videoTracks[${vTrack}]);
-          var audioBefore = __placementState(seq.audioTracks[${aTrack}]);
+          var videoBefore = __placementState(seq.videoTracks[${vTrack}], videoOffset);
+          var audioBefore = __placementState(seq.audioTracks[${aTrack}], audioOffset);
           var placed = __overwriteItemOnRequestedTracks(seq, item, pos, ${vTrack}, ${aTrack}, videoReceives, audioReceives);
           if (!placed.ok) {
             if (placed.attempted) return __error(placed.error + ". Inspect the timeline before retrying.", { outcome: "failed", mutationAttempted: true, mutationOutcome: "unknown", verified: false, timelineChanged: null });
@@ -312,8 +317,8 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           }
           var videoAfter = null, audioAfter = null;
           try {
-            videoAfter = __placementState(seq.videoTracks[${vTrack}]);
-            audioAfter = __placementState(seq.audioTracks[${aTrack}]);
+            videoAfter = __placementState(seq.videoTracks[${vTrack}], videoOffset);
+            audioAfter = __placementState(seq.audioTracks[${aTrack}], audioOffset);
           } catch (placementReadError) {
             return __error("Overwrite was accepted but placement state could not be read. Inspect the timeline before retrying.", { outcome: "committed_unverified", verified: false, timelineChanged: null });
           }
