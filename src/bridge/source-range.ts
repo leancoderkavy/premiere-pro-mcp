@@ -1,0 +1,7 @@
+export interface SourceRangeArgs {source_in_seconds?:number;source_out_seconds?:number}
+export const sourceRangeProperties={
+ source_in_seconds:{type:"number",minimum:0,maximum:86400,description:"Optional temporary source In in seconds; requires source_out_seconds. The item's previous marks are restored and read back even when placement fails."},
+ source_out_seconds:{type:"number",exclusiveMinimum:0,maximum:86400,description:"Optional exclusive source Out after source_in_seconds. Receipt reports actual placed source ranges and restored marks; unreadable restoration refuses before placement."},
+};
+export function sourceRangeError(args:SourceRangeArgs){if(args.source_in_seconds===undefined&&args.source_out_seconds===undefined)return null;return typeof args.source_in_seconds!=="number"||typeof args.source_out_seconds!=="number"||!Number.isFinite(args.source_in_seconds)||!Number.isFinite(args.source_out_seconds)||args.source_in_seconds<0||args.source_out_seconds<=args.source_in_seconds||args.source_out_seconds>86400?"source_in_seconds and source_out_seconds must be finite increasing bounds within one day, supplied together":null;}
+export function withSourceRangeCall(call:string,args:SourceRangeArgs,at:string,video:string,audio:string){return args.source_in_seconds===undefined?call:`__placeWithSourceRange(seq,item,${at},${video},${audio},__secondsToTicks(${args.source_in_seconds}),__secondsToTicks(${args.source_out_seconds}),function(){return ${call};})`;}

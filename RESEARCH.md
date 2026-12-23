@@ -617,3 +617,8 @@ is invoked.
 ## Track transition removal and structural edit boundaries
 
 The recorded Premiere26.5.2 editing finding identifies TrackTransition.remove(false, false) as the working CEP removal shape; calling remove() without its two arguments throws. The removal tool uses that existing DOM surface without a QE fallback and checks the entire surviving span list. This is local fake-host coverage, pending native verification. Structural edits conservatively refuse transitions occupying an edited clip span or the participating ripple suffix, since no documented transition-follow-edge contract is established here. Stored span readback does not prove rendered appearance.
+
+
+## Scoped source placement ranges
+
+Overwrite, direct insert, Source Monitor insert/overwrite and batch insert accept paired source_in_seconds/source_out_seconds. Existing documented placement calls remain unchanged when omitted. The optional scope reads every receiving stream’s metadata-aware restore marks before writes, sets temporary marks, invokes the existing placement algorithm, verifies source/timeline ranges within half a sequence frame, and restores each original stream in finally. Restoration is independently read back; failures remain unverified and visible. Batch preflights all restoration evidence and retains each range receipt. No QE fallback or Source Monitor selection changes are introduced.

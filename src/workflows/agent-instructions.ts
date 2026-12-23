@@ -7,6 +7,8 @@ export function buildPremiereInstructions(registeredTools: ReadonlySet<string>):
     }
   };
 
+  route(["overwrite_clip", "add_to_timeline", "insert_from_source", "overwrite_from_source"],
+    "For a temporary source interval supply source_in_seconds/source_out_seconds together. Placement restores the item’s prior metadata-backed marks even on failure. Inspect sourceRange and marksRestored before dependent edits; a restoration failure is unverified. Batch insertion accepts the pair per clips entry and returns each range receipt. Do not clear the original marks afterward or replay uncertain work.");
   route(["can_execute", "inspect_operation_recovery"],
     "Preflight the exact proposed invocation. Named refusal and unknown reasons are actionable; evidence is advisory and dispatch revalidates targets. Unknown host outcomes block dependent edits until reviewed recovery. UXP edits require matching command/receipt versions, durable ledger storage and native cryptographic entropy; older unversioned panels remain read-only. Recovery inspection is a bounded clip snapshot, not complete effect/source reconciliation. Never replay a consumed operation ID, reset its ledger to retry, or silently switch backend.");
   route(["inspect_timeline_snapshot", "predict_timeline_edit", "verify_timeline_postconditions"],

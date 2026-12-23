@@ -1,3 +1,5 @@
+import { inspectedSourceGuard, sourceRangeMediaEndError, type InspectedSource } from "./source-range-bounds.js";
+import { sourceRangeProperties, sourceRangeError, withSourceRangeCall } from "../bridge/source-range.js";
 import { buildToolScript, escapeForExtendScript } from "../bridge/script-builder.js";
 import { sendCommand, BridgeOptions } from "../bridge/file-bridge.js";
 
@@ -185,10 +187,11 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
 
     insert_from_source: {
       description:
-        "Insert the clip from the Source Monitor at the playhead (insert edit). Experimental: a target clip spanning the playhead is QE-razored before insertion to attempt to preserve its split tail. By default the tool also razors and shifts every QE sync-locked track, then reads the placement and target tails back; a displaced tail is reported as committed_unverified. Pass scope 'target_tracks' to ripple only the named pair (this will desync other tracks).",
+        "Optionally pass source_in_seconds/source_out_seconds together for one scoped range; previous source marks always restore with readback. Insert the clip from the Source Monitor at the playhead (insert edit). Experimental: a target clip spanning the playhead is QE-razored before insertion to attempt to preserve its split tail. By default the tool also razors and shifts every QE sync-locked track, then reads the placement and target tails back; a displaced tail is reported as committed_unverified. Pass scope 'target_tracks' to ripple only the named pair (this will desync other tracks).",
       parameters: {
         type: "object" as const,
         properties: {
+          ...sourceRangeProperties,
           video_track_index: {
             type: "number",
             description: "Target video track index (default: 0)",
@@ -206,10 +209,13 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
         },
       },
       handler: async (args: {
+        source_in_seconds?: number; source_out_seconds?: number;
         video_track_index?: number;
         audio_track_index?: number;
         scope?: "sync_locked" | "target_tracks";
       }) => {
+        const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const inspected:InspectedSource[]=[];const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:"app.sourceMonitor.getProjectItem()",range:args}],undefined,inspected);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const vTrack = args.video_track_index ?? 0;
         const aTrack = args.audio_track_index ?? 0;
         const scope = args.scope === "target_tracks" ? "target_tracks" : "sync_locked";
@@ -225,9 +231,11 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
 
           var item = app.sourceMonitor.getProjectItem();
           if (!item) return __refuse("No clip open in Source Monitor");
+          ${inspectedSourceGuard("item", inspected)}
 
           var pos = seq.getPlayerPosition().ticks;
-          var outcome = __insertClipHonoringSyncLock(seq, item, pos, ${vTrack}, ${aTrack}, "${scope}");
+          var outcome = ${withSourceRangeCall(`__insertClipHonoringSyncLock(seq, item, pos, ${vTrack}, ${aTrack}, "${scope}")`, args, "pos", `${vTrack}`, `${aTrack}`)};
+          if (!outcome.ok && outcome.refusedBeforeChange) return __refuse(outcome.error, outcome.refusalData);
           if (!outcome.ok) return __error(outcome.error, outcome.changed ? { timelineChanged: true, outcome: "committed_unverified", verified: false, displacedTails: outcome.displacedTails, placedOn: outcome.placedOn } : null);
           return __result(outcome.data);
         `);
@@ -236,10 +244,11 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
     },
 
     overwrite_from_source: {
-      description: "Overwrite the clip from the Source Monitor at the playhead position (overwrite edit — replaces existing clips) and verify a new placement on the requested tracks. Every video/audio stream the Source Monitor item actually has must land on those tracks; a picture-only or sound-only placement is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind.",
+      description: "Optionally pass source_in_seconds/source_out_seconds together for one scoped range; previous source marks always restore with readback. Overwrite the clip from the Source Monitor at the playhead position (overwrite edit — replaces existing clips) and verify a new placement on the requested tracks. Every video/audio stream the Source Monitor item actually has must land on those tracks; a picture-only or sound-only placement is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind.",
       parameters: {
         type: "object" as const,
         properties: {
+          ...sourceRangeProperties,
           video_track_index: {
             type: "number",
             description: "Target video track index (default: 0)",
@@ -250,7 +259,10 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           },
         },
       },
-      handler: async (args: { video_track_index?: number; audio_track_index?: number }) => {
+      handler: async (args: {
+        source_in_seconds?: number; source_out_seconds?: number; video_track_index?: number; audio_track_index?: number }) => {
+        const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const inspected:InspectedSource[]=[];const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:"app.sourceMonitor.getProjectItem()",range:args}],undefined,inspected);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const vTrack = args.video_track_index ?? 0;
         const aTrack = args.audio_track_index ?? 0;
         if (!Number.isSafeInteger(vTrack) || vTrack < 0 || !Number.isSafeInteger(aTrack) || aTrack < 0) {
@@ -268,6 +280,7 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
 
           var item = app.sourceMonitor.getProjectItem();
           if (!item) return __refuse("No clip open in Source Monitor");
+          ${inspectedSourceGuard("item", inspected)}
 
           var pos = seq.getPlayerPosition().ticks;
           function mediaSpan(mediaType) {
@@ -305,10 +318,10 @@ export function getSourceMonitorTools(bridgeOptions: BridgeOptions) {
           }
           var videoBefore = __placementState(seq.videoTracks[${vTrack}]);
           var audioBefore = __placementState(seq.audioTracks[${aTrack}]);
-          var placed = __overwriteItemOnRequestedTracks(seq, item, pos, ${vTrack}, ${aTrack}, videoReceives, audioReceives);
+          var placed = ${withSourceRangeCall(`__overwriteItemOnRequestedTracks(seq, item, pos, ${vTrack}, ${aTrack}, videoReceives, audioReceives)`, args, "pos", `${vTrack}`, `${aTrack}`)};
           if (!placed.ok) {
             if (placed.attempted) return __error(placed.error + ". Inspect the timeline before retrying.", { outcome: "failed", mutationAttempted: true, mutationOutcome: "unknown", verified: false, timelineChanged: null });
-            return __error(placed.error);
+            return placed.sourceMarksAttempted ? __error(placed.error) : __refuse(placed.error);
           }
           var videoAfter = null, audioAfter = null;
           try {

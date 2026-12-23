@@ -1,3 +1,5 @@
+import { projectItemLookup, sourceRangeMediaEndError } from "./source-range-bounds.js";
+import { sourceRangeProperties, sourceRangeError, withSourceRangeCall } from "../bridge/source-range.js";
 import { prepareAdjacentMediaBounds } from "./adjacent-media-bounds.js";
 import {
   buildToolScript,
@@ -1041,10 +1043,11 @@ export function getAdvancedTools(
 
     overwrite_clip: {
       description:
-        "Overwrite a project item onto validated timeline tracks and verify a new source placement at the requested time. Every video/audio stream the item actually has must land on the requested tracks; a picture-only or sound-only placement (for example 5.1 audio that does not fit a stereo track) is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind. When Premiere moves the source In to a sequence frame (an audio subclip cut between frames), the receipt reports sourceInShift and a note. slip_edit snaps to whole sequence frames, so it cannot correct a shift smaller than one frame.",
+        "Optionally pass source_in_seconds/source_out_seconds together for one scoped range; previous source marks always restore with readback. Overwrite a project item onto validated timeline tracks and verify a new source placement at the requested time. Every video/audio stream the item actually has must land on the requested tracks; a picture-only or sound-only placement (for example 5.1 audio that does not fit a stereo track) is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind. When Premiere moves the source In to a sequence frame (an audio subclip cut between frames), the receipt reports sourceInShift and a note. slip_edit snaps to whole sequence frames, so it cannot correct a shift smaller than one frame.",
       parameters: {
         type: "object" as const,
         properties: {
+          ...sourceRangeProperties,
           item_id: {
             type: "string",
             description: "Node ID or name of the project item to add, or the sequence ID of a sequence",
@@ -1067,11 +1070,14 @@ export function getAdvancedTools(
         required: ["item_id"],
       },
       handler: async (args: {
+        source_in_seconds?: number; source_out_seconds?: number;
         item_id: string;
         start_seconds?: number;
         track_index?: number;
         audio_track_index?: number | "auto_empty";
       }) => {
+        const rangeError=sourceRangeError(args);if(rangeError)return {success:false,error:rangeError,data:{outcome:"not_applied",mutationAttempted:false}};
+        const mediaEndError=await sourceRangeMediaEndError(bridgeOptions,[{expression:projectItemLookup(args.item_id),range:args}], probeMediaEndTicks);if(mediaEndError)return {success:false,error:mediaEndError,data:{outcome:"not_applied",mutationAttempted:false}};
         const startSeconds = args.start_seconds ?? 0;
         const trackIndex = args.track_index ?? 0;
         const autoEmptyAudio = args.audio_track_index === "auto_empty";
@@ -1118,7 +1124,7 @@ export function getAdvancedTools(
           var audioTrackChosen = null;
           if (${autoEmptyAudio ? "true" : "false"}) {
             // Lowest audio track with no clip overlapping [start, start + span).
-            var placementSpan = (audioSpan !== null && audioSpan > 0) ? audioSpan : videoSpan;
+            var placementSpan = ${args.source_in_seconds === undefined ? "(audioSpan !== null && audioSpan > 0) ? audioSpan : videoSpan" : `__secondsToTicks(${args.source_out_seconds} - ${args.source_in_seconds})`};
             if (placementSpan === null || isNaN(placementSpan) || !(placementSpan > 0)) {
               return __refuse("audio_track_index auto_empty needs the item's duration, which Premiere did not report for " + item.name + ". Nothing was changed; pass an explicit audio_track_index.");
             }
@@ -1157,10 +1163,10 @@ export function getAdvancedTools(
 
           var videoWasPlaced = __isPlacedOn(seq.videoTracks[${trackIndex}]);
           var audioWasPlaced = __isPlacedOn(seq.audioTracks[audioTrackIndex]);
-          var placed = __overwriteItemOnRequestedTracks(seq, item, startTicks, ${trackIndex}, audioTrackIndex, videoReceives, audioReceives);
+          var placed = ${withSourceRangeCall(`__overwriteItemOnRequestedTracks(seq, item, startTicks, ${trackIndex}, audioTrackIndex, videoReceives, audioReceives)`, args, "startTicks", `${trackIndex}`, "audioTrackIndex")};
           if (!placed.ok) {
             if (placed.attempted) return __error(placed.error + " Inspect the timeline before retrying.", { outcome: "committed_unverified", verified: false, timelineChanged: null });
-            return __error(placed.error);
+            return placed.sourceMarksAttempted ? __error(placed.error) : __refuse(placed.error);
           }
 
           // The call can return without adding anything on Premiere 26.x. Read
@@ -1201,7 +1207,7 @@ export function getAdvancedTools(
           // at 112.25 s, 30 ms early against the picture. Compare the placed
           // clip's source In with the In the item stores and report any shift.
           var storedRange = null;
-          try { storedRange = item.getProjectMetadata ? __subclipStoredRange(String(item.getProjectMetadata())) : null; } catch (storedRangeError) {}
+          try { if (${args.source_in_seconds === undefined ? "true" : "false"}) storedRange = item.getProjectMetadata ? __subclipStoredRange(String(item.getProjectMetadata())) : null; } catch (storedRangeError) {}
           if (storedRange) {
             var shiftChecks = [[audioPlaced, seq.audioTracks[audioTrackIndex], "audio"], [videoPlaced, seq.videoTracks[${trackIndex}], "video"]];
             for (var sc = 0; sc < shiftChecks.length; sc++) {

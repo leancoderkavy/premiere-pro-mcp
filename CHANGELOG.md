@@ -59,6 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Scope optional source In/Out ranges to direct and batch placements, verify placed source ranges, and restore metadata-backed marks on success or failure without widening soft subclips. A source Out past the end of the media file is refused before any mark changes. A placement refused before any mark or clip is written, such as one on a locked track, reports `not_applied` and does not block later edits. A failed or incomplete media inspection also refuses, and Source Monitor placements refuse when the open item changed after its media length was checked.
 - Nested-bin UXP walks retain the `FolderItem.cast` view for tree inspection, item lookup, and dialogue parent resolution (#973). Regression fixtures distinguish raw project items from folder views.
 - UXP port handoff refuses while a host command is pending and blocks new dispatch during release, preserving the active command.
 - Audio-transition commands escape clip IDs with the shared ExtendScript helper and report pre-write refusals as `not_applied`.

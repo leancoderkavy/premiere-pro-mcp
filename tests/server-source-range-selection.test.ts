@@ -1,0 +1,12 @@
+import { afterEach, expect, it, vi } from 'vitest';
+const state=vi.hoisted(()=>({run:(_script:string):any=>({success:false})}));
+vi.mock('../src/bridge/file-bridge.js',async original=>({...await original<typeof import('../src/bridge/file-bridge.js')>(),sendCommand:vi.fn(async(s:string)=>state.run(s))}));
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { createServer } from '../src/server.js';
+import { cleanupTempDirs, makePrivateBridgeTempDir } from './helpers/temp-dir.js';
+import { sourceRangeHost } from './helpers/source-range-host.js';
+afterEach(()=>{vi.unstubAllEnvs();vi.clearAllMocks();cleanupTempDirs();});
+it.each(['full','compact'] as const)('accepts one-call source ranges through %s selected schemas',async schemaProfile=>{
+ vi.stubEnv('PREMIERE_CONTEXT_BACKEND','memory');vi.stubEnv('PREMIERE_MCP_CAPABILITIES','inspect,edit');const names=['overwrite_clip','add_to_timeline','insert_from_source','overwrite_from_source','add_to_timeline_batch'];const server=createServer({tempDir:makePrivateBridgeTempDir('source-range-selection-'),timeoutMs:1000},{schemaProfile,toolList:names.join(','),telemetry:{enabled:false,capture(){},async shutdown(){}}});const client=new Client({name:'source-range-selection',version:'1.0.0'}),[a,b]=InMemoryTransport.createLinkedPair();await Promise.all([client.connect(a),server.connect(b)]);
+ try{for(const name of names){const h=sourceRangeHost();state.run=h.run;const args:any={source_in_seconds:42,source_out_seconds:44};if(name==='overwrite_clip'||name==='add_to_timeline')args.item_id=h.item.nodeId;if(name==='add_to_timeline'||name==='insert_from_source')args.scope='target_tracks';if(name==='add_to_timeline_batch'){for(const key of Object.keys(args))delete args[key];args.clips=[{item_id:h.item.nodeId,source_in_seconds:42,source_out_seconds:44}];}const reply:any=await client.callTool({name,arguments:args});expect(reply.structuredContent?.error).toBeUndefined();expect(reply.structuredContent).toMatchObject({ok:true,data:{marksRestored:true,sourceRange:{placedSourceVerified:true,marksRestored:true}}});expect(h.marks[1]).toEqual([20,30]);expect(h.marks[2]).toEqual([20,30]);const invalid:any=await client.callTool({name,arguments:name==='add_to_timeline_batch'?{clips:[{...args.clips[0],source_in_seconds:'bad'}]}:{...args,source_in_seconds:'bad'}});expect(invalid.isError).toBe(true);}}finally{await client.close();await server.close();}
+});
