@@ -11,17 +11,20 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 }));
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getMarkerTools } from "../../src/tools/markers.js";
 import { getEditorRequestTools } from "../../src/tools/editor-requests.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const bridge = { tempDir: "/tmp/clip-markers", timeoutMs: 5000 } as BridgeOptions;
 const markers = getMarkerTools(bridge);
 const editor = getEditorRequestTools(bridge);
 const TICKS = 254016000000;
-type Result = { success: boolean; error?: string };
+type Result = { success: boolean; error?: string; data?: Record<string, unknown> };
 type Tool = { handler: (args: never) => Promise<unknown> };
-const run = (tool: Tool, args: Record<string, unknown>) => tool.handler(args as never) as Promise<Result>;
+const run = (tool: Tool, args: Record<string, unknown>) =>
+  runWithUndoTracking(true, () => tool.handler(args as never)) as Promise<Result>;
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -55,22 +58,45 @@ function host() {
 }
 
 const refusal = expect.stringContaining("this clip's in-point is 30s, so clip time t is source time t + 30s");
+function expectNotApplied(result: Result, error: unknown = refusal) {
+  expect(result).toMatchObject({ success: false, error, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+  expect(mutationReceipt(false, result.data, { dispatched: true }).outcome).toBe("not_applied");
+}
 
 describe("marker tools refuse a timeline clip without a marker collection", () => {
   it("add_marker refuses with the source time instead of throwing", async () => {
     const sequenceMarkers = host();
-    await expect(run(markers.add_marker, { time_seconds: 2, name: "x", node_id: "c1" })).resolves.toMatchObject({ success: false, error: refusal });
+    expectNotApplied(await run(markers.add_marker, { time_seconds: 2, name: "x", node_id: "c1" }));
     expect(sequenceMarkers.createMarker).not.toHaveBeenCalled();
   });
 
   it("delete_marker refuses instead of throwing", async () => {
     host();
-    await expect(run(markers.delete_marker, { time_seconds: 2, node_id: "c1" })).resolves.toMatchObject({ success: false, error: refusal });
+    expectNotApplied(await run(markers.delete_marker, { time_seconds: 2, node_id: "c1" }));
   });
 
   it("add_markers_batch refuses before writing any marker", async () => {
     const sequenceMarkers = host();
-    await expect(run(editor.add_markers_batch, { node_id: "c1", markers: [{ time_seconds: 3, name: "a" }, { time_seconds: 4 }] })).resolves.toMatchObject({ success: false, error: refusal });
+    expectNotApplied(await run(editor.add_markers_batch, { node_id: "c1", markers: [{ time_seconds: 3, name: "a" }, { time_seconds: 4 }] }));
+    expect(sequenceMarkers.createMarker).not.toHaveBeenCalled();
+  });
+
+  it("add_marker reports a missing clip as not applied", async () => {
+    host();
+    expectNotApplied(await run(markers.add_marker, { time_seconds: 2, node_id: "missing" }), expect.stringContaining("Clip not found"));
+  });
+
+  it("delete_marker reports a missing sequence marker as not applied", async () => {
+    host();
+    expectNotApplied(await run(markers.delete_marker, { time_seconds: 2 }), expect.stringContaining("No marker found"));
+  });
+
+  it("add_markers_batch reports a beyond-end preflight as not applied", async () => {
+    const sequenceMarkers = host();
+    expectNotApplied(
+      await run(editor.add_markers_batch, { markers: [{ time_seconds: 200, name: "late" }] }),
+      expect.stringContaining("beyond the sequence end"),
+    );
     expect(sequenceMarkers.createMarker).not.toHaveBeenCalled();
   });
 });
