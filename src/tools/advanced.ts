@@ -13,10 +13,10 @@ import { rippleDeleteScriptBody } from "./ripple-delete-script.js";
 // getLinkedItems() returns null for an unlinked clip and includes the clip itself.
 const SELECTION_LINK_PREAMBLE = `
           var seq = app.project.activeSequence;
-          if (!seq) return __error("No active sequence");
+          if (!seq) return __refuse("No active sequence");
           var selection = null;
           try { selection = seq.getSelection(); } catch (selectionError) {}
-          if (!selection || !selection.length) return __error("No clips are selected. Select clips first (for example with set_clip_selection). Nothing was changed.");
+          if (!selection || !selection.length) return __refuse("No clips are selected. Select clips first (for example with set_clip_selection). Nothing was changed.");
           function linkedIds(clip) {
             var linked = null;
             try { linked = clip.getLinkedItems(); } catch (linkedError) { return null; }
@@ -977,7 +977,7 @@ export function getAdvancedTools(
       handler: async () => {
         const script = buildToolScript(`
           ${SELECTION_LINK_PREAMBLE}
-          if (selection.length < 2) return __error("Select at least two clips to link. Nothing was changed.");
+          if (selection.length < 2) return __refuse("Select at least two clips to link. Nothing was changed.");
           var hostResult = null;
           try { hostResult = seq.linkSelection(); } catch (linkError) { return __error("Premiere rejected linking the selection: " + linkError.toString()); }
           var notLinked = [];
@@ -1009,7 +1009,7 @@ export function getAdvancedTools(
           var unselectedPartners = [];
           for (var p = 0; p < selection.length; p++) {
             var ids = linkedIds(selection[p]);
-            if (!ids) return __error("Could not read the links of a selected clip. Nothing was changed.");
+            if (!ids) return __refuse("Could not read the links of a selected clip. Nothing was changed.");
             for (var q = 0; q < ids.length; q++) {
               if (ids[q] === String(selection[p].nodeId)) continue;
               anyLinked = true;
@@ -1020,7 +1020,7 @@ export function getAdvancedTools(
           // Live 26.5.2: unlinkSelection() returns false and changes nothing
           // unless every clip of the linked group is selected.
           if (unselectedPartners.length) {
-            return __jsonStringify({ success: false, error: "Premiere only unlinks when every linked clip is selected. Also select the linked partner clip(s) " + unselectedPartners.join(", ") + " (for example with set_clip_selection), then retry. Nothing was changed.", data: { unselectedPartners: unselectedPartners } });
+            return __refuse("Premiere only unlinks when every linked clip is selected. Also select the linked partner clip(s) " + unselectedPartners.join(", ") + " (for example with set_clip_selection), then retry. Nothing was changed.", { unselectedPartners: unselectedPartners });
           }
           var hostResult = null;
           try { hostResult = seq.unlinkSelection(); } catch (unlinkError) { return __error("Premiere rejected unlinking the selection: " + unlinkError.toString()); }
