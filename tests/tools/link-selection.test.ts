@@ -7,7 +7,9 @@ vi.mock("../../src/bridge/file-bridge.js", () => ({
 
 import { sendCommand } from "../../src/bridge/file-bridge.js";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import { getAdvancedTools } from "../../src/tools/advanced.js";
+import { mutationReceipt } from "../../src/workflows/mutation-receipt.js";
 
 const mockedSendCommand = vi.mocked(sendCommand);
 const advanced = getAdvancedTools({ tempDir: "/tmp/link-selection", timeoutMs: 1000 });
@@ -16,12 +18,21 @@ type Result = { success: boolean; error?: string; data?: Record<string, unknown>
 
 beforeEach(() => vi.clearAllMocks());
 
+function expectNotApplied(result: Result, toolName: "link_selection" | "unlink_selection") {
+  expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+  expect(mutationReceipt(false, result.data, { dispatched: true }, toolName).outcome).toBe("not_applied");
+}
+
+function call(tool: "link_selection" | "unlink_selection") {
+  return runWithUndoTracking(true, () => advanced[tool].handler()) as Promise<Result>;
+}
+
 /**
  * Live 26.5.2: getLinkedItems() returns null for an unlinked clip and the whole
  * group (including the clip) for a linked one. unlinkSelection() returns false
  * and changes nothing unless every clip of each selected group is selected.
  */
-function host(options: { linked?: string[][]; selected: string[]; linkIgnored?: boolean; unlinkIgnored?: boolean }) {
+function host(options: { linked?: string[][]; selected: string[]; linkIgnored?: boolean; unlinkIgnored?: boolean; noSequence?: boolean }) {
   const groups = new Map<string, Set<string>>();
   for (const group of options.linked ?? []) {
     const set = new Set(group);
@@ -60,7 +71,7 @@ function host(options: { linked?: string[][]; selected: string[]; linkIgnored?: 
   };
   mockedSendCommand.mockImplementation(async (script: string) => {
     expect(script).not.toMatch(/\b(let|const)\s|=>/);
-    return JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, { app: { project: { activeSequence: seq } } })));
+    return JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, { app: { project: { activeSequence: options.noSequence ? null : seq } } })));
   });
   return { groups };
 }
@@ -75,10 +86,11 @@ describe("unlink_selection", () => {
 
   it("refuses a selection missing a linked partner before calling Premiere", async () => {
     const { groups } = host({ linked: [["v1", "a1"]], selected: ["v1"] });
-    const result = await advanced.unlink_selection.handler() as Result;
-    expect(result.success).toBe(false);
+    const result = await call("unlink_selection");
     expect(result.error).toContain("Also select the linked partner clip(s) a1");
     expect(result.error).toContain("Nothing was changed");
+    expect(result.data?.unselectedPartners).toEqual(["a1"]);
+    expectNotApplied(result, "unlink_selection");
     expect(groups.get("v1")?.has("a1")).toBe(true);
   });
 
@@ -95,7 +107,16 @@ describe("unlink_selection", () => {
 
   it("refuses an empty selection", async () => {
     host({ selected: [] });
-    await expect(advanced.unlink_selection.handler()).resolves.toMatchObject({ success: false, error: expect.stringContaining("No clips are selected") });
+    const result = await call("unlink_selection");
+    expect(result.error).toContain("No clips are selected");
+    expectNotApplied(result, "unlink_selection");
+  });
+
+  it("refuses when there is no active sequence", async () => {
+    host({ selected: ["v1"], noSequence: true });
+    const result = await call("unlink_selection");
+    expect(result.error).toContain("No active sequence");
+    expectNotApplied(result, "unlink_selection");
   });
 });
 
@@ -113,6 +134,8 @@ describe("link_selection", () => {
 
   it("needs at least two selected clips", async () => {
     host({ selected: ["v2"] });
-    await expect(advanced.link_selection.handler()).resolves.toMatchObject({ success: false, error: expect.stringContaining("at least two") });
+    const result = await call("link_selection");
+    expect(result.error).toContain("at least two");
+    expectNotApplied(result, "link_selection");
   });
 });
