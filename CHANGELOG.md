@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `edit_timeline_uxp` `insert` and `overwrite` report the transitions Premiere removes. An insert at a cut could delete the video transition there without saying so. `transitionsRemoved` gives the track, the number removed and the ones that were at the edit point, with a note to undo once or add them again. When transitions cannot be read, `transitionsChecked` is false.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

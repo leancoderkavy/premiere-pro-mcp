@@ -709,6 +709,82 @@ describe("advanced stable Premiere UXP workflows", () => {
     expect(value.markerValues[0].state.name).toBe("Renamed");
   });
 
+  describe("transitions removed by a timeline edit", () => {
+    type Transition = { getStartTime: () => Promise<{ seconds: number }>; getEndTime: () => Promise<{ seconds: number }> };
+    const transition = (start: number, end: number): Transition => ({
+      getStartTime: async () => ({ seconds: start }), getEndTime: async () => ({ seconds: end }),
+    });
+    function transitionHost(video: Transition[][], audio: Transition[][], afterEdit: () => void) {
+      const value = advancedHost();
+      (value.ppro.Constants.TrackItemType as Record<string, number>).TRANSITION = 2;
+      const track = (rows: Transition[][], index: number) => ({
+        getTrackItems: vi.fn(async (type: number) => (type === 2 ? rows[index] : [value.trackItem])),
+      });
+      value.sequence.getVideoTrackCount.mockImplementation(async () => video.length);
+      value.sequence.getAudioTrackCount.mockImplementation(async () => audio.length);
+      value.sequence.getVideoTrack = vi.fn(async (index: number) => track(video, index)) as never;
+      value.sequence.getAudioTrack = vi.fn(async (index: number) => track(audio, index)) as never;
+      value.editor.createInsertProjectItemAction.mockImplementation(() => ({ apply: afterEdit as () => undefined }));
+      value.editor.createOverwriteItemAction.mockImplementation(() => ({ apply: afterEdit as () => undefined }));
+      return value;
+    }
+    const at = { projectItemId: "clip-1", timeSeconds: 20, videoTrackIndex: 0, audioTrackIndex: 0 };
+
+    it.each(["timeline.insert", "timeline.overwrite"])("%s names the transition Premiere removed at the edit point", async (command) => {
+      const video = [[transition(4.5, 5.5), transition(19.5, 20.5)], [transition(30, 31)]], audio = [[transition(19.5, 20.5)]];
+      const value = transitionHost(video, audio, () => {
+        video[0] = [transition(4.5, 5.5)]; video[1] = [transition(38, 39)]; audio[0] = [transition(27.5, 28.5)];
+      });
+      const result = await value.registry.dispatch(command, { ...at, operationId: "edit-1" });
+      expect(result).toMatchObject({
+        outcome: "committed_unverified", transitionsChecked: true,
+        note: expect.stringContaining("removed 1 transition during this edit. Undo once"),
+      });
+      expect((result as { transitionsRemoved: unknown }).transitionsRemoved).toEqual([
+        { mediaType: "video", trackIndex: 0, count: 1, atEditPoint: [{ startSeconds: 19.5, endSeconds: 20.5 }] },
+      ]);
+    });
+
+    it("counts losses on several tracks, including audio away from the edit point", async () => {
+      const video = [[transition(20, 21), transition(19, 20)]], audio = [[transition(40, 41)]];
+      const value = transitionHost(video, audio, () => { video[0] = []; audio[0] = []; });
+      await expect(value.registry.dispatch("timeline.insert", { ...at, operationId: "edit-2" })).resolves.toMatchObject({
+        transitionsRemoved: [
+          { mediaType: "video", trackIndex: 0, count: 2, atEditPoint: [{ startSeconds: 20 }, { startSeconds: 19 }] },
+          { mediaType: "audio", trackIndex: 0, count: 1, atEditPoint: [] },
+        ],
+        note: expect.stringContaining("removed 3 transitions"),
+      });
+    });
+
+    it("stays quiet when every transition survives, even with a new track", async () => {
+      const video = [[transition(30, 31)]], audio = [[]] as Transition[][];
+      const value = transitionHost(video, audio, () => { video[0] = [transition(38, 39)]; video.push([]); });
+      const result = await value.registry.dispatch("timeline.insert", { ...at, operationId: "edit-3" });
+      expect(result).toMatchObject({ transitionsChecked: true, transitionsRemoved: [] });
+      expect(result).not.toHaveProperty("note");
+    });
+
+    it("says so when transitions cannot be read before or after the edit", async () => {
+      const unsupported = advancedHost();
+      const video = [[transition(19.5, 20.5)]];
+      const lostAfter = transitionHost(video, [[]], () => {
+        lostAfter.sequence.getVideoTrack = vi.fn(async () => { throw new Error("host busy"); }) as never;
+      });
+      const uncounted = transitionHost([], [], () => undefined);
+      uncounted.sequence.getVideoTrackCount.mockResolvedValue(undefined as never);
+      const unlisted = transitionHost([[]], [[]], () => undefined);
+      unlisted.sequence.getAudioTrack = vi.fn(async () => ({ getTrackItems: async () => null })) as never;
+      for (const value of [unsupported, lostAfter, uncounted, unlisted]) {
+        await expect(value.registry.dispatch("timeline.insert", { ...at, operationId: "edit-4" })).resolves.toMatchObject({
+          inserted: true, outcome: "committed_unverified", transitionsChecked: false, transitionsRemoved: null,
+          note: expect.stringContaining("could not be read"),
+        });
+        expect(value.editor.createInsertProjectItemAction).toHaveBeenCalledTimes(1);
+      }
+    });
+  });
+
   it("creates a single-source silence-cut stringout without mutating an existing sequence", async () => {
     const value = advancedHost();
     await expect(value.registry.dispatch("silence.deriveSequence", {
