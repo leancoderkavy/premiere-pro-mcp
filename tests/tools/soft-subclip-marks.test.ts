@@ -236,7 +236,7 @@ describe("soft subclip restore marks", () => {
     const getOut = source.getOutPoint;
     source.getOutPoint = (type?: number) => type === 2 ? { ticks: "0", seconds: 0 } : getOut(type);
     const original = { nodeId: "clip", projectItem: source, start: { ticks: "0" }, end: { ticks: String(10*T) }, inPoint: { ticks: String(20*T) } };
-    const target = { clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: () => {
+    const target = { transitions: { numItems: 0 }, clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: () => {
       target.clips = { numItems: 1, 0: { nodeId: "copy", start: original.start, end: original.end, inPoint: original.inPoint } };
     } };
     const seq = { timebase: String(T / 25), videoTracks: { numTracks: 2, 0: { clips: { numItems: 1, 0: original } }, 1: target }, audioTracks: { numTracks: 0 } };
@@ -265,7 +265,7 @@ describe("soft subclip restore marks", () => {
       setOutPoint: vi.fn((seconds: number, type?: number) => { right = hostFloor(seconds, type); }),
     };
     const original = { nodeId: "clip", projectItem: tone, start: { ticks: String(60 * F) }, end: { ticks: String(164 * F) }, inPoint: { ticks: String(30 * F) } };
-    const target = { clips: { numItems: 0 } as Record<string, unknown>,
+    const target = { transitions: { numItems: 0 }, clips: { numItems: 0 } as Record<string, unknown>,
       overwriteClip: (_item: unknown, time: { ticks: string }) => {
         const start = time.ticks;
         const inTicks = Math.floor(left / F + 1e-9) * F;
