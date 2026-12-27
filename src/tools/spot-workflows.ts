@@ -363,6 +363,7 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
       var targetEnd = targetStart + ${plan.clip_duration_seconds};
       var audioCountBefore = audioTrack.clips.numItems;
       var ins = __insertClipHonoringSyncLock(seq, requestedItems[placementIndex], __secondsToTickDigits(targetStart), ${plan.video_track_index}, ${plan.audio_track_index}, "target_tracks");
+      if (!ins.ok && ins.refusedBeforeChange && !placed.length) return __refuse(ins.error);
       if (!ins.ok) return __error(ins.error + (placed.length ? " Earlier placements remain on the timeline." : ""),
         ins.changed || placed.length ? { timelineChanged: true, outcome: "committed_unverified", verified: false, displacedTails: ins.displacedTails, placedOn: ins.placedOn, completedPlacements: placed } : null);
       var placedClip = findPlacedClip(videoTrack, requestedItemIds[placementIndex], targetStart);
