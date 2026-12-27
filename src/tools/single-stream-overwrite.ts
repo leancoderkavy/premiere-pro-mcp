@@ -70,23 +70,27 @@ export function singleStreamOverwriteScript(args: SingleStreamOverwriteArgs): st
     var rangeStart = Math.floor(startTicks / frameTicks + 0.001) * frameTicks;
     var rangeEnd = Math.ceil((startTicks + spanTicks) / frameTicks - 0.001) * frameTicks;
 
+    function validCount(count) {
+      return typeof count === "number" && isFinite(count) && count >= 0 && count === Math.floor(count);
+    }
     function isFree(track) {
       if (!track || __isTrackLocked(track)) return false;
+      if (!track.clips || !validCount(track.clips.numItems)) return false;
       for (var c = 0; c < track.clips.numItems; c++) {
         var from = NaN, to = NaN;
         try { from = parseFloat(track.clips[c].start.ticks); to = parseFloat(track.clips[c].end.ticks); } catch (spanError) {}
         // A clip whose span cannot be read may be in the range.
-        if (!isFinite(from) || !isFinite(to)) return false;
+        if (!isFinite(from) || !isFinite(to) || to <= from) return false;
         if (from < rangeEnd - 1 && to > rangeStart + 1) return false;
       }
       // A transition can reach past its clip's edge into the range; placing a
       // clip there would cut or remove it.
       try {
-        var transitionCount = Number(track.transitions.numItems);
-        if (!isFinite(transitionCount)) return false;
+        var transitionCount = track.transitions.numItems;
+        if (!validCount(transitionCount)) return false;
         for (var x = 0; x < transitionCount; x++) {
           var transitionFrom = parseFloat(track.transitions[x].start.ticks), transitionTo = parseFloat(track.transitions[x].end.ticks);
-          if (!isFinite(transitionFrom) || !isFinite(transitionTo)) return false;
+          if (!isFinite(transitionFrom) || !isFinite(transitionTo) || transitionTo <= transitionFrom) return false;
           if (transitionFrom < rangeEnd - 1 && transitionTo > rangeStart + 1) return false;
         }
       } catch (transitionError) { return false; }
@@ -161,10 +165,21 @@ export function singleStreamOverwriteScript(args: SingleStreamOverwriteArgs): st
     var placed = __overwriteItemOnRequestedTracks(seq, item, startDigits, ${keepVideo ? "keepIndex, dropIndex, true, hasDrop" : "dropIndex, keepIndex, hasDrop, true"});
     if (!placed.ok && !placed.attempted) return __refuse(placed.error);
 
+    function matchesPlacement(clip, inside, outside) {
+      var start = parseFloat(clip.start.ticks), end = parseFloat(clip.end.ticks);
+      var sourceIn = parseFloat(clip.inPoint.ticks), sourceOut = parseFloat(clip.outPoint.ticks);
+      return isFinite(start) && isFinite(end) && end > start && isFinite(sourceIn) && isFinite(sourceOut) && sourceOut > sourceIn &&
+        Math.abs(start - startTicks) <= frameTicks / 2 && Math.abs(end - start - (outside - inside)) <= frameTicks &&
+        Math.abs(sourceIn - inside) <= frameTicks && Math.abs(sourceOut - outside) <= frameTicks;
+    }
     var leftovers = [], removeError = null, readError = null, otherTracksUnchanged = false, kept = [];
     try {
       var unwanted = newItemClips(dropTracks, dropIds);
-      for (var u = unwanted.length - 1; u >= 0; u--) {
+      var parkingMatches = hasDrop && unwanted.length === dropCount;
+      for (var d = 0; parkingMatches && d < unwanted.length; d++) {
+        parkingMatches = unwanted[d].trackIndex === dropIndex + d && matchesPlacement(unwanted[d].clip, dropIn, dropOut);
+      }
+      for (var u = unwanted.length - 1; parkingMatches && u >= 0; u--) {
         try { unwanted[u].clip.remove(false, false); } catch (dropError) { removeError = dropError.toString(); }
       }
       var remaining = newItemClips(dropTracks, dropIds);
@@ -174,7 +189,7 @@ export function singleStreamOverwriteScript(args: SingleStreamOverwriteArgs): st
       for (var k = 0; k < added.length; k++) {
         var clip = added[k].clip;
         if (added[k].trackIndex < keepIndex || added[k].trackIndex >= keepIndex + keepCount) continue;
-        if (Math.abs(parseFloat(clip.start.ticks) - startTicks) > frameTicks) continue;
+        if (added[k].trackIndex !== keepIndex + k || !matchesPlacement(clip, keepIn, keepOut)) continue;
         kept.push({ nodeId: added[k].nodeId, trackType: "${keep}", trackIndex: added[k].trackIndex, startSeconds: __ticksToSeconds(clip.start.ticks), endSeconds: __ticksToSeconds(clip.end.ticks), inSeconds: __ticksToSeconds(clip.inPoint.ticks), outSeconds: __ticksToSeconds(clip.outPoint.ticks) });
       }
     } catch (readbackError) { readError = readbackError.toString(); }
@@ -182,8 +197,8 @@ export function singleStreamOverwriteScript(args: SingleStreamOverwriteArgs): st
     var problem = null;
     if (!placed.ok) problem = placed.error;
     else if (readError) problem = "The timeline could not be read back: " + readError;
-    else if (leftovers.length) problem = "The item's ${drop} was placed on an empty track but could not be removed" + (removeError ? " (" + removeError + ")" : "") + ". Remove the clips in leftoverClips.";
-    else if (kept.length !== keepCount) problem = "Expected " + keepCount + " new ${keep} clip(s) at ${args.startSeconds}s but found " + kept.length + ".";
+    else if (leftovers.length) problem = "The item's ${drop} could not be removed" + (removeError ? " (" + removeError + ")" : "") + ". Check leftoverClips before removing anything.";
+    else if (added.length !== keepCount || kept.length !== keepCount) problem = "Expected " + keepCount + " new ${keep} clip(s) at ${args.startSeconds}s but found " + kept.length + ".";
     else if (!otherTracksUnchanged) problem = "Clips on other tracks changed.";
     if (problem) {
       return __error("overwrite_clip could not verify a ${keep}-only placement. " + problem + " Inspect the timeline before retrying.",

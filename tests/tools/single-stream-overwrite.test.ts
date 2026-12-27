@@ -18,7 +18,7 @@ type Result = { success: boolean; error?: string; data?: Record<string, any> };
 const at = (seconds: number) => ({ ticks: String(Math.round(seconds * T)), seconds });
 
 /** Tracks behave like Premiere: an overwrite places both streams and cuts whatever is under them. */
-function host(options: { video?: Array<Array<[number, number]>>; audio?: Array<Array<[number, number]>>; picture?: [number, number]; sound?: [number, number]; audioClips?: number | null; removeFails?: boolean; collateral?: boolean; unreadable?: boolean; transitions?: Record<string, Array<[number, number]> | null>; metadata?: string } = {}) {
+function host(options: { video?: Array<Array<[number, number]>>; audio?: Array<Array<[number, number]>>; picture?: [number, number]; sound?: [number, number]; audioClips?: number | null; removeFails?: boolean; collateral?: boolean; extra?: boolean; short?: boolean; unreadable?: boolean; transitions?: Record<string, Array<[number, number]> | null>; metadata?: string } = {}) {
   const { picture = [0, 4], sound = [0, 4], audioClips = 1 } = options;
   let next = 0;
   const lists: { video: Clip[][]; audio: Clip[][] } = { video: [], audio: [] };
@@ -61,6 +61,8 @@ function host(options: { video?: Array<Array<[number, number]>>; audio?: Array<A
     const start = Number(time) / T;
     overwrite(lists.video[v], start, start + picture[1] - picture[0], picture[0]);
     for (let n = 0; n < (audioClips ?? 1); n++) overwrite(lists.audio[a + n], start, start + sound[1] - sound[0], sound[0]);
+    if (options.extra) lists.audio[2].push(make(lists.audio[2], 9, 13, "item"));
+    if (options.short) lists.video[v][0].to = start + 1;
     if (options.collateral) lists.audio[0][0].to -= 1;
   });
   const seq = { sequenceID: "seq", timebase: String(T / 25), videoTracks: tracks("video"), audioTracks: tracks("audio"), overwriteClip };
@@ -76,6 +78,24 @@ const run = (args: Record<string, unknown>) => runWithUndoTracking(true, () => g
 beforeEach(() => { sent.mockReset(); });
 
 describe("overwrite_clip streams", () => {
+  it("leaves unexpected same-source clips outside the parking range alone", async () => {
+    const h = host({ extra: true });
+    const result = await run({ start_seconds: 2, streams: "video" });
+    expect(h.spans("audio")[2]).toEqual(["item:9-13"]);
+    expect(result).toMatchObject({ success: false, data: { outcome: "committed_unverified" } });
+  });
+
+  it("does not verify a one-second placement for a four-second item", async () => {
+    host({ short: true });
+    expect(await run({ start_seconds: 2, streams: "video" })).toMatchObject({ success: false, data: { outcome: "committed_unverified" } });
+  });
+
+  it("skips tracks with reversed transition bounds", async () => {
+    const h = host({ transitions: { audio0: [[7, 1]] } });
+    await run({ start_seconds: 2, streams: "video" });
+    expect(h.overwriteClip).toHaveBeenCalledWith(expect.anything(), expect.any(String), 0, 1);
+  });
+
   it("places only the picture and leaves the sound under it alone", async () => {
     const h = host({ video: [[[0, 10]], []], audio: [[[0, 10]], []] });
     const result = await run({ start_seconds: 2, streams: "video" });
