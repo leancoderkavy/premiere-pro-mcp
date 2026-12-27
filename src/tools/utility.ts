@@ -103,12 +103,16 @@ const IN_OUT_EDIT_PREAMBLE = `
               if (isTarget === null) { unreadable.push(kind + (t + 1)); continue; }
               if (!isTarget) continue;
               var m = measure(tracks[t]);
-              var after = [];
+              var after = [], retained = [];
               for (var c = 0; c < tracks[t].clips.numItems; c++) {
                 var clip = tracks[t].clips[c];
+                var start = parseFloat(clip.start.ticks), end = parseFloat(clip.end.ticks);
+                var source = clip.projectItem ? String(clip.projectItem.nodeId) : null;
+                if (start < inTicks) retained.push({ start: start, end: Math.min(end, inTicks), later: false, source: source });
+                if (end > outTicks) retained.push({ start: Math.max(start, outTicks), end: end, later: true, source: source });
                 if (parseFloat(clip.start.ticks) >= outTicks - halfFrame) after.push({ nodeId: String(clip.nodeId), start: parseFloat(clip.start.ticks) });
               }
-              targeted.push({ label: kind + (t + 1), track: tracks[t], covered: m.covered, overlap: m.overlap, after: after });
+              targeted.push({ label: kind + (t + 1), track: tracks[t], covered: m.covered, overlap: m.overlap, retained: retained, after: after });
             }
           };
           survey(seq.videoTracks, "V");
@@ -144,7 +148,7 @@ const IN_OUT_EDIT_PREAMBLE = `
             return changed;
           };
           // After the edit, each targeted track must hold exactly the range's content less.
-          var coverageProblems = function () {
+          var coverageProblems = function (shift) {
             var problems = [];
             for (var p = 0; p < targeted.length; p++) {
               var now = measure(targeted[p].track).covered;
@@ -152,7 +156,22 @@ const IN_OUT_EDIT_PREAMBLE = `
               // Clip edges are whole ticks, so one lost frame is never rounding.
               // Live 26.5.2: QE lift/extract can drop the frame before the in point
               // when a video transition sits on that cut.
-              if (Math.abs(now - expectedCovered) > halfFrame) problems.push(targeted[p].label + " holds " + __ticksToSeconds(String(now)) + "s of clips, expected " + __ticksToSeconds(String(expectedCovered)) + "s");
+              if (!isFinite(now) || !isFinite(expectedCovered) || Math.abs(now - expectedCovered) > halfFrame) problems.push(targeted[p].label + " holds " + __ticksToSeconds(String(now)) + "s of clips, expected " + __ticksToSeconds(String(expectedCovered)) + "s");
+              var clips = targeted[p].track.clips, expected = targeted[p].retained;
+              if (clips.numItems !== expected.length) {
+                problems.push(targeted[p].label + ": unexpected number of remaining pieces");
+                continue;
+              }
+              for (var i = 0; i < expected.length; i++) {
+                var piece = expected[i], delta = piece.later ? shift : 0;
+                var actual = clips[i], start = parseFloat(actual.start.ticks), end = parseFloat(actual.end.ticks);
+                if (!isFinite(start) || !isFinite(end) || end <= start ||
+                    Math.abs(start - (piece.start - delta)) > halfFrame || Math.abs(end - (piece.end - delta)) > halfFrame ||
+                    (piece.source !== null && (!actual.projectItem || String(actual.projectItem.nodeId) !== piece.source))) {
+                  problems.push(targeted[p].label + ": unexpected source or span at piece " + (i + 1));
+                  break;
+                }
+              }
             }
             return problems;
           };
@@ -1468,7 +1487,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
             }
           }
           if (leftovers.length) return failAfterEdit("Premiere's lift left clips inside the in/out range on targeted tracks.", { leftovers: leftovers });
-          var problems = coverageProblems();
+          var problems = coverageProblems(0);
           if (problems.length) return failAfterEdit("Premiere's lift removed more or less than the in/out range: " + problems.join("; ") + ".", { problems: problems });
           var edited = [];
           for (var e = 0; e < targeted.length; e++) edited.push(targeted[e].label);
@@ -1502,7 +1521,7 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
             return failAfterEdit("Premiere's extract failed: " + eExtract.toString(), {});
           }
           var shift = outTicks - inTicks;
-          var problems = coverageProblems();
+          var problems = coverageProblems(shift);
           for (var p = 0; p < targeted.length; p++) {
             var track = targeted[p].track;
             for (var m = 0; m < targeted[p].after.length; m++) {

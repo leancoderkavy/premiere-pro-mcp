@@ -1714,6 +1714,9 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           collect(seq.audioTracks);
 
           if (!toRemove.length) return __error("No clips are selected; nothing was removed.");
+          var beforeRemoval;
+          try { beforeRemoval = __removalLayout(app.project.activeSequence); }
+          catch (layoutError) { return __refuse("Could not read the timeline before removal. Nothing was removed."); }
           var ids = [];
           for (var n = 0; n < toRemove.length; n++) ids.push(String(toRemove[n].nodeId));
           for (var i = 0; i < toRemove.length; i++) {
@@ -1727,6 +1730,8 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             return __jsonStringify({ success: false, error: remaining.length + " selected clip(s) are still on the timeline.", data: { removed: removed, remainingNodeIds: remaining, timelineChanged: removed > 0, verified: false, outcome: "failed", requestedRipple: false, ripple: false } });
           }
 
+          var mismatch = __checkRemovalLayout(beforeRemoval, ids);
+          if (mismatch) return mismatch;
           return __result({ removed: removed, ripple: false, requestedRipple: false, verified: true, outcome: "verified" });
         `);
         return sendCommand(script, bridgeOptions);

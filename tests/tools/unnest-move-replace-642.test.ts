@@ -93,6 +93,7 @@ class FakeClip {
 }
 
 class FakeTrack {
+  transitions: Record<string, unknown> = { numItems: 0 };
   items: FakeClip[] = [];
   locked = false;
   overwriteIgnoresMarks = false;
@@ -332,7 +333,7 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
   }
 
   async function move(context: { app: unknown; qe: unknown }) {
-    const script = await scriptFor(advanced.move_clip_to_track.handler, { node_id: "clip-c", target_track_index: 1 });
+    const script = await runWithUndoTracking(true, () => scriptFor(advanced.move_clip_to_track.handler, { node_id: "clip-c", target_track_index: 1 }));
     return execute(script, context);
   }
 
@@ -342,6 +343,30 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     expect(result).toMatchObject({ success: true, data: { moved: true, verified: true, outcome: "verified", newTrackIndex: 1 } });
     expect(context.video[0].items).toHaveLength(0);
     expect(context.video[1].items[0]).toMatchObject({ _start: t(2), _end: t(4) });
+  });
+
+  it.each([0, 1])("protects the transition on track %i before moving", async index => {
+    const context = fixture();
+    context.video[index].transitions = { numItems: 1, 0: { start: { ticks: String(t(1)) }, end: { ticks: String(t(3)) } } };
+    expect(await move(context)).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    expect(context.video[0].items).toEqual([context.clip]);
+  });
+
+  it("refuses an unreadable destination occupant", async () => {
+    const context = fixture();
+    context.video[1].add(new FakeClip("keep", "Other", new FakeItem("other", "Other", 10), NaN, t(5), 0, t(3)));
+    expect(await move(context)).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
+    expect(context.video[0].items).toEqual([context.clip]);
+  });
+
+  it.each(["wrong item", "missing end", "lost neighbour"])("does not verify a move with %s", async mode => {
+    const context = fixture((clip, track) => {
+      if (mode === "wrong item") clip.projectItem = new FakeItem("other", "Other", 10);
+      if (mode === "missing end") { clip._end = NaN; clip.frozenEnd = true; }
+      if (mode === "lost neighbour") track.items[0].remove();
+    });
+    context.video[1].add(new FakeClip("keep", "Other", new FakeItem("keep", "Other", 10), t(6), t(8), 0, t(2)));
+    expect(await move(context)).toMatchObject({ success: false });
   });
 
   it("detects a span change that could not be restored", async () => {
