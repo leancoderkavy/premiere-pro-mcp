@@ -354,6 +354,7 @@ export function getCompetitorGapTools(
               var outcome = __insertClipHonoringSyncLock(seq, placement.item, __secondsToTickDigits(placement.startSeconds), placement.trackIndex, placement.audioTrackIndex, "sync_locked");
               if (!outcome.ok) {
                 var partialFailure = readFinalPlacements();
+                if (outcome.refusedBeforeChange && !results.length) return __refuse("Batch insertion " + i + " failed after " + results.length + " completed placement(s): " + outcome.error);
                 return __error("Batch insertion " + i + " failed after " + results.length + " completed placement(s): " + outcome.error,
                   outcome.changed || results.length ? { timelineChanged: true, outcome: "committed_unverified", verified: false, displacedTails: outcome.displacedTails, placedOn: outcome.placedOn, missingStreams: outcome.missingStreams, failedPlacement: i, completedPlacements: partialFailure.placements, driftedPlacements: partialFailure.driftedPlacements } : null);
               }

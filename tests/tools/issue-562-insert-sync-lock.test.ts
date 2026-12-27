@@ -392,6 +392,21 @@ describe("issue #562 — insert_from_source honors sync lock", () => {
     expect(mockedSendCommand).not.toHaveBeenCalled();
   });
 
+  it("reports not_applied for an out-of-range track after host dispatch", async () => {
+    const script = await runWithUndoTracking(true, () => scriptFor(source.insert_from_source, {
+      video_track_index: 9,
+      audio_track_index: 0,
+    }));
+    const { sandbox, seq } = issue562Host();
+    const before = rangesOf(seq.videoTracks[0]);
+    const result = runScript(script, sandbox);
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/out of range/i);
+    expect(result.data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "insert_from_source").outcome).toBe("not_applied");
+    expect(rangesOf(seq.videoTracks[0])).toEqual(before);
+  });
+
   it("does not return inserted:true from Sequence.insertClip alone", async () => {
     const helpers = getHelpersSource();
     expect(helpers).toContain("function __insertClipHonoringSyncLock(");
@@ -808,6 +823,23 @@ describe("issue #562 — other Sequence.insertClip callers use the same helper",
       expect(result.data).toMatchObject({ mutationOutcome: "not_applied", refusedBeforeChange: true });
       expect(rangesOf(seq.videoTracks[0])).toEqual(before);
     }
+  });
+
+  it("add_to_timeline reports not_applied for an out-of-range track after host dispatch", async () => {
+    const script = await runWithUndoTracking(true, () => scriptFor(getTimelineTools(bridgeOptions).add_to_timeline, {
+      item_id: "src",
+      start_seconds: 8,
+      track_index: 9,
+    }));
+    const { sandbox, seq, source } = issue562Host();
+    (sandbox.app as { project: { rootItem?: unknown } }).project.rootItem = { children: { numItems: 1, 0: source } };
+    const before = rangesOf(seq.videoTracks[0]);
+    const result = runScript(script, sandbox);
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/out of range/i);
+    expect(result.data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true });
+    expect(mutationReceipt(false, result.data, { dispatched: true }, "add_to_timeline").outcome).toBe("not_applied");
+    expect(rangesOf(seq.videoTracks[0])).toEqual(before);
   });
 
   it("add_to_timeline ripples sync-locked neighbours at the requested time", async () => {
