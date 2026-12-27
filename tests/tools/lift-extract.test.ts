@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
 import { getHelpersSource } from "../../src/bridge/script-builder.js";
+import { runWithUndoTracking } from "../../src/bridge/undo-tracking.js";
 import type { BridgeOptions } from "../../src/bridge/file-bridge.js";
 
 vi.mock("../../src/bridge/file-bridge.js", () => ({
@@ -34,7 +35,7 @@ function run(context: Record<string, unknown>) {
  */
 type FakeClip = { nodeId: string; name: string; start: { ticks: string }; end: { ticks: string } };
 function inOutHost(options: {
-  inSeconds: number; outSeconds: number; lift?: "left" | "lift" | "noop";
+  inSeconds: number; outSeconds: number; lift?: "left" | "lift" | "noop" | "missing";
   lockedAudio?: boolean; untargetedAudio?: boolean; extractNoShift?: boolean; extractTouchesUntargeted?: boolean;
   dropVideoFrameBeforeIn?: boolean; videoUsesMarkFrames?: boolean; qeMarks?: boolean;
 }) {
@@ -50,7 +51,8 @@ function inOutHost(options: {
     Object.defineProperty(clipsView, "numItems", { get: () => list.length });
     const sync = () => { for (const key of Object.keys(clipsView)) delete clipsView[key]; list.forEach((clip, i) => { clipsView[i] = clip; }); };
     sync();
-    return { list, sync, locked, targeted, isLocked: () => locked, isTargeted: () => targeted, clips: clipsView };
+    const track = { list, sync, locked, targeted, isLocked: () => locked, isTargeted: () => track.targeted, clips: clipsView };
+    return track;
   };
   const video = [makeTrack("v")];
   const audio = [makeTrack("a", options.lockedAudio, !options.untargetedAudio)];
@@ -142,6 +144,13 @@ describe("lift_selection and extract_selection", () => {
     expect(host.spans(host.video[0])[0]).toEqual([0, 29.96]);
   });
 
+  it("retains a verified mark rewrite when Lift is unavailable", async () => {
+    const host = inOutHost({ inSeconds: 30 - 1 / 48000, outSeconds: 35 - 1 / 48000, qeMarks: true, lift: "missing" });
+    const result = await utility.lift_selection.handler();
+    expect(host.marks).toEqual({ in: 30, out: 35 });
+    expect(result).toMatchObject({ success: false, data: { marksRewritten: true, mutationOutcome: "changed" } });
+  });
+
   // Live 26.5.2 stores marks floored to 48 kHz samples, so a mark on a frame can read just before it.
   const flooredIn = Math.floor(30 * 48000 - 1) / 48000;
   const flooredOut = Math.floor(35 * 48000 - 1) / 48000;
@@ -184,8 +193,30 @@ describe("lift_selection and extract_selection", () => {
     const host = inOutHost({ inSeconds: 30, outSeconds: 35 });
     host.video[0].targeted = false;
     host.audio[0].targeted = false;
-    await expect(utility.lift_selection.handler()).resolves.toMatchObject({ success: false, error: expect.stringContaining("targeted") });
+    await expect(utility.lift_selection.handler()).resolves.toMatchObject({ success: false, error: expect.stringContaining("Nothing to remove") });
     expect(host.spans(host.video[0])).toEqual([[0, 40], [40, 60]]);
+  });
+
+  // These refusals come before any clip edit; a plain error locked every later edit.
+  it.each([
+    ["no targeted clip in the range", false, "Nothing to remove"],
+    ["an unreadable target state", true, "are unknown"],
+  ])("reports %s as not applied, or the mark rewrite alone as changed", async (_name, unreadable, message) => {
+    const refuse = async (inSeconds: number, outSeconds: number, qeMarks: boolean) => {
+      const host = inOutHost({ inSeconds, outSeconds, qeMarks });
+      for (const track of [host.video[0], host.audio[0]]) {
+        track.targeted = false;
+        if (unreadable) track.isTargeted = () => { throw new Error("unreadable"); };
+      }
+      const result = await runWithUndoTracking(true, () => utility.lift_selection.handler()) as Result;
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining(message) });
+      expect(host.spans(host.video[0])).toEqual([[0, 40], [40, 60]]);
+      return result;
+    };
+    expect((await refuse(30, 35, true)).data).toMatchObject({ mutationOutcome: "not_applied", timelineChanged: false });
+    const moved = await refuse(flooredIn, flooredOut, true);
+    expect(moved.data).toMatchObject({ outcome: "committed", mutationOutcome: "changed", marksRewritten: true, timelineChanged: false });
+    expect(moved.error).toContain("marks were moved onto their exact frames");
   });
 
   it("refuses to lift when no marks are set (cleared marks read 0..end)", async () => {

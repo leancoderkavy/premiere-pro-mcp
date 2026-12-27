@@ -272,8 +272,8 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
   const mogrtScript = plan.mogrt
     ? `
       var titleTrack = seq.videoTracks[${plan.mogrt.title_track_index}];
-      if (!titleTrack) return __error("Title video track index ${plan.mogrt.title_track_index} is out of range");
-      if (titleTrack.clips.numItems !== 0) return __error("Title video track must be empty before applying this brand-spot plan");
+      if (!titleTrack) return __refuse("Title video track index ${plan.mogrt.title_track_index} is out of range");
+      if (titleTrack.clips.numItems !== 0) return __refuse("Title video track must be empty before applying this brand-spot plan");
     `
     : "";
   const mogrtApplyScript = plan.mogrt
@@ -296,16 +296,16 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
 
   return buildToolScript(`
     var seq = __findSequence("${sequenceId}");
-    if (!seq) return __error("Target sequence was not found");
+    if (!seq) return __refuse("Target sequence was not found");
     if (!app.project.activeSequence || String(app.project.activeSequence.sequenceID) !== String(seq.sequenceID)) {
-      return __error("Target sequence must be active before applying a spot workflow plan; activate it and preview again");
+      return __refuse("Target sequence must be active before applying a spot workflow plan; activate it and preview again");
     }
     var videoTrack = seq.videoTracks[${plan.video_track_index}];
-    if (!videoTrack) return __error("Video track index ${plan.video_track_index} is out of range");
+    if (!videoTrack) return __refuse("Video track index ${plan.video_track_index} is out of range");
     var audioTrack = seq.audioTracks[${plan.audio_track_index}];
-    if (!audioTrack) return __error("Audio track index ${plan.audio_track_index} is out of range");
+    if (!audioTrack) return __refuse("Audio track index ${plan.audio_track_index} is out of range");
     if (videoTrack.clips.numItems !== 0 || audioTrack.clips.numItems !== 0) {
-      return __error("Target video and audio tracks must be empty before applying a spot workflow plan");
+      return __refuse("Target video and audio tracks must be empty before applying a spot workflow plan");
     }
     ${mogrtScript}
     var requestedItemIds = ${itemIds};
@@ -313,7 +313,7 @@ function buildApplyScript(plan: SpotWorkflowPlan): string {
     for (var requestIndex = 0; requestIndex < requestedItemIds.length; requestIndex++) {
       var requestedItem = __findProjectItem(requestedItemIds[requestIndex]);
       if (!requestedItem || String(requestedItem.nodeId) !== String(requestedItemIds[requestIndex])) {
-        return __error("Project item ID was not found exactly: " + requestedItemIds[requestIndex]);
+        return __refuse("Project item ID was not found exactly: " + requestedItemIds[requestIndex]);
       }
       requestedItems.push(requestedItem);
     }

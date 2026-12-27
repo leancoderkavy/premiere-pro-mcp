@@ -111,15 +111,15 @@ function linkedBindingLiteral(partners: Extract<EditPlanHostBinding["targets"][n
 /** Resolve and snapshot every target without activating a sequence or editing the host. */
 function hostBindingScript(plan: EditPlan, boundPartners?: EditPlanHostBinding): string {
   const sequence = plan.sequence_id
-    ? `var seq = __findSequence("${escapeForExtendScript(plan.sequence_id)}"); if (!seq) return __error("Sequence not found");`
-    : `var seq = app.project.activeSequence; if (!seq) return __error("No active sequence");`;
+    ? `var seq = __findSequence("${escapeForExtendScript(plan.sequence_id)}"); if (!seq) return __refuse("Sequence not found");`
+    : `var seq = app.project.activeSequence; if (!seq) return __refuse("No active sequence");`;
   const checks = plan.operations.map((operation, index) => {
     if (operation.type === "insert_clip") {
       const video = operation.video_track_index ?? 0;
       const audio = operation.audio_track_index ?? 0;
-      return `var item${index} = __findProjectItem("${escapeForExtendScript(operation.item_id)}"); if (!item${index}) return __error("Project item not found for operation ${index}");
-        if (!seq.videoTracks || ${video} >= seq.videoTracks.numTracks) return __error("video track not found for operation ${index}");
-        if (!seq.audioTracks || ${audio} >= seq.audioTracks.numTracks) return __error("audio track not found for operation ${index}");
+      return `var item${index} = __findProjectItem("${escapeForExtendScript(operation.item_id)}"); if (!item${index}) return __refuse("Project item not found for operation ${index}");
+        if (!seq.videoTracks || ${video} >= seq.videoTracks.numTracks) return __refuse("video track not found for operation ${index}");
+        if (!seq.audioTracks || ${audio} >= seq.audioTracks.numTracks) return __refuse("audio track not found for operation ${index}");
         targets.push({type:"insert_clip",targetId:__bindingIdentity(item${index}.nodeId),videoTrackIndex:${video},audioTrackIndex:${audio}});`;
     }
     const reuseBoundPartners = boundPartners !== undefined && (operation.ripple === true || operation.include_linked !== false);
@@ -128,12 +128,12 @@ function hostBindingScript(plan: EditPlan, boundPartners?: EditPlanHostBinding):
       ? `var partnerBindings${index} = ${linkedBindingLiteral(linkedBindings)};
         for (var pb${index} = 0; pb${index} < partnerBindings${index}.length; pb${index}++) {
           var partnerLocated${index} = __planLocateClip(seq, partnerBindings${index}[pb${index}].targetId);
-          if (!partnerLocated${index} || __jsonStringify(__planClipBinding(partnerLocated${index})) !== __jsonStringify(partnerBindings${index}[pb${index}])) return __error("A linked removal target changed since preview for operation ${index}");
+          if (!partnerLocated${index} || __jsonStringify(__planClipBinding(partnerLocated${index})) !== __jsonStringify(partnerBindings${index}[pb${index}])) return __refuse("A linked removal target changed since preview for operation ${index}");
           validatedPartners${index}.push(partnerLocated${index});
         }`
       : "";
     const partnerExpression = reuseBoundPartners ? `partnerBindings${index}` : `__planLinkedBindings(seq, located${index}, validatedPartners${index})`;
-    return `var located${index} = __planLocateClip(seq, "${escapeForExtendScript(operation.node_id)}"); if (!located${index}) return __error("Clip not found for operation ${index}");
+    return `var located${index} = __planLocateClip(seq, "${escapeForExtendScript(operation.node_id)}"); if (!located${index}) return __refuse("Clip not found for operation ${index}");
       var removal${index} = __planClipBinding(located${index});
       var validatedPartners${index} = [];
       ${partnerPrelude}
@@ -141,7 +141,7 @@ function hostBindingScript(plan: EditPlan, boundPartners?: EditPlanHostBinding):
       targets.push(boundRemoval${index});`;
   });
   return `${sequence}
-    if (!__isCurrentProjectSequence(seq)) return __error("Sequence is not in the current project");
+    if (!__isCurrentProjectSequence(seq)) return __refuse("Sequence is not in the current project");
     function __bindingIdentity(value) {
       if ((typeof value !== "string" && typeof value !== "number") || String(value).replace(/\\s/g, "") === "") throw new Error("Premiere did not expose stable target identities; preview cannot be bound safely");
       return String(value);
@@ -225,11 +225,11 @@ function buildApplyPreflightScript(plan: EditPlan, binding: EditPlanHostBinding)
       largeRippleThreshold: operation.large_ripple_threshold ?? 400,
       validatedPartnersExpression: `validatedPartners${index}`,
     });
-    probes.push(`var estimate${index} = ${wrapRippleBody(body)}; if (!estimate${index}.success) return __error("Ripple preflight operation ${index} failed: " + estimate${index}.error, estimate${index}.data); rippleEstimates.push({index:${index}, movers:estimate${index}.data.totalMovers || 0, removals:(estimate${index}.data.alsoRemoves || []).length + 1, estimatedSeconds:estimate${index}.data.estimatedSeconds || 0}); totalMovers += estimate${index}.data.totalMovers || 0;`);
+    probes.push(`var estimate${index} = ${wrapRippleBody(body)}; if (!estimate${index}.success) return __refuse("Ripple preflight operation ${index} failed: " + estimate${index}.error, estimate${index}.data); rippleEstimates.push({index:${index}, movers:estimate${index}.data.totalMovers || 0, removals:(estimate${index}.data.alsoRemoves || []).length + 1, estimatedSeconds:estimate${index}.data.estimatedSeconds || 0}); totalMovers += estimate${index}.data.totalMovers || 0;`);
   });
   return buildToolScript(`${hostBindingScript(plan, binding)}
-    if (__jsonStringify(hostBinding) !== "${escapeForExtendScript(escapeUnsafeLiteralCharacters(JSON.stringify(binding)))}") return __error("Edit-plan host targets changed since preview; preview the edit again. No sequence activation or mutation was attempted.");
-    if (!app.project.activeSequence || String(app.project.activeSequence.sequenceID) !== String(seq.sequenceID)) return __error("Activate the reviewed sequence in Premiere and preview the ripple plan again; its QE sync-lock state cannot be inspected while another sequence is active. Nothing was changed.");
+    if (__jsonStringify(hostBinding) !== "${escapeForExtendScript(escapeUnsafeLiteralCharacters(JSON.stringify(binding)))}") return __refuse("Edit-plan host targets changed since preview; preview the edit again. No sequence activation or mutation was attempted.");
+    if (!app.project.activeSequence || String(app.project.activeSequence.sequenceID) !== String(seq.sequenceID)) return __refuse("Activate the reviewed sequence in Premiere and preview the ripple plan again; its QE sync-lock state cannot be inspected while another sequence is active. Nothing was changed.");
     var rippleEstimates = [], totalMovers = 0;
     ${probes.join("\n")}
     return __result({preflight:true, totalMovers:totalMovers, ripples:rippleEstimates});`);
@@ -291,7 +291,7 @@ function buildApplyScript(plan: EditPlan, binding: EditPlanHostBinding): string 
   });
 
   return buildToolScript(`${hostBindingScript(plan)}
-    if (__jsonStringify(hostBinding) !== "${escapeForExtendScript(escapeUnsafeLiteralCharacters(JSON.stringify(binding)))}") return __error("Edit-plan host targets changed since preview; preview the edit again. No sequence activation or mutation was attempted.");
+    if (__jsonStringify(hostBinding) !== "${escapeForExtendScript(escapeUnsafeLiteralCharacters(JSON.stringify(binding)))}") return __refuse("Edit-plan host targets changed since preview; preview the edit again. No sequence activation or mutation was attempted.");
     ${activation}\nvar results = [];\n${failure}\n${mutations.join("\n")}\nreturn __result({applied:true, sequence: seq.name, operations:results});`);
 }
 

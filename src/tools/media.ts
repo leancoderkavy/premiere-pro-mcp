@@ -257,16 +257,16 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
           parentLookup = `
           var parentIsRoot = false;
           var parent = __findProjectItemByNodeId("${id}");
-          if (!parent) return __error("Parent bin not found: no project item has node ID ${id}. Use list_project_items or get_bin_contents to find the bin node ID.");
-          if (!__isBinItem(parent)) return __error("Parent ${id} is not a bin; pass the node ID of a bin.");`;
+          if (!parent) return __refuse("Parent bin not found: no project item has node ID ${id}. Use list_project_items or get_bin_contents to find the bin node ID.");
+          if (!__isBinItem(parent)) return __refuse("Parent ${id} is not a bin; pass the node ID of a bin.");`;
         } else if (parentRef) {
           const ref = escapeForExtendScript(parentRef);
           parentLookup = `
           var parentIsRoot = false;
           var parent = __findBin("${ref}");
           if (!parent) {
-            if (__findProjectItemByNodeId("${ref}")) return __error("Parent ${ref} is not a bin; pass the node ID, path, or name of a bin.");
-            return __error("Parent bin not found: ${ref}. Pass a bin node ID, slash-separated bin path, or exact bin name.");
+            if (__findProjectItemByNodeId("${ref}")) return __refuse("Parent ${ref} is not a bin; pass the node ID, path, or name of a bin.");
+            return __refuse("Parent bin not found: ${ref}. Pass a bin node ID, slash-separated bin path, or exact bin name.");
           }`;
         }
 
@@ -736,13 +736,13 @@ export function getMediaTools(bridgeOptions: BridgeOptions) {
             trackItem = found.clip;
             trackInfo = { trackType: found.trackType, trackIndex: found.trackIndex, clipIndex: found.clipIndex };
             try { item = trackItem.projectItem; } catch (e) { item = null; }
-            if (!item) return __error("Timeline clip " + requestedId + " has no source project item");
+            if (!item) return __refuse("Timeline clip " + requestedId + " has no source project item");
           } else {
             item = __findProjectItem(requestedId);
           }
-          if (!item) return __error("Item not found: no timeline clip in the active sequence or project item matches " + requestedId);
+          if (!item) return __refuse("Item not found: no timeline clip in the active sequence or project item matches " + requestedId);
           var scaleBefore = trackItem ? __motionScale(trackItem) : null;
-          if (scaleBefore && scaleBefore.ambiguousPropertyIndices) return __error("Motion Scale is ambiguous at property indices [" + scaleBefore.ambiguousPropertyIndices.join(", ") + "]; nothing was changed.");
+          if (scaleBefore && scaleBefore.ambiguousPropertyIndices) return __refuse("Motion Scale is ambiguous at property indices [" + scaleBefore.ambiguousPropertyIndices.join(", ") + "]; nothing was changed.");
           var beforeValue = scaleBefore ? scaleBefore.value : null;
           item.setScaleToFrameSize();
           var scaleAfter = trackItem ? __motionScale(trackItem) : null;

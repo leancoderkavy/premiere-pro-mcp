@@ -88,7 +88,7 @@ function preflightScript(plan: Plan): string {
       if (!located || String(located.clip.projectItem.nodeId)!==${lit(clip.source_id)} ||
           String(located.clip.start.ticks)!==${lit(clip.start_ticks)} || String(located.clip.end.ticks)!==${lit(clip.end_ticks)} ||
           String(located.clip.inPoint.ticks)!==${lit(clip.in_ticks)} || String(located.clip.outPoint.ticks)!==${lit(clip.out_ticks)} ||
-          located.trackType!==${lit(track.type)} || located.trackIndex!==${track.index}) return __error("Compound target changed; preview again");
+          located.trackType!==${lit(track.type)} || located.trackIndex!==${track.index}) return __refuse("Compound target changed; preview again");
       ${move ? "var linkFailure = __unlinkedClipGuard(located.clip); if (linkFailure) return linkFailure;" : ""}
       ${["trim_clip", "move_clip", "split_clip"].includes(step.tool) ? `
         var start = Number(located.clip.start.ticks), end = Number(located.clip.end.ticks);
@@ -102,7 +102,7 @@ function preflightScript(plan: Plan): string {
       ` : ""}
     `;
   }).join("\n");
-  return buildToolScript(`if (!app.project || String(app.project.documentID)!==${lit(plan.snapshot.project_id)} || !app.project.activeSequence || String(app.project.activeSequence.sequenceID)!==${lit(plan.snapshot.sequence_id)}) return __error("Compound project/active sequence changed; preview again"); ${targets} return __result({targetsValidated:true});`);
+  return buildToolScript(`if (!app.project || String(app.project.documentID)!==${lit(plan.snapshot.project_id)} || !app.project.activeSequence || String(app.project.activeSequence.sequenceID)!==${lit(plan.snapshot.sequence_id)}) return __refuse("Compound project/active sequence changed; preview again"); ${targets} return __result({targetsValidated:true});`);
 }
 function target(snapshot: TimelineSnapshot, clip: TimelineClip, step: Step) {
   const track = snapshot.tracks.find(t => t.id === clip.track_id)!;

@@ -25,6 +25,12 @@ const t = (seconds: number) => Math.round(seconds * TPS);
 
 beforeEach(() => vi.clearAllMocks());
 
+/** A refusal before any write must not leave the recovery lock that an unknown outcome sets. */
+function expectRefusedBeforeChange(result: { success: boolean; data?: Record<string, unknown> }, tool: string) {
+  expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied", timelineChanged: false, refusedBeforeChange: true } });
+  expect(mutationReceipt(false, result.data, { dispatched: true }, tool).outcome).toBe("not_applied");
+}
+
 let nodeCounter = 0;
 
 class FakeItem {
@@ -332,7 +338,7 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
   }
 
   async function move(context: { app: unknown; qe: unknown }) {
-    const script = await scriptFor(advanced.move_clip_to_track.handler, { node_id: "clip-c", target_track_index: 1 });
+    const script = await runWithUndoTracking(true, () => scriptFor(advanced.move_clip_to_track.handler, { node_id: "clip-c", target_track_index: 1 }));
     return execute(script, context);
   }
 
@@ -373,6 +379,7 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     expect(result.success).toBe(false);
     expect(result.error).toContain("already occupied by D");
     expect(result.error).toContain("nothing was changed");
+    expectRefusedBeforeChange(result, "move_clip_to_track");
     expect(context.video[0].items).toEqual([context.clip]);
   });
 
@@ -381,6 +388,7 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     context.video[1].locked = true;
     const result = await move(context);
     expect(result).toMatchObject({ success: false, error: expect.stringContaining("is locked") });
+    expectRefusedBeforeChange(result, "move_clip_to_track");
     expect(context.video[0].items).toEqual([context.clip]);
   });
 

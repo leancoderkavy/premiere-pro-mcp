@@ -250,13 +250,13 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           }
         }
         const seqLookup = args.sequence_id
-          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __error("Sequence not found");`
-          : `var seq = app.project.activeSequence; if (!seq) return __error("No active sequence");`;
+          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __refuse("Sequence not found");`
+          : `var seq = app.project.activeSequence; if (!seq) return __refuse("No active sequence");`;
 
         const script = buildToolScript(`
           ${seqLookup}
           var settings = seq.getSettings();
-          if (!settings) return __error("Could not get sequence settings");
+          if (!settings) return __refuse("Could not get sequence settings");
           ${args.width === undefined ? "" : `settings.videoFrameWidth = ${args.width};`}
           ${args.height === undefined ? "" : `settings.videoFrameHeight = ${args.height};`}
           var accepted = seq.setSettings(settings);
@@ -373,8 +373,8 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
         const motionPreset = args.motion_preset ?? "default";
         const requestedName = args.new_name?.trim();
         const seqLookup = args.sequence_id
-          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __error("Sequence not found");`
-          : `var seq = app.project.activeSequence; if (!seq) return __error("No active sequence");`;
+          ? `var seq = __findSequence("${escapeForExtendScript(args.sequence_id)}"); if (!seq) return __refuse("Sequence not found");`
+          : `var seq = app.project.activeSequence; if (!seq) return __refuse("No active sequence");`;
 
         const script = buildToolScript(`
           ${seqLookup}

@@ -149,7 +149,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { path: string }) => {
         const target = escapeForExtendScript(args.path);
         const script = buildToolScript(`
-          if (!(new File("${target}")).exists) return __error("Project file not found: ${target}");
+          if (!(new File("${target}")).exists) return __refuse("Project file not found: ${target}");
           var existing = __findOpenProject("${target}");
           var alreadyOpen = !!existing;
           var opened = null;
@@ -163,7 +163,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             var focusSequence = null;
             try { focusSequence = existing.activeSequence; } catch (eActive) {}
             if (!focusSequence && existing.sequences && existing.sequences.numSequences > 0) focusSequence = existing.sequences[0];
-            if (!focusSequence) return __error("${target} is already open in the background and has no sequence to bring it to the front with; switch to it in Premiere.");
+            if (!focusSequence) return __refuse("${target} is already open in the background and has no sequence to bring it to the front with; switch to it in Premiere.");
             opened = existing.openSequence(focusSequence.sequenceID);
             activatedVia = "openSequence:" + focusSequence.name;
             if (__normProjectPath(app.project ? app.project.path : "") !== __normProjectPath("${target}")) {
@@ -326,7 +326,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             });
           }
           if (typeof app.project.consolidateDuplicates !== "function") {
-            return __error("This Premiere build does not expose project.consolidateDuplicates; no duplicate items were changed.");
+            return __refuse("This Premiere build does not expose project.consolidateDuplicates; no duplicate items were changed.");
           }
 
           try {
@@ -373,7 +373,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
           }
           var beforePath = app.project ? String(app.project.path || "") : "";
           if (__normalizedProjectPath(beforePath) === __normalizedProjectPath(requestedPath)) {
-            return __error("A project is already open at " + requestedPath + "; choose a new .prproj file path instead.");
+            return __refuse("A project is already open at " + requestedPath + "; choose a new .prproj file path instead.");
           }
           try {
             var requestedFolder = new File(requestedPath).parent;
@@ -427,14 +427,14 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
       handler: async (args: { save_first?: boolean; project_path?: string }) => {
         const save = args.save_first !== false;
         const lookup = args.project_path
-          ? `var project = __findOpenProject("${escapeForExtendScript(args.project_path)}"); if (!project) return __error("No open project at ${escapeForExtendScript(args.project_path)}; open projects: " + __openProjectPaths().join(", "));`
-          : `var project = app.project; if (!project) return __error("No project is open");`;
+          ? `var project = __findOpenProject("${escapeForExtendScript(args.project_path)}"); if (!project) return __refuse("No open project at ${escapeForExtendScript(args.project_path)}; open projects: " + __openProjectPaths().join(", "));`
+          : `var project = app.project; if (!project) return __refuse("No project is open");`;
         const script = buildToolScript(`
           ${lookup}
           var name = String(project.name || "");
           var path = String(project.path || "");
           var documentId = String(project.documentID || "");
-          if (!path && !documentId) return __error("Project identity is unreadable; nothing was closed.");
+          if (!path && !documentId) return __refuse("Project identity is unreadable; nothing was closed.");
           // No project-scoped object may be read after closeDocument returns.
           __undoStart = null;
           var closed = project.closeDocument(${save ? "1" : "0"}, 0);
@@ -509,7 +509,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         }
         const aePath = escapeForExtendScript(args.ae_project_path);
         const binLookup = args.target_bin
-          ? `var targetBin = __findBin("${escapeForExtendScript(args.target_bin)}"); if (!targetBin) return __error(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found");`
+          ? `var targetBin = __findBin("${escapeForExtendScript(args.target_bin)}"); if (!targetBin) return __refuse(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found");`
           : `var targetBin = app.project.rootItem;`;
         // The After Effects import calls report nothing observable, so the file must
         // exist before the call and the target bin must actually gain items after it.
@@ -517,10 +517,10 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
             ${binLookup}
             var aeFile = new File("${aePath}");
             if (!aeFile.exists) {
-              return __error("After Effects project not found on disk: ${aePath}. No compositions were imported.");
+              return __refuse("After Effects project not found on disk: ${aePath}. No compositions were imported.");
             }
             if (!targetBin.children) {
-              return __error("The target bin does not expose a children collection, so an After Effects import cannot be verified.");
+              return __refuse("The target bin does not expose a children collection, so an After Effects import cannot be verified.");
             }
             var beforeItems = null;
             try { beforeItems = targetBin.children.numItems; } catch (countError) {}
@@ -971,11 +971,11 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         const script = buildToolScript(`
           var seq = app.project.activeSequence;
           var timebase = parseFloat(${args.timebase ? `"${escapeForExtendScript(args.timebase)}"` : `seq ? seq.timebase : "254016000000"`});
-          if (!isFinite(timebase) || timebase <= 0) return __error("A positive sequence timebase is required to create bars and tone.");
+          if (!isFinite(timebase) || timebase <= 0) return __refuse("A positive sequence timebase is required to create bars and tone.");
           var requestedName = "${escapeForExtendScript(name)}";
           var targetBin = null;
           ${args.bin_id !== undefined ? `targetBin = __findBin("${escapeForExtendScript(String(args.bin_id))}");
-          if (!targetBin) return __error("Bin not found: ${escapeForExtendScript(String(args.bin_id))}. Nothing was created.");` : ""}
+          if (!targetBin) return __refuse("Bin not found: ${escapeForExtendScript(String(args.bin_id))}. Nothing was created.");` : ""}
           // newBarsAndTone does not reliably return a ProjectItem with name and
           // nodeId (issue #588), so diff the project tree to find what it made.
           var beforeIds = __collectNodeIds(app.project.rootItem, {});
@@ -1065,7 +1065,7 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         if (args.mode === "into_open_project") {
           const binLookup = args.target_bin
             ? `var targetBin = __findBin("${escapeForExtendScript(args.target_bin)}");
-               if (!targetBin) return __error(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found: ${escapeForExtendScript(args.target_bin)}");`
+               if (!targetBin) return __refuse(__findProjectItem("${escapeForExtendScript(args.target_bin)}") ? "${escapeForExtendScript(args.target_bin)} is not a bin; nothing was imported." : "Bin not found: ${escapeForExtendScript(args.target_bin)}");`
             : `var targetBin = app.project.rootItem;`;
           const intoScript = buildToolScript(`
             var xmlFile = new File("${escapeForExtendScript(args.path)}");
@@ -1138,17 +1138,17 @@ export function getProjectTools(bridgeOptions: BridgeOptions) {
         const projectFolder = escapeForExtendScript(dirname(args.project_path));
         const script = buildToolScript(`
           var xmlFile = new File("${xmlPath}");
-          if (!xmlFile.exists) return __error("FCP XML file not found on disk: ${xmlPath}");
+          if (!xmlFile.exists) return __refuse("FCP XML file not found on disk: ${xmlPath}");
           var destinationFile = new File("${projectPath}");
           if (__isDirectory("${projectPath}")) {
-            return __error("project_path exists as a directory, not a .prproj file: ${projectPath}. Choose a destination file path that does not already exist as a folder.");
+            return __refuse("project_path exists as a directory, not a .prproj file: ${projectPath}. Choose a destination file path that does not already exist as a folder.");
           }
           if (destinationFile.exists) {
-            return __error("A project already exists at ${projectPath}. Choose a destination project_path that does not exist so an existing project is not overwritten.");
+            return __refuse("A project already exists at ${projectPath}. Choose a destination project_path that does not exist so an existing project is not overwritten.");
           }
 
           if (typeof app.openFCPXML !== "function") {
-            return __error("This Premiere build does not expose app.openFCPXML, so FCP XML cannot be imported.");
+            return __refuse("This Premiere build does not expose app.openFCPXML, so FCP XML cannot be imported.");
           }
           var before = __openProjectPaths();
           // Projects already in the folders Premiere may import into. Only a

@@ -258,14 +258,14 @@ export function getCompetitorGapTools(
           for (i = 0; i < placements.length; i++) {
             var preflight = placements[i];
             if (!seq.videoTracks[preflight.trackIndex]) {
-              return __error("Video track index " + preflight.trackIndex + " is out of range for placement " + i + ". No placement was attempted.");
+              return __refuse("Video track index " + preflight.trackIndex + " is out of range for placement " + i + ". No placement was attempted.");
             }
             if (!seq.audioTracks[preflight.audioTrackIndex]) {
-              return __error("Audio track index " + preflight.audioTrackIndex + " is out of range for placement " + i + ". No placement was attempted.");
+              return __refuse("Audio track index " + preflight.audioTrackIndex + " is out of range for placement " + i + ". No placement was attempted.");
             }
             preflight.item = __findProjectItem(preflight.itemId);
             if (!preflight.item) {
-              return __error("Project item not found for placement " + i + ": " + preflight.itemId + ". No placement was attempted.");
+              return __refuse("Project item not found for placement " + i + ": " + preflight.itemId + ". No placement was attempted.");
             }
             preflight.expectedVideo = expectedStream(preflight.item, 1);
             preflight.expectedAudio = expectedStream(preflight.item, 2);
@@ -495,16 +495,16 @@ export function getCompetitorGapTools(
           var effectAdded = false;
           if (!crop) {
             var catalog = __getQeEffectCatalog("video");
-            if (!catalog.ok) return __error(catalog.error + " Crop was not added.");
+            if (!catalog.ok) return __refuse(catalog.error + " Crop was not added.");
             var cropEffect = null;
             for (i = 0; i < catalog.effects.numItems; i++) {
               if (catalog.effects[i].name === "Crop") { cropEffect = __qeEffectObject("video", catalog.effects[i]); break; }
             }
-            if (!cropEffect) return __error("The legacy QE video-effect catalog does not contain Crop. No effect was added.");
+            if (!cropEffect) return __refuse("The legacy QE video-effect catalog does not contain Crop. No effect was added.");
             var qeSeq = qe.project.getActiveSequence();
-            if (!qeSeq) return __error("No active sequence is available through QE. Crop was not added.");
+            if (!qeSeq) return __refuse("No active sequence is available through QE. Crop was not added.");
             var qeTrack = qeSeq.getVideoTrackAt(found.trackIndex);
-            if (!qeTrack) return __error("QE video track was not found. Crop was not added.");
+            if (!qeTrack) return __refuse("QE video track was not found. Crop was not added.");
             // QE item indexes include gaps, so use the DOM clip start rather
             // than assuming its DOM array index addresses the QE item.
             var qeClip = null;
@@ -514,7 +514,7 @@ export function getCompetitorGapTools(
               if (!candidate || String(candidate.type) !== "Clip") continue;
               if (candidate.start && Math.abs(parseFloat(candidate.start.ticks) - expectedStart) < 1) { qeClip = candidate; break; }
             }
-            if (!qeClip || typeof qeClip.addVideoEffect !== "function") return __error("QE could not address the target video clip for Crop. Crop was not added.");
+            if (!qeClip || typeof qeClip.addVideoEffect !== "function") return __refuse("QE could not address the target video clip for Crop. Crop was not added.");
             try { qeClip.addVideoEffect(cropEffect); } catch (addError) { return __error("Premiere rejected the Crop effect addition: " + addError.toString()); }
             for (i = 0; i < clip.components.numItems; i++) {
               component = clip.components[i];
@@ -634,7 +634,7 @@ export function getCompetitorGapTools(
           var i;
           for (i = 0; i < windows.length; i++) {
             if (windows[i].endSeconds > duration) {
-              return __error("Ducking window " + i + " ends at " + windows[i].endSeconds + "s but the clip duration is " + duration + "s. No automation was written.");
+              return __refuse("Ducking window " + i + " ends at " + windows[i].endSeconds + "s but the clip duration is " + duration + "s. No automation was written.");
             }
           }
           var level = null;
@@ -649,13 +649,13 @@ export function getCompetitorGapTools(
             }
             if (level) break;
           }
-          if (!level) return __error("Could not find the audio Volume > Level property. No automation was written.");
+          if (!level) return __refuse("Could not find the audio Volume > Level property. No automation was written.");
 
           ${AUDIO_KEYFRAME_READBACK}
           var durationTicks;
           var inTicks;
           try { audioKeys(level); inTicks = audioTick(clip.inPoint.ticks); durationTicks = audioTick(clip.end.ticks) - audioTick(clip.start.ticks); audioTick(inTicks + durationTicks); }
-          catch (preflightError) { return __error("Audio key storage or clock could not be read; no automation was written."); }
+          catch (preflightError) { return __refuse("Audio key storage or clock could not be read; no automation was written."); }
           var keyMap = {};
           function putKey(seconds, db) {
             var bounded = Math.max(0, Math.min(duration, seconds));
@@ -1096,46 +1096,46 @@ export function getCompetitorGapTools(
           for (i = 0; i < specs.length; i++) {
             var spec = specs[i];
             var found = __findClip(spec.nodeId);
-            if (!found) return __error("Clip not found for batch item " + i + ": " + spec.nodeId + ". No batch mutation was attempted.");
+            if (!found) return __refuse("Clip not found for batch item " + i + ": " + spec.nodeId + ". No batch mutation was attempted.");
             var resolved = { spec: spec, clip: found.clip, opacity: null, scale: null, position: null, rotation: null, old: {} };
             if (spec.opacity !== null) {
               resolved.opacity = findProperty(found.clip, "Opacity", "AE.ADBE Opacity", "Opacity");
-              if (!resolved.opacity) return __error("Opacity is unavailable on batch item " + i + ". No batch mutation was attempted.");
-              try { resolved.old.opacity = resolved.opacity.getValue(); } catch (opacityReadError) { return __error("Opacity could not be read on batch item " + i + ". No batch mutation was attempted."); }
+              if (!resolved.opacity) return __refuse("Opacity is unavailable on batch item " + i + ". No batch mutation was attempted.");
+              try { resolved.old.opacity = resolved.opacity.getValue(); } catch (opacityReadError) { return __refuse("Opacity could not be read on batch item " + i + ". No batch mutation was attempted."); }
             }
             if (spec.scale !== null || spec.positionX !== null || spec.positionY !== null || spec.rotation !== null) {
               if (spec.scale !== null) {
                 resolved.scale = findProperty(found.clip, "Motion", "AE.ADBE Motion", "Scale");
-                if (!resolved.scale) return __error("Motion Scale is unavailable on batch item " + i + ". No batch mutation was attempted.");
-                try { resolved.old.scale = resolved.scale.getValue(); } catch (scaleReadError) { return __error("Scale could not be read on batch item " + i + ". No batch mutation was attempted."); }
+                if (!resolved.scale) return __refuse("Motion Scale is unavailable on batch item " + i + ". No batch mutation was attempted.");
+                try { resolved.old.scale = resolved.scale.getValue(); } catch (scaleReadError) { return __refuse("Scale could not be read on batch item " + i + ". No batch mutation was attempted."); }
                 // With Uniform Scale off, "Scale" is the height alone, so write the
                 // width too or the picture stretches (same rule as __setMotionScale).
                 var uniformProperty = findProperty(found.clip, "Motion", "AE.ADBE Motion", "Uniform Scale");
                 var uniformOn = true;
                 if (uniformProperty) {
-                  try { var uniformValue = uniformProperty.getValue(); uniformOn = uniformValue === true || uniformValue === 1; } catch (uniformReadError) { return __error("Uniform Scale could not be read on batch item " + i + ". No batch mutation was attempted."); }
+                  try { var uniformValue = uniformProperty.getValue(); uniformOn = uniformValue === true || uniformValue === 1; } catch (uniformReadError) { return __refuse("Uniform Scale could not be read on batch item " + i + ". No batch mutation was attempted."); }
                 }
                 if (!uniformOn) {
                   resolved.scaleWidth = findProperty(found.clip, "Motion", "AE.ADBE Motion", "Scale Width");
-                  if (!resolved.scaleWidth) return __error("Uniform Scale is off but Motion has no Scale Width on batch item " + i + ", so it cannot be scaled evenly. No batch mutation was attempted.");
-                  try { resolved.old.scaleWidth = resolved.scaleWidth.getValue(); } catch (scaleWidthReadError) { return __error("Scale Width could not be read on batch item " + i + ". No batch mutation was attempted."); }
+                  if (!resolved.scaleWidth) return __refuse("Uniform Scale is off but Motion has no Scale Width on batch item " + i + ", so it cannot be scaled evenly. No batch mutation was attempted.");
+                  try { resolved.old.scaleWidth = resolved.scaleWidth.getValue(); } catch (scaleWidthReadError) { return __refuse("Scale Width could not be read on batch item " + i + ". No batch mutation was attempted."); }
                 }
               }
               if (spec.positionX !== null || spec.positionY !== null) {
                 resolved.position = findProperty(found.clip, "Motion", "AE.ADBE Motion", "Position");
-                if (!resolved.position) return __error("Motion Position is unavailable on batch item " + i + ". No batch mutation was attempted.");
+                if (!resolved.position) return __refuse("Motion Position is unavailable on batch item " + i + ". No batch mutation was attempted.");
                 try {
                   resolved.old.position = resolved.position.getValue();
-                  if (!resolved.old.position || resolved.old.position.length < 2) return __error("Motion Position was unreadable on batch item " + i + ". No batch mutation was attempted.");
-                } catch (positionReadError) { return __error("Position could not be read on batch item " + i + ". No batch mutation was attempted."); }
+                  if (!resolved.old.position || resolved.old.position.length < 2) return __refuse("Motion Position was unreadable on batch item " + i + ". No batch mutation was attempted.");
+                } catch (positionReadError) { return __refuse("Position could not be read on batch item " + i + ". No batch mutation was attempted."); }
                 // position_x/y are sequence pixels; Premiere 25.2 stores Position normalized.
                 resolved.positionScale = __motionPointScale(resolved.position, __sequenceFrameSize(app.project.activeSequence), spec.units);
-                if (!resolved.positionScale) return __error("The sequence frame size is unreadable on batch item " + i + ". No batch mutation was attempted.");
+                if (!resolved.positionScale) return __refuse("The sequence frame size is unreadable on batch item " + i + ". No batch mutation was attempted.");
               }
               if (spec.rotation !== null) {
                 resolved.rotation = findProperty(found.clip, "Motion", "AE.ADBE Motion", "Rotation");
-                if (!resolved.rotation) return __error("Motion Rotation is unavailable on batch item " + i + ". No batch mutation was attempted.");
-                try { resolved.old.rotation = resolved.rotation.getValue(); } catch (rotationReadError) { return __error("Rotation could not be read on batch item " + i + ". No batch mutation was attempted."); }
+                if (!resolved.rotation) return __refuse("Motion Rotation is unavailable on batch item " + i + ". No batch mutation was attempted.");
+                try { resolved.old.rotation = resolved.rotation.getValue(); } catch (rotationReadError) { return __refuse("Rotation could not be read on batch item " + i + ". No batch mutation was attempted."); }
               }
             }
             prepared.push(resolved);
