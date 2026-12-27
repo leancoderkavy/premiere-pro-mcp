@@ -492,7 +492,7 @@ export function getAdvancedTools(
     move_clip_to_track: {
       description:
         "Move a clip to a different track of the same type, keeping its start, duration, and source in/out. EXPERIMENTAL: uses the undocumented QE DOM moveToTrack. " +
-        "Refuses without changing anything when the origin or destination track is locked or the destination range is occupied. " +
+        "Refuses without changing anything when the origin or destination track is locked or the destination range is occupied, or when a transition touches the range on either track, because Premiere drops the clip's dissolves and fades in the move; use remove_transition first. " +
         "Reads the timeline back: verified only when the clip is on the destination track with the same span and source range and is gone from the origin track; committed_unverified when the source range cannot be read; otherwise failure with Undo guidance.",
       parameters: {
         type: "object" as const,
@@ -577,10 +577,11 @@ export function getAdvancedTools(
             }
           }
           var movedName = result.clip.name;
-          var movedSourceId = "";
-          try { movedSourceId = result.clip.projectItem ? String(result.clip.projectItem.nodeId) : ""; } catch (eMovedSource) {}
+          // Titles and graphics made on the timeline have no project item, so an
+          // empty source is compared like any other.
+          function sourceIdOf(clip) { try { return clip.projectItem ? String(clip.projectItem.nodeId) : ""; } catch (eSource) { return ""; } }
+          var movedSourceId = sourceIdOf(result.clip);
 
-          if (!movedSourceId || movedSourceId === "undefined" || movedSourceId === "null") return __refuse("The clip source could not be identified. Nothing was moved.");
           // Premiere can mint a new node ID when a clip changes track, so fall
           // back to matching the same source item, name, and start on a track.
           function findMovedOn(trackIndex) {
@@ -661,7 +662,7 @@ export function getAdvancedTools(
           var afterMoveStartTicks = String(after.clip.start.ticks);
           var afterMoveEndTicks = String(after.clip.end.ticks);
           if (after.trackType !== result.trackType || after.trackIndex !== ${args.target_track_index} ||
-              !after.clip.projectItem || String(after.clip.projectItem.nodeId) !== movedSourceId ||
+              sourceIdOf(after.clip) !== movedSourceId ||
               neighbours(String(after.clip.nodeId), 1) !== neighboursBefore ||
               !isFinite(parseFloat(afterMoveStartTicks)) || !isFinite(parseFloat(afterMoveEndTicks))) {
             return __error("Could not confirm the moved source, span and neighbouring clips. Inspect both tracks before retrying.", { outcome: "committed_unverified", verified: false });

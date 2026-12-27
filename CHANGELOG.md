@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- `move_clip_to_track` protects transitions and unreadable destinations and checks the moved source and neighbouring clips. `lift_selection` and `extract_selection` now check the remaining pieces on each targeted track so a misplaced clip cannot pass on total duration alone.
+- `move_clip_to_track` now refuses when a transition touches the clip or the destination range. Premiere 26.5.2 silently dropped the clip's dissolves and fades in the move, and the tool still reported it as verified. It also refuses when the clips on either track cannot be read, and checks the moved source and the neighbouring clips afterwards.
+- `lift_selection` and `extract_selection` now check the remaining pieces on each targeted track so a misplaced clip cannot pass on total duration alone.
 - `remove_selected_clips` and non-ripple `remove_from_timeline` check the remaining clips before confirming removal. A missing target ID alone could hide a lost or shifted neighbour.
 
 ## [1.33.0] - 2026-12-06

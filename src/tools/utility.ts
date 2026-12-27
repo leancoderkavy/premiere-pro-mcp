@@ -108,8 +108,9 @@ const IN_OUT_EDIT_PREAMBLE = `
                 var clip = tracks[t].clips[c];
                 var start = parseFloat(clip.start.ticks), end = parseFloat(clip.end.ticks);
                 var source = clip.projectItem ? String(clip.projectItem.nodeId) : null;
-                if (start < inTicks) retained.push({ start: start, end: Math.min(end, inTicks), later: false, source: source });
-                if (end > outTicks) retained.push({ start: Math.max(start, outTicks), end: end, later: true, source: source });
+                // An edge less than half a frame past the range leaves no real piece.
+                if (inTicks - start > halfFrame) retained.push({ start: start, end: Math.min(end, inTicks), later: false, source: source });
+                if (end - outTicks > halfFrame) retained.push({ start: Math.max(start, outTicks), end: end, later: true, source: source });
                 if (parseFloat(clip.start.ticks) >= outTicks - halfFrame) after.push({ nodeId: String(clip.nodeId), start: parseFloat(clip.start.ticks) });
               }
               targeted.push({ label: kind + (t + 1), track: tracks[t], covered: m.covered, overlap: m.overlap, retained: retained, after: after });
@@ -157,8 +158,12 @@ const IN_OUT_EDIT_PREAMBLE = `
               // Live 26.5.2: QE lift/extract can drop the frame before the in point
               // when a video transition sits on that cut.
               if (!isFinite(now) || !isFinite(expectedCovered) || Math.abs(now - expectedCovered) > halfFrame) problems.push(targeted[p].label + " holds " + __ticksToSeconds(String(now)) + "s of clips, expected " + __ticksToSeconds(String(expectedCovered)) + "s");
-              var clips = targeted[p].track.clips, expected = targeted[p].retained;
-              if (clips.numItems !== expected.length) {
+              var clips = [], expected = targeted[p].retained;
+              for (var q = 0; q < targeted[p].track.clips.numItems; q++) {
+                var left = targeted[p].track.clips[q];
+                if (!(Math.abs(parseFloat(left.end.ticks) - parseFloat(left.start.ticks)) <= halfFrame)) clips.push(left);
+              }
+              if (clips.length !== expected.length) {
                 problems.push(targeted[p].label + ": unexpected number of remaining pieces");
                 continue;
               }

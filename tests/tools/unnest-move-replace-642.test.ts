@@ -68,7 +68,7 @@ class FakeClip {
   constructor(
     public nodeId: string,
     public name: string,
-    public projectItem: FakeItem,
+    public projectItem: FakeItem | null,
     public _start: number,
     public _end: number,
     public _in: number,
@@ -343,6 +343,13 @@ describe("move_clip_to_track verifies destination span and origin removal (#642)
     expect(result).toMatchObject({ success: true, data: { moved: true, verified: true, outcome: "verified", newTrackIndex: 1 } });
     expect(context.video[0].items).toHaveLength(0);
     expect(context.video[1].items[0]).toMatchObject({ _start: t(2), _end: t(4) });
+  });
+
+  it("moves a title, which has no project item", async () => {
+    const context = fixture();
+    context.clip.projectItem = null;
+    expect(await move(context)).toMatchObject({ success: true, data: { moved: true, verified: true } });
+    expect(context.video[1].items).toEqual([context.clip]);
   });
 
   it.each([0, 1])("protects the transition on track %i before moving", async index => {
