@@ -212,7 +212,7 @@ export function getAdvancedTools(
             return __editOk(rollPayload);
           }
           var target = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!target) return __error("Clip not found");
+          if (!target) return __refuse("Clip not found");
           return __runLinkedEdit(target, "${escapeForExtendScript(args.node_id)}", ${args.include_linked === false ? "false" : "true"}, __editOne, "roll", validatedPartners);
         `);
         return sendCommand(script, bridgeOptions);
@@ -356,7 +356,7 @@ export function getAdvancedTools(
             return __editOk(slidePayload);
           }
           var target = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!target) return __error("Clip not found");
+          if (!target) return __refuse("Clip not found");
           return __runLinkedEdit(target, "${escapeForExtendScript(args.node_id)}", ${args.include_linked === false ? "false" : "true"}, __editOne, "slide", validatedPartners);
         `);
         return sendCommand(script, bridgeOptions);
@@ -482,7 +482,7 @@ export function getAdvancedTools(
             return __editOk(slipPayload);
           }
           var target = __findClip("${escapeForExtendScript(args.node_id)}");
-          if (!target) return __error("Clip not found");
+          if (!target) return __refuse("Clip not found");
           return __runLinkedEdit(target, "${escapeForExtendScript(args.node_id)}", ${args.include_linked === false ? "false" : "true"}, __editOne, "slip");
         `);
         return sendCommand(script, bridgeOptions);
@@ -1551,7 +1551,7 @@ export function getAdvancedTools(
 
           if ("${action}" === "CreateMarkers") {
             var markerBarrier = __rememberMarkerUndoBarrier(__readUndoIndex());
-          if (!markerBarrier.ok) return __error(markerBarrier.error);
+          if (!markerBarrier.ok) return __refuse(markerBarrier.error);
           }
           var detected = seq.performSceneEditDetectionOnSelection(
             "${action}",

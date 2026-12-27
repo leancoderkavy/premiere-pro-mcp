@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Many editing tools that refuse before changing anything no longer block the next edit with `HOST_RECOVERY_REQUIRED`. Examples are `move_clip_to_track` onto an occupied or locked track, `link_selection` with nothing selected, and lookups for a missing clip, bin or sequence. They now report `not_applied`.
+- Many editing tools that refuse before changing anything no longer block the next edit with `HOST_RECOVERY_REQUIRED`. Examples are `move_clip_to_track` onto an occupied or locked track, `link_selection` with nothing selected, lookups for a missing clip, bin or sequence, `batch_enable_disable` or `export_sequence_edl` on a track that does not exist, and a scratch disk folder that does not exist. They now report `not_applied`.
 
 ## [1.33.0] - 2026-12-06
 

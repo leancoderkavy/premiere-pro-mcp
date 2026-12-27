@@ -511,7 +511,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           // drop-frame and lands early (2 frames after one minute, 28 frames at
           // 16 minutes on 25.2.3), so let Premiere format it.
           var __razorFrameTicks = parseFloat(seq.timebase);
-          if (!isFinite(__razorFrameTicks) || __razorFrameTicks <= 0) return __error("Sequence frame timebase is unreadable; no razor was attempted.");
+          if (!isFinite(__razorFrameTicks) || __razorFrameTicks <= 0) return __refuse("Sequence frame timebase is unreadable; no razor was attempted.");
           var __razorTc = __qeTimecodeForTicks(seq, ticks).timecode;
           function __hasBoundaryAt(domTrack, tickValue) {
             for (var b = 0; b < domTrack.clips.numItems; b++) {
@@ -1111,6 +1111,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           }
           if (!motion) return __refuse("The clip has no Motion component; nothing was changed.");
           var scaled = __setMotionScale(motion, ${args.scale});
+          if (!scaled.ok && scaled.refusedBeforeChange) return __refuse(scaled.error);
           if (!scaled.ok) return __error(scaled.error);
           return __result({ scale: ${args.scale}, clip: clip.name, uniformScale: scaled.uniform, verified: true });
         `);
@@ -1650,7 +1651,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
           function setOnTrack(track) {
             for (var c = 0; c < track.clips.numItems; c++) {
               try {
-                if ("${args.target}" === "selected" && !track.clips[c].isSelected()) continue;
+                if ("${escapeForExtendScript(args.target)}" === "selected" && !track.clips[c].isSelected()) continue;
                 candidates++;
                 track.clips[c].disabled = disabled;
                 if (Boolean(track.clips[c].disabled) !== disabled) {
@@ -1662,16 +1663,16 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             }
           }
 
-          if ("${args.target}" === "track") {
+          if ("${escapeForExtendScript(args.target)}" === "track") {
             var tracks = ${(args.track_type || "video") === "video" ? "seq.videoTracks" : "seq.audioTracks"};
-            if (${args.track_index ?? 0} >= tracks.numTracks) return __error("Track index out of range");
+            if (${args.track_index ?? 0} >= tracks.numTracks) return __refuse("Track index out of range");
             setOnTrack(tracks[${args.track_index ?? 0}]);
           } else {
             for (var t = 0; t < seq.videoTracks.numTracks; t++) setOnTrack(seq.videoTracks[t]);
             for (var t = 0; t < seq.audioTracks.numTracks; t++) setOnTrack(seq.audioTracks[t]);
           }
 
-          if (candidates === 0) return __error("No clips matched target '${args.target}'. Select clips first or choose target 'track' or 'all'.");
+          if (candidates === 0) return __refuse("No clips matched target '${escapeForExtendScript(args.target)}'. Select clips first or choose target 'track' or 'all'.");
           if (failures.length) return __error("Premiere did not apply the requested enabled state to " + failures.length + " clip(s): " + failures.join("; "));
           return __result({ affected: count, enabled: ${args.enabled}, verified: true });
         `);

@@ -1779,11 +1779,11 @@ export function getUtilityTools(bridgeOptions: BridgeOptions, dependencies: Util
 
           var markers = item.getMarkers();
           if (!markers) return __refuse("This project item has no marker collection.");
-          var markerBarrier = __rememberMarkerUndoBarrier(__readUndoIndex());
-          if (!markerBarrier.ok) return __error(markerBarrier.error);
           var requestedMarkerTicks = __secondsToTicks(${args.time_seconds});
           var requestedMarkerEndTicks = __secondsToTicks(${endSeconds ?? args.time_seconds});
-          if (!isFinite(requestedMarkerTicks) || !isFinite(requestedMarkerEndTicks)) return __error("Marker time exceeds the finite tick range; no marker was created.");
+          if (!isFinite(requestedMarkerTicks) || !isFinite(requestedMarkerEndTicks)) return __refuse("Marker time exceeds the finite tick range; no marker was created.");
+          var markerBarrier = __rememberMarkerUndoBarrier(__readUndoIndex());
+          if (!markerBarrier.ok) return __refuse(markerBarrier.error);
           var marker = markers.createMarker(${args.time_seconds});
           if (!marker) return __error("Premiere did not return a source marker after creation; inspect before retrying.", { outcome: "committed_unverified", timelineChanged: null, verified: false });
           ${args.name ? `marker.name = "${escapeForExtendScript(args.name)}";` : ""}

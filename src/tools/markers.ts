@@ -153,7 +153,7 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
           // Creation takes seconds; exact Time ticks are corrected and read back below.
           var markerUndoBefore = __readUndoIndex();
           var markerBarrier = __rememberMarkerUndoBarrier(markerUndoBefore);
-          if (!markerBarrier.ok) return __error(markerBarrier.error);
+          if (!markerBarrier.ok) return __refuse(markerBarrier.error);
           var marker = markers.createMarker(appliedMarkerSeconds);
           if (!marker) return __error("Premiere did not return a marker after creation; inspect before retrying.", { outcome: "committed_unverified", timelineChanged: null, verified: false });
           // Write name/comments/color before the clock check so a tick-format
@@ -257,7 +257,7 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
           }
           if (target < 0) return __refuse("No marker found at " + ${args.time_seconds} + "s");
           var markerBarrier = __rememberMarkerUndoBarrier(markerUndoBefore);
-          if (!markerBarrier.ok) return __error(markerBarrier.error);
+          if (!markerBarrier.ok) return __refuse(markerBarrier.error);
           markers.deleteMarker(before[target].marker);
           var after = null;
           try { after = deletionSnapshot(); } catch (deletionReadError) {}
@@ -324,7 +324,7 @@ export function getMarkerTools(bridgeOptions: BridgeOptions) {
             var markerTicks = parseFloat(marker.start.ticks);
             if (Math.abs(markerTicks - targetTicks) < TICKS_PER_SECOND * 0.01) {
               var markerBarrier = __rememberMarkerUndoBarrier(markerUndoBefore);
-              if (!markerBarrier.ok) return __error(markerBarrier.error);
+              if (!markerBarrier.ok) return __refuse(markerBarrier.error);
               ${args.name ? `marker.name = "${escapeForExtendScript(args.name)}";` : ""}
               ${args.comments ? `marker.comments = "${escapeForExtendScript(args.comments)}";` : ""}
               ${args.color !== undefined ? `marker.setColorByIndex(${args.color});` : ""}

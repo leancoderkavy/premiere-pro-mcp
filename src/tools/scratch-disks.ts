@@ -43,10 +43,10 @@ export async function applyScratchDisks(
       return { success: false, error: `${write.key} path must be an absolute folder path or "${SAME_AS_PROJECT}"` };
     }
   }
-  const steps = writes.map((write) => {
+  const steps = writes.map((write, index) => {
     const path = escapeForExtendScript(write.path);
     return `
-      if ("${path}" !== "${SAME_AS_PROJECT}" && !__isDirectory("${path}")) return __error("Scratch disk folder does not exist: ${path}. Nothing further was changed.");
+      if ("${path}" !== "${SAME_AS_PROJECT}" && !__isDirectory("${path}")) return ${index === 0 ? "__refuse" : "__error"}("Scratch disk folder does not exist: ${path}. Nothing further was changed.");
       if (app.setScratchDiskPath("${path}", ScratchDiskType.${SCRATCH_DISK_TYPES[write.key]}) !== true) return __error("Premiere rejected the ${write.key} scratch disk path.");
       applied.push("${write.key}");`;
   });

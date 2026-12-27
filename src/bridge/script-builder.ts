@@ -801,10 +801,10 @@ function __setMotionScale(motion, value) {
     if (__videoIntrinsicPropertyMatches(motion.properties[i], "Scale") || __videoIntrinsicPropertyMatches(motion.properties[i], "Scale Height")) { height = motion.properties[i]; heightIndices.push(i); }
     else if (__videoIntrinsicPropertyMatches(motion.properties[i], "Scale Width")) { width = motion.properties[i]; widthIndices.push(i); }
   }
-  if (heightIndices.length > 1) return { ok: false, uniform: uniform, error: "Motion Scale is ambiguous at property indices [" + heightIndices.join(", ") + "]; nothing was changed." };
-  if (widthIndices.length > 1) return { ok: false, uniform: uniform, error: "Motion Scale Width is ambiguous at property indices [" + widthIndices.join(", ") + "]; nothing was changed." };
-  if (!height) return { ok: false, uniform: uniform, error: "Motion has no Scale property; nothing was changed." };
-  if (!uniform && !width) return { ok: false, uniform: uniform, error: "Uniform Scale is off but Motion has no Scale Width property, so the clip cannot be scaled evenly; nothing was changed." };
+  if (heightIndices.length > 1) return { ok: false, refusedBeforeChange: true, uniform: uniform, error: "Motion Scale is ambiguous at property indices [" + heightIndices.join(", ") + "]; nothing was changed." };
+  if (widthIndices.length > 1) return { ok: false, refusedBeforeChange: true, uniform: uniform, error: "Motion Scale Width is ambiguous at property indices [" + widthIndices.join(", ") + "]; nothing was changed." };
+  if (!height) return { ok: false, refusedBeforeChange: true, uniform: uniform, error: "Motion has no Scale property; nothing was changed." };
+  if (!uniform && !width) return { ok: false, refusedBeforeChange: true, uniform: uniform, error: "Uniform Scale is off but Motion has no Scale Width property, so the clip cannot be scaled evenly; nothing was changed." };
   height.setValue(value, true);
   if (!uniform) width.setValue(value, true);
   var readHeight = Number(height.getValue());

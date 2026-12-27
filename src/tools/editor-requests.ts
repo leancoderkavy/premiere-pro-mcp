@@ -269,7 +269,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           }
           if (toWrite.length) {
             var markerBarrier = __rememberMarkerUndoBarrier(__readUndoIndex());
-          if (!markerBarrier.ok) return __error(markerBarrier.error);
+          if (!markerBarrier.ok) return __refuse(markerBarrier.error);
           }
           var created = [], unverifiedFields = [];
           // Once a marker exists the target has changed, so later failures
@@ -787,7 +787,7 @@ export function getEditorRequestTools(bridgeOptions: BridgeOptions) {
           ${sequenceLookup(args.sequence_id)}
           var tracks = ${trackType === "video" ? "seq.videoTracks" : "seq.audioTracks"};
           var trackIndex = ${trackIndex};
-          if (!tracks[trackIndex]) return __error("${trackType} track index " + trackIndex + " does not exist in sequence '" + seq.name + "'");
+          if (!tracks[trackIndex]) return __refuse("${trackType} track index " + trackIndex + " does not exist in sequence '" + seq.name + "'");
           var track = tracks[trackIndex];
           var frameTicks = parseFloat(seq.timebase);
           var frameRate = frameTicks > 0 ? TICKS_PER_SECOND / frameTicks : null;
