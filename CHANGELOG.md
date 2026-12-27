@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- The volume tools (`get_clip_volume`, `set_clip_volume`, `set_clips_volume`, `adjust_audio_levels`, `add_audio_keyframes`, `setup_ducking`), the dB readout for Volume > Level, and the sequence audio check in `transcribe_audio` find the level in every language Premiere ships. Only the English and Spanish names were known, so they refused on a German host, where it is called "Pegel" (#1110). The names come from Premiere 26.5.2's own dictionaries.
+
 ## [1.33.0] - 2026-12-06
 
 ### Added

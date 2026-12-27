@@ -674,6 +674,14 @@ describe("sequence source: direct media shortcut", () => {
     expect(exportHandler).not.toHaveBeenCalled();
   });
 
+  it("finds the volume level on a German host (#1110)", async () => {
+    const german = goodClip(media, { mutate: (c) => { c.level.displayName = "Pegel"; c.components[0].displayName = "Lautstärke"; } });
+    host({ tracks: [{ clips: [german] }] });
+    const { engine } = fakeEngine();
+    const r = (await tool({ engines: { elevenlabs: engine } }).handler(seqArgs())) as Result;
+    expect(r.data).toMatchObject({ source: "project_item_media", media_shortcut_skipped: [] });
+  });
+
   it("returns the media path only when include_media_path is true", async () => {
     host({ tracks: [{ clips: [goodClip(media)] }] });
     const { engine } = fakeEngine();

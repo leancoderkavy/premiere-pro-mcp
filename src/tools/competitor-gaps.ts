@@ -643,8 +643,7 @@ export function getCompetitorGapTools(
             var volumeMatchName = String(component.matchName || "");
             if (component.displayName === "Volume" || component.displayName === "Volumen" || volumeMatchName.indexOf("Internal Volume") === 0 || volumeMatchName === "audioVolume") {
               for (var p = 0; p < component.properties.numItems; p++) {
-                var propertyName = String(component.properties[p].displayName);
-                if (propertyName === "Level" || propertyName === "Nivel") { level = component.properties[p]; break; }
+                if (__isVolumeLevel(component.properties[p])) { level = component.properties[p]; break; }
               }
             }
             if (level) break;

@@ -311,6 +311,8 @@ describe("existing intrinsic match names and Volume aliases", () => {
     ["Internal Volume Stereo", "Nivel"],
     ["audioVolume", "Level"],
     ["AE.ADBE Volume", "Nivel"],
+    ["Internal Volume Mono", "Pegel"],
+    ["Internal Volume Mono", "レベル"],
   ])("converts Volume Level to dB for match name %s and property %s", async (matchName, propertyName) => {
     host("audio", [{ displayName: "Volumen", matchName, properties: [parameter("Bypass", false), parameter(propertyName, 0.17782794100389226)] }]);
     const read = await keyframes.get_effect_properties.handler({ node_id: "clip", effect_name: "Volumen" }) as any;

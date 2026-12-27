@@ -58,7 +58,7 @@ function clipParamScript(componentMatch: string, componentName: string, property
               for (var pi = 0; pi < component.properties.numItems; pi++) {
                 var property = component.properties[pi];
                 if ("${componentMatch}" === "Internal Volume") {
-                  if (String(property.displayName) === "Level" || String(property.displayName) === "Nivel") { matches.push(property); indices.push(pi); }
+                  if (__isVolumeLevel(property)) { matches.push(property); indices.push(pi); }
                 } else if (__videoIntrinsicPropertyMatches(property, "${propertyName}")) { matches.push(property); indices.push(pi); }
               }
               if (matches.length > 1) { lookupError = "${componentName} ${propertyName} is ambiguous at property indices [" + indices.join(", ") + "]"; __clipParam.error = lookupError; return null; }
@@ -1282,8 +1282,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var __cm = String(clip.components[i].matchName || "");
             if (clip.components[i].displayName === "Volume" || clip.components[i].displayName === "Volumen" || __cm.indexOf("Internal Volume") === 0) {
               for (var p = 0; p < clip.components[i].properties.numItems; p++) {
-                var __pn2 = String(clip.components[i].properties[p].displayName);
-                  if (__pn2 === "Level" || __pn2 === "Nivel") {
+                if (__isVolumeLevel(clip.components[i].properties[p])) {
                   // Capture the old value to distinguish silent no-ops from partial writes.
                   var beforeLevel = null;
                   try {
@@ -1349,8 +1348,7 @@ export function getTrackTargetingTools(bridgeOptions: BridgeOptions) {
             var __cm = String(clip.components[i].matchName || "");
             if (clip.components[i].displayName === "Volume" || clip.components[i].displayName === "Volumen" || __cm.indexOf("Internal Volume") === 0) {
               for (var p = 0; p < clip.components[i].properties.numItems; p++) {
-                var __pn2 = String(clip.components[i].properties[p].displayName);
-                  if (__pn2 === "Level" || __pn2 === "Nivel") {
+                if (__isVolumeLevel(clip.components[i].properties[p])) {
                   level = clip.components[i].properties[p].getValue();
                   break;
                 }
