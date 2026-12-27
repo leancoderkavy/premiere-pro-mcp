@@ -1790,22 +1790,74 @@
       return { ...context, editor };
     }
 
+    // Every transition on the sequence, by track. Null when the build cannot list
+    // them, so an unreadable timeline is never reported as one without transitions.
+    async function timelineTransitions(sequence) {
+      const type = ppro.Constants && ppro.Constants.TrackItemType && ppro.Constants.TrackItemType.TRANSITION;
+      if (type == null) return null;
+      try {
+        const tracks = [];
+        for (const title of ["Video", "Audio"]) {
+          const count = await sequence["get" + title + "TrackCount"]();
+          if (!Number.isInteger(count) || count < 0) return null;
+          for (let trackIndex = 0; trackIndex < count; trackIndex++) {
+            const items = await (await sequence["get" + title + "Track"](trackIndex)).getTrackItems(type, false);
+            if (!items || !Number.isInteger(items.length) || items.length > MAX_TRACK_ITEMS_FOR_PLACEMENT) return null;
+            const transitions = [];
+            for (const item of Array.from(items)) {
+              transitions.push({ startSeconds: tickSeconds(await item.getStartTime()), endSeconds: tickSeconds(await item.getEndTime()) });
+            }
+            tracks.push({ mediaType: title.toLowerCase(), trackIndex, transitions });
+          }
+        }
+        return tracks;
+      } catch (_) { return null; }
+    }
+
+    // Premiere removes a transition that sits on the edit point without reporting it.
+    // Inserted media brings no transitions, so a track that ends with fewer lost some.
+    async function transitionLossReceipt(sequence, before, editTime) {
+      const after = before && await timelineTransitions(sequence);
+      if (!after) {
+        return { transitionsChecked: false, transitionsRemoved: null, note: "Transitions could not be read before and after the edit. Check the cuts near " + editTime.appliedSeconds + " s; Premiere can remove a transition at the edit point." };
+      }
+      const halfFrame = Number(BigInt(editTime.ticksPerFrame)) / Number(BigInt(FrameTime.TICKS_PER_SECOND)) / 2, removed = [];
+      let total = 0;
+      for (const track of before) {
+        const remaining = after.find((value) => value.mediaType === track.mediaType && value.trackIndex === track.trackIndex);
+        const count = track.transitions.length - (remaining ? remaining.transitions.length : 0);
+        if (count <= 0) continue;
+        total += count;
+        removed.push({
+          mediaType: track.mediaType, trackIndex: track.trackIndex, count,
+          atEditPoint: track.transitions.filter((value) => value.startSeconds !== null && value.endSeconds !== null &&
+            value.startSeconds <= editTime.appliedSeconds + halfFrame && value.endSeconds >= editTime.appliedSeconds - halfFrame)
+        });
+      }
+      return {
+        transitionsChecked: true, transitionsRemoved: removed,
+        ...(total ? { note: "Premiere removed " + total + (total === 1 ? " transition" : " transitions") + " during this edit. Undo once to restore the timeline, or add " + (total === 1 ? "it" : "them") + " again. atEditPoint lists the transitions that were at the edit point before the edit." } : {})
+      };
+    }
+
     async function insertTimelineItem(args) {
       assertObject(args); assertOnlyKeys(args, ["projectItemId", "timeSeconds", "videoTrackIndex", "audioTrackIndex", "limitShift", "operationId"]);
       const context = await editorContext(true), item = await resolveProjectItem(context.project, args.projectItemId, true), requestedTime = finiteNumber(args.timeSeconds, "timeSeconds", 0, 86400), appliedTime = await sequenceFrameTime(context.sequence, requestedTime, "timeSeconds"), time = tick(appliedTime.appliedSeconds, "timeSeconds"), video = nonNegativeInt(args.videoTrackIndex, "videoTrackIndex"), audio = nonNegativeInt(args.audioTrackIndex, "audioTrackIndex"), limitShift = optionalBoolean(args.limitShift, false, "limitShift");
+      const transitionsBefore = await timelineTransitions(context.sequence);
       context.project.lockedAccess(() => {
         commitActions(context.project, "Insert timeline item", [context.editor.createInsertProjectItemAction(item, time, video, audio, limitShift)]);
       });
-      return mutationResult(false, { inserted: true, projectItemId: await projectItemId(item), requestedTimeSeconds: requestedTime, appliedTimeSeconds: appliedTime.appliedSeconds, videoTrackIndex: video, audioTrackIndex: audio }, "sequence_editor_transaction", "Insert timeline item");
+      return mutationResult(false, { inserted: true, projectItemId: await projectItemId(item), requestedTimeSeconds: requestedTime, appliedTimeSeconds: appliedTime.appliedSeconds, videoTrackIndex: video, audioTrackIndex: audio, ...await transitionLossReceipt(context.sequence, transitionsBefore, appliedTime) }, "sequence_editor_transaction", "Insert timeline item");
     }
 
     async function overwriteTimelineItem(args) {
       assertObject(args); assertOnlyKeys(args, ["projectItemId", "timeSeconds", "videoTrackIndex", "audioTrackIndex", "operationId"]);
       const context = await editorContext(true), item = await resolveProjectItem(context.project, args.projectItemId, true), requestedTime = finiteNumber(args.timeSeconds, "timeSeconds", 0, 86400), appliedTime = await sequenceFrameTime(context.sequence, requestedTime, "timeSeconds"), time = tick(appliedTime.appliedSeconds, "timeSeconds"), video = nonNegativeInt(args.videoTrackIndex, "videoTrackIndex"), audio = nonNegativeInt(args.audioTrackIndex, "audioTrackIndex");
+      const transitionsBefore = await timelineTransitions(context.sequence);
       context.project.lockedAccess(() => {
         commitActions(context.project, "Overwrite timeline item", [context.editor.createOverwriteItemAction(item, time, video, audio)]);
       });
-      return mutationResult(false, { overwritten: true, projectItemId: await projectItemId(item), requestedTimeSeconds: requestedTime, appliedTimeSeconds: appliedTime.appliedSeconds, videoTrackIndex: video, audioTrackIndex: audio }, "sequence_editor_transaction", "Overwrite timeline item");
+      return mutationResult(false, { overwritten: true, projectItemId: await projectItemId(item), requestedTimeSeconds: requestedTime, appliedTimeSeconds: appliedTime.appliedSeconds, videoTrackIndex: video, audioTrackIndex: audio, ...await transitionLossReceipt(context.sequence, transitionsBefore, appliedTime) }, "sequence_editor_transaction", "Overwrite timeline item");
     }
 
     async function cloneTimelineSelection(args) {
