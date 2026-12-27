@@ -488,8 +488,7 @@ export function getAudioTools(bridgeOptions: BridgeOptions) {
             var __m = String(comp.matchName || "");
             if (comp.displayName === "Volume" || comp.displayName === "Volumen" || __m.indexOf("Internal Volume") === 0 || __m === "audioVolume") {
               for (var p = 0; p < comp.properties.numItems; p++) {
-                var __pn = String(comp.properties[p].displayName);
-                  if (__pn === "Level" || __pn === "Nivel") {
+                if (__isVolumeLevel(comp.properties[p])) {
                   var levelProp = comp.properties[p];
                   var requestedLevel = ${normalizedLevel};
                   var beforeLevel;
@@ -564,8 +563,7 @@ export function getAudioTools(bridgeOptions: BridgeOptions) {
             var __m = String(comp.matchName || "");
             if (comp.displayName === "Volume" || comp.displayName === "Volumen" || __m.indexOf("Internal Volume") === 0 || __m === "audioVolume") {
               for (var p = 0; p < comp.properties.numItems; p++) {
-                var __pn = String(comp.properties[p].displayName);
-                  if (__pn === "Level" || __pn === "Nivel") {
+                if (__isVolumeLevel(comp.properties[p])) {
                   levelProp = comp.properties[p];
                   break;
                 }

@@ -1,4 +1,5 @@
 import type { CommandResult } from "../bridge/file-bridge.js";
+import { VOLUME_LEVEL_NAMES } from "../bridge/volume-level-names.js";
 import { premiereLevelToDb } from "./track-targeting.js";
 
 /**
@@ -76,12 +77,11 @@ function isHighpassCutoff(effectName: unknown, propertyName: unknown): boolean {
 
 // Volume's match names (live "Internal Volume Mono|Stereo|5.1", plus the
 // audioVolume / AE.ADBE Volume forms the intrinsic checks already accept) and
-// its Level label in the supported locales (es-ES "Nivel"; see track-targeting).
+// its Level label in every language Premiere ships.
 const VOLUME_MATCH_NAME = /^(Internal Volume |audioVolume$|AE\.ADBE Volume$)/;
-const VOLUME_LEVEL_NAMES: readonly unknown[] = ["Level", "Nivel"];
 
 function isVolumeLevel(matchName: unknown, propertyName: unknown): boolean {
-  return typeof matchName === "string" && VOLUME_MATCH_NAME.test(matchName) && VOLUME_LEVEL_NAMES.includes(propertyName);
+  return typeof matchName === "string" && VOLUME_MATCH_NAME.test(matchName) && (VOLUME_LEVEL_NAMES as readonly unknown[]).includes(propertyName);
 }
 
 /** Volume > Level in dB, using the same mapping set_clip_volume writes with. */

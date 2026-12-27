@@ -1100,20 +1100,22 @@ describe("issue #235 — CEP tool calls use the host's documented argument types
     const setScript = await scriptFor(tracks.set_clip_volume, { node_id: "clip-1", volume_db: -3 });
     expect(setScript).toContain("Volumen");
     expect(setScript).toContain("Internal Volume");
-    expect(setScript).toContain("Nivel");
+    expect(setScript).toContain("__isVolumeLevel(");
     const getScript = await scriptFor(tracks.get_clip_volume, { node_id: "clip-1" });
     expect(getScript).toContain("Volumen");
-    expect(getScript).toContain("Nivel");
+    expect(getScript).toContain("__isVolumeLevel(");
   });
 
   it.each([
-    ["localized display name", "Volumen", ""],
-    ["locale-independent match name", "Other language", "Internal Volume Stereo"],
-  ])("writes and reads audio volume through %s", async (_label, displayName, matchName) => {
+    ["localized display name", "Volumen", "", "Nivel"],
+    ["locale-independent match name", "Other language", "Internal Volume Stereo", "Nivel"],
+    // #1110: German, and the other languages Premiere ships.
+    ...["Level", "Pegel", "Niveau", "Livello", "Nível", "Уровень", "レベル", "레벨", "级别"].map((name) => [`Level shown as ${name}`, "Localized", "Internal Volume Mono", name]),
+  ])("writes and reads audio volume through %s", async (_label, displayName, matchName, levelName) => {
     let level = 1;
     const keyValues = new Map<string, number>();
     const property = {
-      displayName: "Nivel",
+      displayName: levelName,
       setValue(value: number) { level = value; },
       getValue() { return level; },
       setTimeVarying() {},

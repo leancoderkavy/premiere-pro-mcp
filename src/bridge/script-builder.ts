@@ -6,9 +6,11 @@ import { createHash } from "node:crypto";
 import { expectedProjectPath, expectedHostTarget } from "./project-guard.js";
 import { undoTrackingEnabled } from "./undo-tracking.js";
 import { HOST_PATH_HELPERS } from "./host-paths.js";
+import { VOLUME_LEVEL_HELPER } from "./volume-level-names.js";
 
 const HELPERS = `
 ${HOST_PATH_HELPERS}
+${VOLUME_LEVEL_HELPER}
 // === MCP Bridge Helpers (auto-prepended) ===
 
 // ExtendScript (ES3) has no native JSON object. Tool scripts use __jsonStringify
