@@ -8,6 +8,7 @@ import { compareMogrtText, extractMogrtText, summarizeMogrtText, validateMogrtTe
 import { SPEED_UNAVAILABLE_DESCRIPTION, SPEED_UNAVAILABLE_ERROR } from "./timeline.js";
 import { probeMediaDurationTicks } from "./media-evidence.js";
 import { rippleDeleteScriptBody } from "./ripple-delete-script.js";
+import { singleStreamOverwriteScript } from "./single-stream-overwrite.js";
 
 // Selected clips plus link readers shared by link_selection and unlink_selection.
 // getLinkedItems() returns null for an unlinked clip and includes the clip itself.
@@ -1041,7 +1042,7 @@ export function getAdvancedTools(
 
     overwrite_clip: {
       description:
-        "Overwrite a project item onto validated timeline tracks and verify a new source placement at the requested time. Every video/audio stream the item actually has must land on the requested tracks; a picture-only or sound-only placement (for example 5.1 audio that does not fit a stereo track) is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind. When Premiere moves the source In to a sequence frame (an audio subclip cut between frames), the receipt reports sourceInShift and a note. slip_edit snaps to whole sequence frames, so it cannot correct a shift smaller than one frame.",
+        "Overwrite a project item onto validated timeline tracks and verify a new source placement at the requested time. Set streams to \"video\" or \"audio\" to place only the picture or only the sound and leave the other tracks alone. Every video/audio stream the item actually has must land on the requested tracks; a picture-only or sound-only placement (for example 5.1 audio that does not fit a stereo track) is committed_unverified, not verified. Video-only and audio-only items overwrite only the receiving track, so Sequence.overwriteClip cannot smash V0 or A0 for the unused kind. When Premiere moves the source In to a sequence frame (an audio subclip cut between frames), the receipt reports sourceInShift and a note. slip_edit snaps to whole sequence frames, so it cannot correct a shift smaller than one frame.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -1063,6 +1064,11 @@ export function getAdvancedTools(
             pattern: "^auto_empty$",
             description: "Audio track index (0-based, default: 0), or \"auto_empty\" to use the lowest audio track with no clip in the placement range (for example when overwriting a nested sequence above existing music). auto_empty refuses, changing nothing, when every audio track is occupied there.",
           },
+          streams: {
+            type: "string",
+            enum: ["both", "video", "audio"],
+            description: "Which streams of the item to place (default: both). \"video\" places only the picture on track_index; \"audio\" places only the sound on audio_track_index. Premiere always places both, so the other stream goes to an unlocked track that is empty for the whole range and is removed again; the call refuses, changing nothing, when there is no such track. Clips on other tracks are read back unchanged.",
+          },
         },
         required: ["item_id"],
       },
@@ -1071,6 +1077,7 @@ export function getAdvancedTools(
         start_seconds?: number;
         track_index?: number;
         audio_track_index?: number | "auto_empty";
+        streams?: "both" | "video" | "audio";
       }) => {
         const startSeconds = args.start_seconds ?? 0;
         const trackIndex = args.track_index ?? 0;
@@ -1084,6 +1091,17 @@ export function getAdvancedTools(
         }
         if (!Number.isSafeInteger(audioTrackIndex) || audioTrackIndex < 0) {
           return { success: false, error: "audio_track_index must be a non-negative integer or \"auto_empty\"" };
+        }
+        if (args.streams !== undefined && !["both", "video", "audio"].includes(args.streams)) {
+          return { success: false, error: "streams must be \"both\", \"video\" or \"audio\"" };
+        }
+        if (args.streams === "video" || args.streams === "audio") {
+          const unused = args.streams === "video" ? "audio_track_index" : "track_index";
+          if (args[unused] !== undefined) return { success: false, error: `${unused} is not used with streams: "${args.streams}"; leave it out` };
+          return sendCommand(singleStreamOverwriteScript({
+            itemId: args.item_id, startSeconds, stream: args.streams,
+            trackIndex: args.streams === "video" ? trackIndex : autoEmptyAudio ? "auto_empty" : audioTrackIndex,
+          }), bridgeOptions);
         }
 
         const script = buildToolScript(`
