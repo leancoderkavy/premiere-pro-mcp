@@ -290,15 +290,27 @@ export function getSequenceTools(bridgeOptions: BridgeOptions) {
           var seq = __getCurrentActiveSequence();
           if (!seq) return __refuse("No active sequence");
 
-          var before = {};
-          for (var i = 0; i < app.project.sequences.numSequences; i++) {
-            before[String(app.project.sequences[i].sequenceID)] = true;
+          function sequenceIds() {
+            var sequences = app.project.sequences, count = sequences.numSequences;
+            if (typeof count !== "number" || !isFinite(count) || count < 1 || count !== Math.floor(count)) return null;
+            var ids = [], seen = {};
+            for (var i = 0; i < count; i++) {
+              var id = sequences[i].sequenceID;
+              if (id === null || id === undefined || !String(id) || seen["id:" + id]) return null;
+              seen["id:" + id] = true;
+              ids.push(String(id));
+            }
+            return ids;
           }
+          var baseline = sequenceIds(), before = {};
+          if (!baseline) return __refuse("The project sequence list could not be read. Nothing was changed.");
+          for (var i = 0; i < baseline.length; i++) before[baseline[i]] = true;
           var newSeq = seq.createSubsequence(${args.ignore_track_targeting ? "true" : "false"});
           if (!newSeq) {
-            var appeared = [];
-            for (var n = 0; n < app.project.sequences.numSequences; n++) {
-              if (before[String(app.project.sequences[n].sequenceID)] !== true) appeared.push(String(app.project.sequences[n].sequenceID));
+            var current = sequenceIds(), appeared = [];
+            if (!current || current.length < baseline.length) return __error("The project sequences could not be compared after the edit. Inspect the project before retrying.");
+            for (var n = 0; n < current.length; n++) {
+              if (before[current[n]] !== true) appeared.push(current[n]);
             }
             if (appeared.length === 0) {
               return __refuse("Premiere created no subsequence${args.ignore_track_targeting ? "" : ". With track targeting respected this happens when no track is targeted; target the tracks to include or pass ignore_track_targeting: true"}. Nothing was changed.");
