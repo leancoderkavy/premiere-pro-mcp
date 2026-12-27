@@ -32,19 +32,20 @@ function run(context: Record<string, unknown>) {
  * sequence has no lift() - the Lift command is exposed as left() - and
  * extract() ripples the range out. Both act only on targeted, unlocked tracks.
  */
-type FakeClip = { nodeId: string; name: string; start: { ticks: string }; end: { ticks: string } };
+type FakeClip = { projectItem?: { nodeId: string }; nodeId: string; name: string; start: { ticks: string }; end: { ticks: string } };
 function inOutHost(options: {
   inSeconds: number; outSeconds: number; lift?: "left" | "lift" | "noop";
-  lockedAudio?: boolean; untargetedAudio?: boolean; extractNoShift?: boolean; extractTouchesUntargeted?: boolean;
-  dropVideoFrameBeforeIn?: boolean; videoUsesMarkFrames?: boolean; qeMarks?: boolean;
+  lockedAudio?: boolean; untargetedAudio?: boolean; extractNoShift?: boolean; extractTouchesUntargeted?: boolean; edgeDrift?: number;
+  damage?: "shift" | "unreadable" | "source"; dropVideoFrameBeforeIn?: boolean; videoUsesMarkFrames?: boolean; qeMarks?: boolean;
 }) {
   const marks = { in: options.inSeconds, out: options.outSeconds };
   const t = (seconds: number) => ({ ticks: String(Math.round(seconds * TICKS)) });
   let pieces = 0;
+  const cutTime = { ticks: String(40 * TICKS + (options.edgeDrift ?? 0)) };
   const makeTrack = (kind: string, locked = false, targeted = true) => {
     const list: FakeClip[] = [
-      { nodeId: `${kind}-a`, name: "recap", start: t(0), end: t(40) },
-      { nodeId: `${kind}-b`, name: "outro", start: t(40), end: t(60) },
+      { nodeId: `${kind}-a`, name: "recap", projectItem: { nodeId: "recap" }, start: t(0), end: cutTime },
+      { nodeId: `${kind}-b`, name: "outro", start: cutTime, end: t(60) },
     ];
     const clipsView: Record<string | number, unknown> = {};
     Object.defineProperty(clipsView, "numItems", { get: () => list.length });
@@ -87,8 +88,15 @@ function inOutHost(options: {
         // QE lift/extract also removed that one-frame piece of video.
         const keepUntil = options.dropVideoFrameBeforeIn && video.includes(track) ? a - 1 / 25 : a;
         if (s < a) next.push({ ...clip, end: t(keepUntil) });
-        if (e > b) next.push({ nodeId: `piece${pieces++}`, name: clip.name, start: t(b - shift), end: t(e - shift) });
+        if (e - b > 1e-6) next.push({ nodeId: `piece${pieces++}`, name: clip.name, projectItem: clip.projectItem, start: t(b - shift), end: t(e - shift) });
       }
+      if (video.includes(track) && options.damage === "source") next[0].projectItem = { nodeId: "other" };
+      if (video.includes(track) && options.damage === "shift") {
+        const index = ripple ? 0 : 2;
+        next[index].start = t(ripple ? 1 : 41);
+        next[index].end = t(ripple ? 31 : 61);
+      }
+      if (video.includes(track) && options.damage === "unreadable") next[0].end = { ticks: "?" };
       track.list.splice(0, track.list.length, ...next);
       track.sync();
     }
@@ -121,6 +129,19 @@ describe("lift_selection and extract_selection", () => {
     const before = host.spans(host.video[0]);
     await expect(tool.handler()).resolves.toMatchObject({ success: false, error: expect.stringContaining("stored sequence in/out marks are off") });
     expect(host.spans(host.video[0])).toEqual(before);
+  });
+
+  describe.each(["shift", "unreadable", "source"] as const)("remaining spans with %s", damage => {
+    it.each([["extract", utility.extract_selection], ["lift", utility.lift_selection]] as const)("rejects a damaged %s", async (_, tool) => {
+      inOutHost({ inSeconds: 30, outSeconds: 35, damage });
+      const result = await tool.handler() as Result;
+      expect(result.success).toBe(false);
+    });
+  });
+
+  it.each([["extract", utility.extract_selection], ["lift", utility.lift_selection]] as const)("accepts a %s whose range ends a few ticks before a cut", async (_, tool) => {
+    inOutHost({ inSeconds: 30, outSeconds: 40, edgeDrift: 100 });
+    expect(await tool.handler() as Result).toMatchObject({ success: true, data: { verified: true } });
   });
 
   it("lifts through QE's misspelled left() and verifies the gap (live 25.2)", async () => {

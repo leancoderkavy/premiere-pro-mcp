@@ -492,7 +492,7 @@ export function getAdvancedTools(
     move_clip_to_track: {
       description:
         "Move a clip to a different track of the same type, keeping its start, duration, and source in/out. EXPERIMENTAL: uses the undocumented QE DOM moveToTrack. " +
-        "Refuses without changing anything when the origin or destination track is locked or the destination range is occupied. " +
+        "Refuses without changing anything when the origin or destination track is locked or the destination range is occupied, or when a transition touches the range on either track, because Premiere drops the clip's dissolves and fades in the move; use remove_transition first. " +
         "Reads the timeline back: verified only when the clip is on the destination track with the same span and source range and is gone from the origin track; committed_unverified when the source range cannot be read; otherwise failure with Undo guidance.",
       parameters: {
         type: "object" as const,
@@ -545,6 +545,29 @@ export function getAdvancedTools(
           }
           var moveStart = parseFloat(result.clip.start.ticks);
           var moveEnd = parseFloat(result.clip.end.ticks);
+          var transitionProblem = __transitionEditGuard(seq, [
+            { type: result.trackType, index: result.trackIndex, start: moveStart, end: moveEnd },
+            { type: result.trackType, index: ${args.target_track_index}, start: moveStart, end: moveEnd }
+          ], __refuse);
+          if (transitionProblem) return transitionProblem;
+          function neighbours(skipId, movedSide) {
+            var spans = [];
+            for (var side = 0; side < 2; side++) {
+              var clips = targetTracks[side ? ${args.target_track_index} : result.trackIndex].clips;
+              var count = clips.numItems;
+              if (typeof count !== "number" || !isFinite(count) || count < 0 || count !== Math.floor(count)) return null;
+              for (var ci = 0; ci < count; ci++) {
+                var entry = clips[ci];
+                if (side === movedSide && String(entry.nodeId) === skipId) continue;
+                var from = parseFloat(entry.start.ticks), to = parseFloat(entry.end.ticks);
+                if (!isFinite(from) || !isFinite(to) || to <= from) return null;
+                spans.push([side, String(entry.nodeId), from, to]);
+              }
+            }
+            return __jsonStringify(spans);
+          }
+          var neighboursBefore = neighbours("${nodeId}", 0);
+          if (neighboursBefore === null) return __refuse("The other clips on the two tracks could not be read. Nothing was moved.");
           for (var oi = 0; oi < destTrack.clips.numItems; oi++) {
             var occupant = destTrack.clips[oi];
             var occupantStart = parseFloat(occupant.start.ticks);
@@ -554,8 +577,10 @@ export function getAdvancedTools(
             }
           }
           var movedName = result.clip.name;
-          var movedSourceId = "";
-          try { movedSourceId = result.clip.projectItem ? String(result.clip.projectItem.nodeId) : ""; } catch (eMovedSource) {}
+          // Titles and graphics made on the timeline have no project item, so an
+          // empty source is compared like any other.
+          function sourceIdOf(clip) { try { return clip.projectItem ? String(clip.projectItem.nodeId) : ""; } catch (eSource) { return ""; } }
+          var movedSourceId = sourceIdOf(result.clip);
 
           // Premiere can mint a new node ID when a clip changes track, so fall
           // back to matching the same source item, name, and start on a track.
@@ -636,6 +661,12 @@ export function getAdvancedTools(
           }
           var afterMoveStartTicks = String(after.clip.start.ticks);
           var afterMoveEndTicks = String(after.clip.end.ticks);
+          if (after.trackType !== result.trackType || after.trackIndex !== ${args.target_track_index} ||
+              sourceIdOf(after.clip) !== movedSourceId ||
+              neighbours(String(after.clip.nodeId), 1) !== neighboursBefore ||
+              !isFinite(parseFloat(afterMoveStartTicks)) || !isFinite(parseFloat(afterMoveEndTicks))) {
+            return __error("Could not confirm the moved source, span and neighbouring clips. Inspect both tracks before retrying.", { outcome: "committed_unverified", verified: false });
+          }
           if (parseFloat(afterMoveStartTicks) >= parseFloat(afterMoveEndTicks)) {
             return __error("The timeline changed: Premiere left clip " + movedName + " with an inverted or empty timeline range after the track move. Use Undo and retry in the Premiere UI.");
           }

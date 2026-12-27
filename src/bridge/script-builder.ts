@@ -2534,6 +2534,46 @@ function __findOpenProject(path) {
 // a linked clip), then verify every removed clip is gone. Every clip's track
 // lock and remove() are checked before anything is removed, so a partner on a
 // locked track refuses the whole removal instead of leaving its audio behind.
+// An absent ID alone cannot distinguish removal from a renumbered clip,
+// or prove that a non-ripple edit left the rest of the timeline in place.
+function __removalLayout(seq) {
+  var rows = [], families = [seq.videoTracks, seq.audioTracks];
+  function count(value, limit) {
+    if (typeof value !== "number" || !isFinite(value) || value < 0 || Math.floor(value) !== value || value > limit) throw new Error("Unreadable removal collection");
+    return value;
+  }
+  for (var kind = 0; kind < families.length; kind++) {
+    var tracks = families[kind], total = count(tracks.numTracks, 10000);
+    for (var t = 0; t < total; t++) {
+      var clips = tracks[t].clips, size = count(clips.numItems, 100000 - rows.length);
+      for (var c = 0; c < size; c++) {
+        var clip = clips[c];
+        if (!clip || !clip.nodeId) throw new Error("Unreadable clip identity");
+        rows.push([String(clip.nodeId), kind, t, clip.start ? String(clip.start.ticks) : null,
+          clip.end ? String(clip.end.ticks) : null, clip.projectItem ? String(clip.projectItem.nodeId) : null]);
+      }
+    }
+  }
+  return rows;
+}
+
+function __checkRemovalLayout(before, removed) {
+  var skip = {}, expected = [];
+  for (var i = 0; i < removed.length; i++) skip["$" + removed[i]] = true;
+  for (var j = 0; j < before.length; j++) if (!skip["$" + before[j][0]]) expected.push(before[j]);
+  try {
+    var after = __removalLayout(app.project.activeSequence);
+    var equal = expected.length === after.length;
+    for (var r = 0; equal && r < after.length; r++) {
+      for (var field = 0; field < after[r].length; field++) {
+        if (expected[r][field] !== after[r][field]) { equal = false; break; }
+      }
+    }
+    if (equal) return null;
+  } catch (readError) {}
+  return __error("Removal was attempted, but the remaining timeline could not be verified. Inspect the clips before retrying.", { outcome: "committed_unverified", verified: false });
+}
+
 function __removalIdentity(sequence) {
   try {
     var documentId = app.project.documentID, sequenceId = sequence && sequence.sequenceID;
