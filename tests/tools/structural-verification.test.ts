@@ -295,7 +295,7 @@ describe("duplicate_clip verification", () => {
     class Time { ticks = "0"; }
     mockedSendCommand.mockImplementationOnce(async (script) => JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, {
       Time,
-      app: { project: { activeSequence: { videoTracks: { numTracks: 2, 0: { clips: { numItems: 1, 0: clip } }, 1: { clips: { numItems: 0 }, overwriteClip: () => {} } }, audioTracks: { numTracks: 0 } } } },
+      app: { project: { activeSequence: { videoTracks: { numTracks: 2, 0: { clips: { numItems: 1, 0: clip } }, 1: { transitions: { numItems: 0 }, clips: { numItems: 0 }, overwriteClip: () => {} } }, audioTracks: { numTracks: 0 } } } },
     }))));
     await expect(timeline.duplicate_clip.handler({ node_id: "c1" })).resolves.toMatchObject({ success: false, data: { timelineChanged: null, outcome: "committed_unverified", verified: false } });
   });
@@ -329,7 +329,7 @@ describe("duplicate_clip verification", () => {
     const occupant = { nodeId: "keep", start: { ticks: "0" }, end: { ticks: ticks(2) } };
     const seqOverwrite = vi.fn();
     const occupantTrackOverwrite = vi.fn();
-    const dest = { clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_placedItem: unknown, time: { ticks: string }) => {
+    const dest = { transitions: { numItems: 0 }, clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_placedItem: unknown, time: { ticks: string }) => {
       dest.clips = { numItems: 1, 0: { nodeId: "copy", start: { ticks: time.ticks }, end: { ticks: ticks(2) }, inPoint: { ticks: "0" } } };
     } };
     const occupantTrack = { clips: { numItems: 1, 0: occupant }, overwriteClip: occupantTrackOverwrite };
@@ -357,7 +357,7 @@ describe("duplicate_clip verification", () => {
 
   // 29.97 fps: Premiere places the copy one frame short of the original's end.
   const frame = 8475667200;
-  it.each(["linked", "two channels", "late", "wrong in", "no links", "extra sound", "removed", "unreadable track"])("checks duplicate membership and occupancy (%s)", async mode => {
+  it.each(["linked", "two channels", "late", "wrong in", "no links", "extra sound", "removed", "unreadable track", "crossfade"])("checks duplicate membership and occupancy (%s)", async mode => {
     const time = (n: number) => ({ ticks: String(n * frame) });
     const item = {
       nodeId: "media", getInPoint: () => time(0), getOutPoint: () => time(100),
@@ -367,9 +367,10 @@ describe("duplicate_clip verification", () => {
     const paired = !["extra sound", "removed"].includes(mode);
     const video = { ...clip("c1"), getLinkedItems: () => paired ? { numItems: 1, 0: sound } : null };
     const sound = clip("s1");
-    const track = (...items: unknown[]) => ({ clips: { ...items, numItems: items.length } });
+    const track = (...items: unknown[]) => ({ transitions: { numItems: 0 }, clips: { ...items, numItems: items.length } });
     const videoDest = mode === "unreadable track" ? track({ ...clip("keep"), start: { ticks: "?" } }) : track();
     const audioDest = track();
+    if (mode === "crossfade") Object.assign(audioDest, { transitions: { numItems: 1, 0: { start: time(98), end: time(102) } } });
     const sequence = {
       timebase: String(frame),
       videoTracks: { numTracks: 2, 0: track(video), 1: videoDest },
@@ -391,7 +392,7 @@ describe("duplicate_clip verification", () => {
       return JSON.parse(String(runInNewContext(`${getHelpersSource()}\n${script}`, { app: { project: { activeSequence: sequence } }, Time: class { ticks = "0"; } })));
     });
     const result = await runWithUndoTracking(true, () => timeline.duplicate_clip.handler({ node_id: "c1" }));
-    if (mode === "unreadable track") {
+    if (mode === "unreadable track" || mode === "crossfade") {
       expect(sequence.overwriteClip).not.toHaveBeenCalled();
       expect(result).toMatchObject({ success: false, data: { mutationOutcome: "not_applied" } });
     } else if (mode === "linked" || mode === "two channels" || mode === "removed") {
@@ -409,7 +410,7 @@ describe("duplicate_clip verification", () => {
       setInPoint: vi.fn(), setOutPoint: vi.fn(),
     };
     const clip = { nodeId: "c1", projectItem: item, start: { ticks: "0" }, end: { ticks: String(originalEnd) }, inPoint: { ticks: "0" } };
-    const target = { clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_item: unknown, time: { ticks: string }) => {
+    const target = { transitions: { numItems: 0 }, clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_item: unknown, time: { ticks: string }) => {
       const placed = { nodeId: "copy", start: { ticks: time.ticks }, inPoint: { ticks: "0" }, endTicks: String(originalEnd - frame) };
       Object.defineProperty(placed, "end", {
         get: () => ({ ticks: placed.endTicks }),
@@ -461,7 +462,7 @@ describe("duplicate_clip verification", () => {
       setOutPoint: vi.fn(),
     };
     const clip = { nodeId: "c1", projectItem: item, start: { ticks: String(originalStart) }, end: { ticks: String(originalEnd) }, inPoint: { ticks: String(originalIn) } };
-    const target = { clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_item: unknown, time: { ticks: string }) => {
+    const target = { transitions: { numItems: 0 }, clips: { numItems: 0 } as Record<string, unknown>, overwriteClip: (_item: unknown, time: { ticks: string }) => {
       const mediaIn = Math.floor((markIn * ticksPerSecond) / mediaFrame + 1e-9) * mediaFrame;
       const placedIn = (Math.floor(mediaIn / frame + 1e-9) + (options.extraInFrames ?? 0)) * frame;
       const placed = { nodeId: "copy", start: { ticks: time.ticks }, end: { ticks: String(originalEnd) }, inTicks: String(placedIn), outTicks: String(placedIn + (originalEnd - originalStart)) };

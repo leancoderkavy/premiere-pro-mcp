@@ -1385,12 +1385,19 @@ export function getTimelineTools(
           function freeTrack(tracks, fromIndex) {
             for (var t = Math.max(0, fromIndex); t < tracks.numTracks; t++) {
               var busy = false;
-              for (var c = 0; c < tracks[t].clips.numItems; c++) {
-                var other = tracks[t].clips[c];
-                var occupiedStart = parseFloat(other.start.ticks), occupiedEnd = parseFloat(other.end.ticks);
-                if (!isFinite(occupiedStart) || !isFinite(occupiedEnd) || occupiedEnd <= occupiedStart ||
-                    (occupiedStart < endTicks - 1 && occupiedEnd > startTicks + 1)) { busy = true; break; }
-              }
+              try {
+                var groups = [tracks[t].clips, tracks[t].transitions];
+                for (var group = 0; group < groups.length && !busy; group++) {
+                  var count = groups[group].numItems;
+                  if (typeof count !== "number" || !isFinite(count) || count < 0 || count !== Math.floor(count)) { busy = true; break; }
+                  for (var c = 0; c < count; c++) {
+                    var other = groups[group][c];
+                    var occupiedStart = parseFloat(other.start.ticks), occupiedEnd = parseFloat(other.end.ticks);
+                    if (!isFinite(occupiedStart) || !isFinite(occupiedEnd) || occupiedEnd <= occupiedStart ||
+                        (occupiedStart < endTicks - 1 && occupiedEnd > startTicks + 1)) { busy = true; break; }
+                  }
+                }
+              } catch (unreadableTrack) { busy = true; }
               if (!busy) return t;
             }
             return -1;
